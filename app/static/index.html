@@ -1,0 +1,1080 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0"
+  />
+  <title>GarnyDS</title>
+  <link rel="icon" type="image/x-icon" href="/static/icon.ico" />
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <!-- Иконка для «Добавить на главный экран» на телефоне — тот же медвежонок. -->
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <meta name="theme-color" content="#081734" />
+  <!-- hls.js весит 415 КБ: адрес задан здесь, а сама библиотека подключается
+       лениво — при первом фильме в формате HLS (см. ensureHlsLibrary в app.js). -->
+  <meta name="hls-src" content="/static/vendor/hls/hls.min.js" />
+  <script>
+    /* Тема ставится до первой отрисовки: иначе при светлой теме на секунду
+       мелькал бы тёмный фон. Значения повторяют логику setupTheme() в app.js. */
+    (function () {
+      var theme = "dark";
+      try {
+        var stored = window.localStorage.getItem("garnyds.theme");
+        if (stored === "light" || stored === "dark") {
+          theme = stored;
+        } else if (window.matchMedia) {
+          theme = window.matchMedia("(prefers-color-scheme: light)").matches
+            ? "light"
+            : "dark";
+        }
+      } catch (error) {
+        theme = "dark";
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", theme === "light" ? "#e8f6f5" : "#081734");
+      }
+    })();
+    /* Язык ставится до первой отрисовки: разметка на русском, поэтому при
+       английском интерфейсе перевод включается сразу (логика повторяет
+       setupLang() и detectSystemLang() в app.js). */
+    (function () {
+      var choice = "auto";
+      try {
+        var stored = window.localStorage.getItem("garnyds.lang");
+        if (stored === "ru" || stored === "en") {
+          choice = stored;
+        }
+      } catch (error) {
+        choice = "auto";
+      }
+      var resolved = choice;
+      if (choice === "auto") {
+        resolved = "ru";
+        var list = navigator.languages || [];
+        var first = String(list[0] || navigator.language || "").toLowerCase();
+        if (first && first.indexOf("ru") !== 0) {
+          resolved = "en";
+        }
+      }
+      var root = document.documentElement;
+      root.setAttribute("lang", resolved === "en" ? "en" : "ru");
+      root.setAttribute("data-lang", choice);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+      <path d="M5 10a7 7 0 0 0 14 0"></path>
+      <path d="M12 17v4"></path>
+      <path d="M8 21h8"></path>
+    </symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 5a3 3 0 0 1 6 0v5"></path>
+      <path d="M15 14.5a3 3 0 0 1-6-1.5v-2"></path>
+      <path d="M5 10a7 7 0 0 0 11.5 5.5"></path>
+      <path d="M12 17v4"></path>
+      <path d="M8 21h8"></path>
+      <path d="M3 3l18 18"></path>
+    </symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="6" width="13" height="12" rx="3"></rect>
+      <path d="M15 11l7-4v10l-7-4"></path>
+    </symbol>
+    <symbol id="i-cam-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 6h2a3 3 0 0 1 3 3v1"></path>
+      <path d="M15 15a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3h1"></path>
+      <path d="M15 11l7-4v10l-7-4"></path>
+      <path d="M3 3l18 18"></path>
+    </symbol>
+    <symbol id="i-noise" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 12h2"></path>
+      <path d="M8 8v8"></path>
+      <path d="M12 5v14"></path>
+      <path d="M16 9v6"></path>
+      <path d="M20 12h1"></path>
+    </symbol>
+    <symbol id="i-noise-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 12h2"></path>
+      <path d="M8 9.5v5"></path>
+      <path d="M12 8v8"></path>
+      <path d="M16 10.5v3"></path>
+      <path d="M3 3l18 18"></path>
+    </symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 8h13l-3-3"></path>
+      <path d="M20 16H7l3 3"></path>
+    </symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 5L6 9H3v6h3l5 4V5z"></path>
+      <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+      <path d="M18.5 5.5a9 9 0 0 1 0 13"></path>
+    </symbol>
+    <symbol id="i-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 5L6 9H3v6h3l5 4V5z"></path>
+      <path d="M16 9l5 6"></path>
+      <path d="M21 9l-5 6"></path>
+    </symbol>
+    <symbol id="i-hangup" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 14.5c5-4.5 12-4.5 17 0l-1.8 2.4a1.6 1.6 0 0 1-1.9.5l-2.6-1.2a1.6 1.6 0 0 1-.9-1.5v-1.3a11 11 0 0 0-3.6 0v1.3a1.6 1.6 0 0 1-.9 1.5l-2.6 1.2a1.6 1.6 0 0 1-1.9-.5z"></path>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="11" height="11" rx="2"></rect>
+      <path d="M5 15V5a2 2 0 0 1 2-2h10"></path>
+    </symbol>
+    <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.1 0l2.4-2.4a5 5 0 0 0-7.1-7.1L11 5"></path>
+      <path d="M14 11a5 5 0 0 0-7.1 0l-2.4 2.4a5 5 0 0 0 7.1 7.1L13 19"></path>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 6L9 17l-5-5"></path>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16 20v-1.5a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20"></path>
+      <circle cx="9" cy="7" r="3.2"></circle>
+      <path d="M22 20v-1.4a3.6 3.6 0 0 0-2.8-3.5"></path>
+      <path d="M16.5 4.2a3.2 3.2 0 0 1 0 6.1"></path>
+    </symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4" width="20" height="13" rx="2"></rect>
+      <path d="M8 21h8"></path>
+      <path d="M12 17v4"></path>
+    </symbol>
+    <symbol id="i-screen-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 4h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6"></path>
+      <path d="M2 8v5a2 2 0 0 0 2 2h6"></path>
+      <path d="M8 21h8"></path>
+      <path d="M12 17v4"></path>
+      <path d="M3 3l18 18"></path>
+    </symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 12a8 8 0 0 1-8 8H8l-5 3 1.4-4.6A8 8 0 1 1 21 12z"></path>
+    </symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l9-9a3.4 3.4 0 0 1 4.8 4.8l-9 9a1.8 1.8 0 0 1-2.5-2.5l8-8"></path>
+    </symbol>
+    <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 3L3 11l7 3 3 7z"></path>
+      <path d="M21 3l-11 11"></path>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12"></path>
+      <path d="M7 11l5 5 5-5"></path>
+      <path d="M4 20h16"></path>
+    </symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9V4h5"></path>
+      <path d="M20 15v5h-5"></path>
+      <path d="M15 4h5v5"></path>
+      <path d="M9 20H4v-5"></path>
+    </symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 4v5H4"></path>
+      <path d="M15 20v-5h5"></path>
+      <path d="M20 9h-5V4"></path>
+      <path d="M4 15h5v5"></path>
+    </symbol>
+    <symbol id="i-files" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+    </symbol>
+    <symbol id="i-game" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="4"></rect>
+      <circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"></circle>
+      <circle cx="15.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"></circle>
+      <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"></circle>
+    </symbol>
+    <symbol id="i-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="4" width="19" height="16" rx="2.5"></rect>
+      <path d="M7 4v16"></path>
+      <path d="M17 4v16"></path>
+      <path d="M2.5 9h4.5"></path>
+      <path d="M2.5 15h4.5"></path>
+      <path d="M17 9h4.5"></path>
+      <path d="M17 15h4.5"></path>
+    </symbol>
+    <symbol id="i-lan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="2.5" width="6" height="5" rx="1.5"></rect>
+      <rect x="2.5" y="16.5" width="6" height="5" rx="1.5"></rect>
+      <rect x="15.5" y="16.5" width="6" height="5" rx="1.5"></rect>
+      <path d="M12 7.5v4.5"></path>
+      <path d="M5.5 16.5V12h13v4.5"></path>
+    </symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 4.2 2.6 20h18.8L12 4.2Z"></path>
+      <path d="M12 10v4.4"></path>
+      <path d="M12 17.6v.2"></path>
+    </symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"></circle>
+      <path d="M5.6 5.6l12.8 12.8"></path>
+    </symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 18a12 12 0 0 1 16 0"></path>
+      <path d="M7.5 14.5a7 7 0 0 1 9 0"></path>
+      <path d="M11 11a3 3 0 0 1 2 0"></path>
+      <circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"></circle>
+    </symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 5 14.6H4a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-1.1 2.7h.2a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.8.3z"></path>
+    </symbol>
+  </svg>
+  <div class="app">
+    <section id="home-screen" class="screen is-active">
+      <div class="home-wrap">
+        <header class="brand">
+          <div class="brand-logo" id="brand-logo" data-state="idle">
+            <img
+              id="brand-logo-img"
+              class="brand-logo-img"
+              src="/static/bear_icon.png"
+              alt="GarnyDS"
+              width="64"
+              height="64"
+              decoding="async"
+            />
+          </div>
+          <div class="brand-text">
+            <h1>Garny<span>DS</span></h1>
+            <p>Групповой голосовой и видеочат на 2–8 человек по локальной или виртуальной сети</p>
+            <div class="brand-version">
+              <span class="version-badge" id="app-version" title="Версия приложения">v—</span>
+              <span class="version-note" id="app-version-note" hidden></span>
+              <button
+                id="guide-btn"
+                class="guide-btn"
+                type="button"
+                title="Как создать комнату и подключиться"
+                aria-label="Гайд: как создать комнату и подключиться"
+              >
+                <span class="guide-btn-mark" aria-hidden="true">?</span>
+                <span class="guide-btn-text">Как пользоваться</span>
+              </button>
+              <button
+                id="theme-btn"
+                class="theme-btn"
+                type="button"
+                title="Тема: Авто (нажмите, чтобы сменить)"
+                aria-label="Тема: Авто"
+              >
+                <span class="theme-btn-icon" aria-hidden="true">🌓</span>
+                <span class="theme-btn-label">Авто</span>
+              </button>
+              <button
+                id="lang-btn"
+                class="theme-btn lang-btn"
+                type="button"
+                title="Язык: Авто (нажмите, чтобы сменить)"
+                aria-label="Язык: Авто"
+              >
+                <span class="theme-btn-icon" aria-hidden="true">🌐</span>
+                <span class="theme-btn-label">Авто</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div class="name-block">
+          <label class="field-label" for="name-input">Ваше имя</label>
+          <input
+            id="name-input"
+            class="input"
+            type="text"
+            maxlength="24"
+            placeholder="Как вас называть"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <p class="hint" id="name-hint">Имя видят остальные участники комнаты.</p>
+          <div class="avatar-block">
+            <span class="field-label" id="avatar-label">Аватарка</span>
+            <div
+              class="avatar-picker"
+              id="avatar-picker"
+              role="group"
+              aria-labelledby="avatar-label"
+            ></div>
+          </div>
+        </div>
+
+        <div class="cards">
+          <article class="card" id="card-host">
+            <div class="card-head">
+              <div class="card-icon">📡</div>
+              <div>
+                <h2>Создать комнату</h2>
+                <p class="card-sub">Вы — хост</p>
+              </div>
+            </div>
+            <label class="field-label" for="room-password-input">Пароль комнаты (необязательно)</label>
+            <input
+              id="room-password-input"
+              class="input"
+              type="password"
+              maxlength="64"
+              placeholder="Пусто — вход свободный"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="copy-code-btn" class="btn primary wide" type="button">
+              <svg class="icon"><use href="#i-copy"></use></svg>
+              <span id="copy-code-label">Скопировать код комнаты</span>
+            </button>
+            <p class="hint room-code-note" id="room-code-note" hidden>
+              Код комнаты: <code id="room-code-value">—</code>
+            </p>
+            <button id="copy-link-btn" class="btn ghost wide" type="button">
+              <svg class="icon"><use href="#i-link"></use></svg>
+              <span id="copy-link-label">Скопировать ссылку (для входа друга через браузер)</span>
+            </button>
+            <button id="copy-link-v6-btn" class="btn ghost wide" type="button" hidden>
+              <svg class="icon"><use href="#i-link"></use></svg>
+              <span id="copy-link-v6-label">Скопировать ссылку (IPv6, для входа через браузер)</span>
+            </button>
+            <p class="hint ipv6-hint" id="ipv6-hint" hidden></p>
+            <details class="net-acc" id="net-acc">
+              <summary class="net-acc-summary">
+                <span class="net-acc-icon" aria-hidden="true"><svg class="icon"><use href="#i-gear"></use></svg></span>
+                <span class="net-acc-title">Настройки сети и IP</span>
+                <span class="net-acc-dot pending" id="net-acc-dot"></span>
+                <span class="net-acc-note" id="net-acc-note">проверяю…</span>
+              </summary>
+              <div class="net-acc-body">
+                <div class="upnp-panel" id="upnp-panel">
+                  <span class="upnp-dot pending" id="upnp-dot"></span>
+                  <div class="upnp-body">
+                    <p class="upnp-text" id="upnp-hint">UPnP: проверяю роутер…</p>
+                    <p class="upnp-advice" id="upnp-advice" hidden></p>
+                    <div class="upnp-actions">
+                      <button
+                        id="upnp-retry-btn"
+                        class="btn tiny retry"
+                        type="button"
+                        title="Открыть порты заново и проверить их снаружи"
+                        hidden
+                      >
+                        Проверить снова
+                      </button>
+                      <button
+                        id="upnp-diagnose-btn"
+                        class="btn ghost tiny"
+                        type="button"
+                        title="Проверить автопроброс и скопировать отчёт для поддержки"
+                      >
+                        Диагностика
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <details class="addr-details" id="addr-details">
+                  <summary class="addr-summary">
+                    <span class="addr-summary-title">Сеть для подключения</span>
+                  </summary>
+                  <div class="addr-body">
+                    <select id="ip-select" class="input select"></select>
+                    <p class="hint">
+                      Влияет только на код комнаты и файлы. При «сером» IP используйте
+                      программу виртуальной сети (или встроенный режим Виртуальная LAN).
+                    </p>
+                  </div>
+                </details>
+                <details class="stun-details" id="stun-details">
+                  <summary class="stun-summary">
+                    <span class="stun-summary-title">Сетевые серверы (STUN)</span>
+                    <span class="stun-summary-count" id="stun-count">0 из 24</span>
+                  </summary>
+                  <div class="stun-body">
+                    <p class="stun-host" id="stun-host">
+                      Встроенный STUN хоста запускается вместе с комнатой
+                    </p>
+                    <div class="stun-list" id="stun-list"></div>
+                    <div class="stun-add">
+                      <input
+                        id="stun-input"
+                        class="input"
+                        type="text"
+                        placeholder="stun:сервер:порт"
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                      <button id="stun-add-btn" class="btn ghost tiny" type="button">Добавить</button>
+                    </div>
+                    <button id="stun-reset-btn" class="btn ghost tiny wide" type="button">
+                      Сбросить по умолчанию
+                    </button>
+                    <p class="hint" id="stun-hint">
+                      Список сохраняется автоматически и применяется при определении IP и в iceServers.
+                    </p>
+                  </div>
+                </details>
+                <details class="perf-details" id="perf-details">
+                  <summary class="perf-summary">
+                    <span class="perf-summary-title">Экономия ресурсов</span>
+                  </summary>
+                  <div class="perf-body">
+                    <label class="perf-toggle" for="perf-auto-input">
+                      <input id="perf-auto-input" type="checkbox" checked />
+                      <span>Экономить при запущенной игре</span>
+                    </label>
+                    <p class="hint">
+                      Когда на компьютере запущена игра, приложение выключает камеру,
+                      анимации и метраж — голос остаётся. Кнопка «Экономия» в комнате
+                      включает режим вручную.
+                    </p>
+                  </div>
+                </details>
+                <p class="hint" id="host-hint">Поиск сетевых интерфейсов…</p>
+                <p class="memo" id="net-memo">
+                  Для приглашения достаточно кода комнаты — адрес в нём не передаётся.
+                  Через интернет код работает при включённом UPnP на роутере. При «сером»
+                  IP (CGNAT) включите программу виртуальной локальной сети (или встроенный
+                  режим Виртуальная LAN): код выдаётся уже для адреса виртуальной сети.
+                </p>
+              </div>
+            </details>
+            <button id="start-host-btn" class="btn primary wide" type="button">Создать комнату</button>
+          </article>
+          <article class="card" id="card-guest">
+            <div class="card-head">
+              <div class="card-icon">🔗</div>
+              <div>
+                <h2>Подключиться к комнате</h2>
+                <p class="card-sub">Вы — гость</p>
+              </div>
+            </div>
+            <p class="hint guest-note" id="guest-mode-note" hidden></p>
+            <label class="field-label" for="room-code-input">Код комнаты</label>
+            <input
+              id="room-code-input"
+              class="input room-code-input"
+              type="text"
+              maxlength="31"
+              placeholder="15 или 31 символ"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <label class="field-label" for="join-password-input">Пароль комнаты</label>
+            <input
+              id="join-password-input"
+              class="input"
+              type="password"
+              maxlength="64"
+              placeholder="Если хост задал пароль"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <p class="hint" id="join-hint">Код комнаты выдаёт хост. Пароль нужен, только если хост его задал.</p>
+            <button id="join-btn" class="btn primary wide" type="button">Подключиться</button>
+          </article>
+        </div>
+
+        <div class="home-quick">
+          <button id="home-games-btn" class="btn ghost wide home-games-btn" type="button">
+            <svg class="icon"><use href="#i-game"></use></svg>
+            <span>Игры без комнаты</span>
+          </button>
+          <p class="hint" id="home-games-hint">
+            Игровой зал открывается сразу: можно сесть за стол с ботами. Для игры с
+            друзьями нужна комната.
+          </p>
+        </div>
+
+        <footer class="home-footer">
+          <span class="status-dot ok" id="local-status-dot"></span>
+          <span id="local-net-info">Локальный сервер: запуск…</span>
+          <span class="sep">•</span>
+          <span>WebRTC Mesh · до 8 участников</span>
+        </footer>
+        <button id="browser-link-btn" class="browser-link-mini" type="button"
+          title="Гостю нужна ссылка с адресом этого компьютера — он предупредит об этом">
+          Вход через браузер
+        </button>
+      </div>
+    </section>
+    <section id="call-screen" class="screen">
+      <div class="call-body">
+        <div class="call-main" id="call-main">
+          <div class="room-bar">
+            <div class="room-bar-lead">
+              <img
+                class="room-bear"
+                src="/static/bear_chat.png"
+                alt=""
+                width="28"
+                height="28"
+                decoding="async"
+                aria-hidden="true"
+              />
+              <div class="pill" id="status-pill">
+                <span class="status-dot pending" id="status-dot"></span>
+                <span id="status-text">Ожидание участников…</span>
+              </div>
+            </div>
+            <div class="room-meta">
+              <button id="invite-btn" class="pill invite-pill" type="button" title="Пригласить человека по ссылке">
+                <svg class="icon"><use href="#i-link"></use></svg>
+                <span>Пригласить</span>
+              </button>
+              <div class="pill subtle" id="peer-count-pill">
+                <svg class="icon"><use href="#i-users"></use></svg>
+                <span id="peer-count">1 / 8</span>
+              </div>
+              <div class="pill subtle upnp-pill" id="upnp-pill" title="Автопроброс портов через UPnP" hidden>
+                <span class="upnp-dot pending"></span>
+                <span id="upnp-pill-text">UPnP: —</span>
+              </div>
+              <div class="pill subtle lan-pill" id="lan-pill" title="Виртуальная LAN для игр" hidden>
+                <svg class="icon"><use href="#i-lan"></use></svg>
+                <span id="lan-pill-text">LAN: выкл.</span>
+              </div>
+              <button id="perf-btn" class="pill subtle perf-pill" type="button"
+                title="Режим экономии: выключить камеру и анимации, чтобы не тормозила игра"
+                aria-pressed="false" hidden>
+                <span class="perf-dot" aria-hidden="true"></span>
+                <span id="perf-text">Экономия</span>
+              </button>
+              <button class="pill subtle bans-pill" id="bans-btn" type="button"
+                title="Забаненные участники" hidden>
+                <svg class="icon"><use href="#i-ban"></use></svg>
+                <span>Баны</span>
+                <span class="bans-count" id="bans-count" hidden>0</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="peer-grid" id="peer-grid">
+            <article class="peer-card is-local" id="local-card">
+              <video id="local-video" class="peer-video mirrored" autoplay playsinline muted></video>
+              <div class="peer-top">
+                <span class="peer-avatar-sm" id="local-avatar" aria-hidden="true"></span>
+                <span class="peer-name" id="local-name">Вы</span>
+                <span class="host-badge" id="local-host-badge" title="Создатель комнаты" hidden>Хост</span>
+                <span class="peer-flag">Вы</span>
+              </div>
+              <div class="peer-bottom">
+                <span class="speak-dot" id="local-speak"></span>
+                <span class="peer-hint" id="local-hint">Микрофон включён, камера выключена</span>
+                <button class="peer-lan" id="local-lan-ip" type="button"
+                  title="Скопировать виртуальный IP" hidden>—</button>
+              </div>
+              <div class="peer-muted" id="local-muted-badge">
+                <svg class="icon"><use href="#i-mic-off"></use></svg>
+              </div>
+              <button id="local-expand-btn" class="peer-expand" type="button"
+                data-role="expand-local" title="Развернуть на весь экран">
+                <svg class="icon"><use href="#i-expand"></use></svg>
+              </button>
+            </article>
+          </div>
+
+          <section id="cinema-panel" class="cinema-panel" aria-hidden="true" aria-label="Кинозал">
+            <header class="cinema-head">
+              <div class="cinema-title">
+                <svg class="icon"><use href="#i-film"></use></svg>
+                <div>
+                  <h2>Кинозал</h2>
+                  <span class="cinema-subtitle">Совместный просмотр во время звонка</span>
+                </div>
+              </div>
+              <div class="cinema-head-actions">
+                <span class="cinema-now" id="cinema-now">Источник не выбран</span>
+                <button id="cinema-fullscreen-btn" class="btn ghost tiny" type="button" title="На весь экран (F)">
+                  <svg class="icon"><use href="#i-expand"></use></svg>
+                  <span id="cinema-fullscreen-label">На весь экран</span>
+                </button>
+                <button id="cinema-close-btn" class="btn ghost tiny" type="button" title="Свернуть кинозал (Esc)">
+                  <svg class="icon"><use href="#i-collapse"></use></svg>
+                  <span>Свернуть</span>
+                </button>
+              </div>
+            </header>
+            <div class="cinema-source">
+              <input
+                id="cinema-url-input"
+                class="input"
+                type="text"
+                placeholder="Ссылка на видео: YouTube, Rutube, VK или прямой .mp4/.m3u8"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="cinema-load-btn" class="btn primary" type="button">
+                <svg class="icon"><use href="#i-send"></use></svg>
+                <span>Включить для всех</span>
+              </button>
+              <button id="cinema-stop-btn" class="btn ghost" type="button" hidden
+                title="Остановить фильм у всех участников комнаты">
+                <svg class="icon"><use href="#i-hangup"></use></svg>
+                <span>Завершить просмотр</span>
+              </button>
+              <button id="cinema-file-btn" class="btn ghost" type="button">
+                <svg class="icon"><use href="#i-files"></use></svg>
+                <span>Выбрать файл с ПК</span>
+              </button>
+              <input id="cinema-file-input" class="chat-file-input" type="file" accept="video/*,.mkv,.m3u8" />
+            </div>
+            <div class="cinema-stage" id="cinema-stage">
+              <video id="cinema-video" class="cinema-video" controls playsinline preload="metadata" hidden></video>
+              <div id="cinema-empty" class="cinema-empty">
+                Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты.
+                Пауза и перемотка синхронны: управляет тот, кто включил фильм.
+              </div>
+              <div id="cinema-waiting" class="cinema-waiting" hidden>
+                <div class="cinema-waiting-card">
+                  <span class="cinema-waiting-spinner" aria-hidden="true"></span>
+                  <p id="cinema-waiting-text">Готовлю поток по ссылке…</p>
+                  <span class="cinema-waiting-hint">
+                    Сервер разбирает ссылку и отдаёт прямой поток всем участникам комнаты.
+                  </span>
+                </div>
+              </div>
+              <div id="cinema-flash" class="cinema-flash" aria-live="polite"></div>
+            </div>
+            <footer class="cinema-foot">
+              <span id="cinema-status">Пауза, запуск и перемотка синхронизируются у всех участников.</span>
+              <label class="cinema-volume" id="cinema-volume-wrap" hidden>
+                <svg class="icon"><use href="#i-volume"></use></svg>
+                <input
+                  id="cinema-volume"
+                  class="cinema-volume-range"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value="1"
+                  aria-label="Громкость фильма"
+                />
+              </label>
+              <span class="cinema-hotkeys">K — кинозал · F — на весь экран</span>
+            </footer>
+          </section>
+
+          <div class="control-bar">
+            <div class="controls">
+          <button id="mic-btn" class="ctrl-btn" type="button" title="Микрофон (M)">
+            <svg class="icon icon-on"><use href="#i-mic"></use></svg>
+            <svg class="icon icon-off"><use href="#i-mic-off"></use></svg>
+            <span class="ctrl-caption" id="mic-caption">Микрофон</span>
+          </button>
+
+          <div class="ctrl-group" id="mic-group" title="Устройство микрофона">
+            <svg class="icon ctrl-group-icon"><use href="#i-mic"></use></svg>
+            <select id="mic-select" class="input select small" aria-label="Устройство микрофона"></select>
+            <button id="switch-mic-btn" class="ctrl-btn tiny" type="button" title="Переключить микрофон">
+              <svg class="icon"><use href="#i-swap"></use></svg>
+            </button>
+          </div>
+
+          <button id="cam-btn" class="ctrl-btn" type="button" title="Камера (V)">
+            <svg class="icon icon-on"><use href="#i-cam"></use></svg>
+            <svg class="icon icon-off"><use href="#i-cam-off"></use></svg>
+            <span class="ctrl-swap-mark" aria-hidden="true">↻</span>
+            <span class="ctrl-caption" id="cam-caption">Камера</span>
+          </button>
+
+          <button id="noise-btn" class="ctrl-btn" type="button" title="Шумоподавление (N)">
+            <svg class="icon icon-on"><use href="#i-noise"></use></svg>
+            <svg class="icon icon-off"><use href="#i-noise-off"></use></svg>
+            <span class="ctrl-caption" id="noise-caption">Шумодав</span>
+          </button>
+
+          <div class="ctrl-group" id="cam-group" title="Устройство камеры">
+            <svg class="icon ctrl-group-icon"><use href="#i-cam"></use></svg>
+            <select id="camera-select" class="input select small" aria-label="Устройство камеры"></select>
+            <button id="switch-cam-btn" class="ctrl-btn tiny" type="button" title="Переключить камеру">
+              <svg class="icon"><use href="#i-swap"></use></svg>
+            </button>
+          </div>
+
+          <button id="screen-btn" class="ctrl-btn" type="button" title="Демонстрация экрана (S)">
+            <svg class="icon icon-on"><use href="#i-screen"></use></svg>
+            <svg class="icon icon-off"><use href="#i-screen-off"></use></svg>
+            <span class="ctrl-caption" id="screen-caption">Экран</span>
+          </button>
+
+          <button id="chat-toggle-btn" class="ctrl-btn" type="button" title="Чат и файлы (C)">
+            <svg class="icon"><use href="#i-chat"></use></svg>
+            <span class="ctrl-caption">Чат</span>
+            <span class="ctrl-badge" id="chat-toggle-badge" hidden>0</span>
+          </button>
+
+          <button id="games-toggle-btn" class="ctrl-btn" type="button" title="Игровой зал (G)">
+            <svg class="icon"><use href="#i-game"></use></svg>
+            <span class="ctrl-caption">Игры</span>
+          </button>
+
+          <button id="cinema-toggle-btn" class="ctrl-btn" type="button" title="Кинозал (K)">
+            <svg class="icon"><use href="#i-film"></use></svg>
+            <span class="ctrl-caption">Кинозал</span>
+          </button>
+
+          <button id="lan-btn" class="ctrl-btn" type="button" title="Виртуальная LAN (для игр по сети)">
+            <svg class="icon"><use href="#i-lan"></use></svg>
+            <span class="ctrl-caption">Вирт. LAN</span>
+          </button>
+
+          <button id="hangup-btn" class="ctrl-btn danger" type="button" title="Завершить звонок">
+            <svg class="icon"><use href="#i-hangup"></use></svg>
+            <span class="ctrl-caption">Завершить</span>
+          </button>
+        </div>
+          </div>
+        </div>
+        <aside class="chat-panel" id="chat-panel" aria-label="Текстовый чат комнаты">
+          <header class="chat-head">
+            <img
+              class="chat-bear"
+              src="/static/bear_chat.png"
+              alt=""
+              width="22"
+              height="22"
+              decoding="async"
+              aria-hidden="true"
+            />
+            <span class="chat-title">Чат комнаты</span>
+            <span class="chat-badge" id="chat-badge">0</span>
+            <button
+              id="chat-sound-btn"
+              class="chat-icon-btn chat-sound-btn is-on"
+              type="button"
+              title="Звук уведомлений о новых участниках включён"
+              aria-pressed="true"
+            >
+              <svg class="icon"><use href="#i-volume"></use></svg>
+            </button>
+            <button
+              id="chat-close-btn"
+              class="chat-icon-btn chat-close-btn"
+              type="button"
+              title="Скрыть чат"
+            >
+              <svg class="icon"><use href="#i-collapse"></use></svg>
+            </button>
+          </header>
+          <div class="chat-log" id="chat-log">
+            <p class="chat-empty" id="chat-empty">Сообщения и файлы видят все участники комнаты.</p>
+          </div>
+          <p class="chat-status" id="chat-status"></p>
+          <footer class="chat-foot">
+            <button id="attach-btn" class="chat-icon-btn" type="button" title="Прикрепить файл">
+              <svg class="icon"><use href="#i-attach"></use></svg>
+            </button>
+            <textarea id="chat-input" class="chat-input" rows="1" maxlength="2000"
+              placeholder="Сообщение… Enter"></textarea>
+            <button id="chat-send-btn" class="chat-icon-btn is-send" type="button" title="Отправить">
+              <svg class="icon"><use href="#i-send"></use></svg>
+            </button>
+          </footer>
+          <input id="file-input" class="chat-file-input" type="file" />
+        </aside>
+        <audio id="keep-alive-audio" class="keep-alive-audio" loop playsinline
+          preload="auto" aria-hidden="true"></audio>
+      </div>
+    </section>
+
+    <div id="invite-modal" class="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>
+      <div class="invite-card">
+        <header class="invite-head">
+          <svg class="icon"><use href="#i-link"></use></svg>
+          <h3 id="invite-title">Пригласить в комнату</h3>
+        </header>
+        <p class="invite-text">
+          Отправьте код комнаты (15 или 31 символ) — гость вставит его в поле «Код
+          комнаты» в приложении GarnyDS. Адрес и порт в приглашении не передаются:
+          они восстанавливаются из кода.
+        </p>
+        <label class="field-label" for="invite-code">Код комнаты</label>
+        <div class="invite-code-row">
+          <input id="invite-code" class="input invite-code-value" type="text" readonly spellcheck="false" />
+          <button id="invite-code-copy" class="btn ghost" type="button">Копировать код</button>
+        </div>
+        <p class="hint" id="invite-hint">
+          Код действует до перезапуска программы на компьютере хоста.
+        </p>
+        <div class="invite-links" id="invite-links" hidden>
+          <label class="field-label" for="invite-link-primary">Ссылка для браузера</label>
+          <div class="invite-code-row">
+            <input id="invite-link-primary" class="input invite-code-value" type="text" readonly spellcheck="false" />
+            <button id="invite-link-primary-copy" class="btn ghost" type="button">Копировать (IPv4)</button>
+          </div>
+          <div class="invite-code-row" id="invite-link-secondary-row" hidden>
+            <input id="invite-link-secondary" class="input invite-code-value" type="text" readonly spellcheck="false" />
+            <button id="invite-link-secondary-copy" class="btn ghost" type="button">Копировать (IPv6)</button>
+          </div>
+          <p class="hint" id="invite-link-hint"></p>
+        </div>
+        <div class="invite-actions">
+          <button id="invite-close-btn" class="btn primary" type="button">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="browser-warn-modal" class="invite-modal" role="dialog" aria-modal="true" aria-labelledby="browser-warn-title" hidden>
+      <div class="invite-card browser-warn-card">
+        <header class="invite-head">
+          <svg class="icon is-warn"><use href="#i-warn"></use></svg>
+          <h3 id="browser-warn-title">Внимание: раскрытие домашнего IP</h3>
+        </header>
+        <p class="invite-text" id="browser-warn-text">
+          Ссылка для входа через браузер содержит ваш IP-адрес. Любой, кому вы её
+          отправите, увидит этот адрес — и в сообщении, и в адресной строке браузера.
+          Безопасный способ пригласить человека — отправить код комнаты: адрес в нём
+          замаскирован и не показывается.
+        </p>
+        <div class="browser-warn-form" id="browser-warn-form" hidden>
+          <label class="field-label" for="browser-warn-url">Ссылка с вашим IP-адресом</label>
+          <input id="browser-warn-url" class="input browser-warn-url" type="text" readonly spellcheck="false" />
+          <p class="hint is-warn" id="browser-warn-hint"></p>
+        </div>
+        <div class="invite-actions">
+          <button id="browser-warn-cancel" class="btn ghost" type="button">Отмена</button>
+          <button id="browser-warn-continue" class="btn primary" type="button">Продолжить</button>
+          <button id="browser-warn-copy" class="btn ghost" type="button" hidden>Копировать ссылку</button>
+          <button id="browser-warn-open" class="btn ghost" type="button" hidden>Открыть в браузере</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="guide-modal" class="guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
+      <div class="guide-card">
+        <header class="guide-head">
+          <h3 id="guide-title">Как создать комнату и подключиться</h3>
+          <button id="guide-close-x" class="guide-x" type="button" aria-label="Закрыть гайд">×</button>
+        </header>
+        <div class="guide-scroll">
+          <p class="guide-lead">
+            Никакой регистрации и серверов. Вы создаёте комнату прямо у себя на
+            компьютере или телефоне и отправляете другу код или ссылку.
+          </p>
+          <section class="guide-step">
+            <h4><span class="guide-num">1</span> Откройте комнату</h4>
+            <p>
+              Введите своё имя и нажмите «Войти в комнату» (при первом запуске
+              разрешите доступ к микрофону и камере).
+            </p>
+          </section>
+          <section class="guide-step">
+            <h4><span class="guide-num">2</span> Пригласите друга</h4>
+            <p>
+              Нажмите «Скопировать код комнаты» (или «Скопировать ссылку») и
+              отправьте другу в любом мессенджере.
+            </p>
+          </section>
+          <section class="guide-step">
+            <h4><span class="guide-num">3</span> Друг подключается</h4>
+            <p>
+              Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает
+              «Подключиться». Если друг на компьютере — он может просто открыть вашу
+              ссылку в обычном браузере без установки программы.
+            </p>
+          </section>
+          <section class="guide-block">
+            <h4>Что нужно для работы</h4>
+            <ul>
+              <li>Стабильный интернет или общий домашний Wi-Fi.</li>
+              <li>
+                Для создания комнаты нужен домашний интернет с прямым («белым») IP
+                или включённый IPv6 (на мобильном интернете 4G создавать комнату
+                обычно не даёт сам оператор, но подключаться к чужой комнате с
+                телефона можно без проблем).
+              </li>
+              <li>
+                Пароль комнаты — по желанию (если оставить пустым, вход свободный; с
+                паролем включается защита переписки).
+              </li>
+            </ul>
+          </section>
+          <section class="guide-block">
+            <h4>Если не подключается</h4>
+            <ul>
+              <li>
+                <strong>Перезагрузите домашний роутер:</strong> если роутер долго
+                работал без перезагрузки, его таблица портов могла зависнуть —
+                выключите роутер из розетки на 10–15 секунд, включите снова и
+                повторите попытку.
+              </li>
+              <li>
+                Создатель комнаты должен держать программу открытой — пока он в
+                комнате, комната работает.
+              </li>
+              <li>
+                Если друг открыл ссылку в браузере и увидел предупреждение о
+                сертификате — нажмите «Дополнительно → Перейти на сайт» (это
+                локальное прямое соединение без внешнего сервера).
+              </li>
+            </ul>
+          </section>
+        </div>
+        <div class="guide-actions">
+          <button id="guide-close-btn" class="btn ghost" type="button">Понятно</button>
+          <button id="guide-start-btn" class="btn primary" type="button">Создать комнату</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+
+    <div id="lan-modal" class="lan-modal" role="dialog" aria-modal="true" aria-labelledby="lan-title" hidden>
+      <div class="lan-card">
+        <header class="lan-head">
+          <svg class="icon"><use href="#i-lan"></use></svg>
+          <h3 id="lan-title">Виртуальная LAN для игр</h3>
+          <button id="lan-cancel-btn" class="btn ghost tiny" type="button">Закрыть</button>
+        </header>
+        <p class="lan-text" id="lan-hint">
+          Для виртуальной локальной сети нужен официальный клиент WireGuard для
+          Windows: GarnyDS сам запускает его скрыто и поднимает сетевой адаптер.
+          Установите клиент или укажите путь к wireguard.exe вручную, после чего
+          нажмите переключатель заново.
+        </p>
+        <p class="lan-path">wireguard.exe: <code id="lan-exe-path">не найден</code></p>
+        <p class="lan-path">UDP-мост для игр: <code id="lan-relay">не запущен</code></p>
+        <p class="hint is-warn" id="lan-error" hidden></p>
+        <div class="lan-actions">
+          <button id="lan-pick-btn" class="btn primary" type="button">Указать wireguard.exe вручную</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="bans-modal" class="bans-modal" role="dialog" aria-modal="true" aria-labelledby="bans-title" hidden>
+      <div class="bans-card">
+        <header class="bans-head">
+          <svg class="icon"><use href="#i-ban"></use></svg>
+          <h3 id="bans-title">Баны</h3>
+          <button id="bans-close-btn" class="btn ghost tiny" type="button">Закрыть</button>
+        </header>
+        <p class="bans-empty" id="bans-empty">Забаненных участников нет.</p>
+        <ul class="bans-list" id="bans-list"></ul>
+      </div>
+    </div>
+
+    <div id="games-screen" class="games-screen" aria-hidden="true">
+      <div id="games-window" class="games-window" role="dialog" aria-label="Игровой зал">
+        <header class="games-head">
+          <div class="games-head-title">
+            <svg class="icon"><use href="#i-game"></use></svg>
+            <div>
+              <h2>Игровой зал</h2>
+              <span id="games-subtitle">Столы для девяти настольных игр</span>
+            </div>
+          </div>
+          <div class="games-head-actions">
+            <button id="games-sound-btn" class="btn ghost tiny games-sound-btn is-on" type="button" aria-pressed="true" title="Звуки игр включены (нажмите, чтобы выключить)" aria-label="Звук игр">
+              <svg class="icon"><use href="#i-volume"></use></svg>
+              <span class="games-sound-label">Звук игр</span>
+            </button>
+            <button id="games-refresh-btn" class="btn ghost tiny" type="button">Обновить</button>
+            <button id="games-close-btn" class="btn ghost tiny" type="button">Закрыть <span class="games-esc">(Esc)</span></button>
+          </div>
+        </header>
+        <div class="games-body">
+          <section class="games-lobby" aria-label="Список игр и столов">
+            <details class="games-picker" open>
+              <summary class="games-picker-summary">
+                <span class="games-picker-title">Выбор игры</span>
+                <span class="games-picker-hint">9 настольных игр</span>
+              </summary>
+              <div id="games-catalog" class="games-catalog"></div>
+            </details>
+            <div id="games-create" class="games-create"></div>
+            <h3 class="games-section-title">Столы</h3>
+            <div id="games-tables" class="games-tables"></div>
+          </section>
+          <section class="games-board-area" aria-label="Стол">
+            <p class="games-placeholder" id="games-placeholder">
+              Выберите игру и создайте стол — свободные места займут боты.
+            </p>
+            <div id="games-table-view" class="games-table-view" hidden>
+              <header class="games-table-head">
+                <div>
+                  <h3 id="games-table-title">Стол</h3>
+                  <span id="games-table-sub" class="games-table-sub"></span>
+                </div>
+                <div class="games-table-buttons" id="games-table-buttons"></div>
+              </header>
+              <p class="games-status" id="games-status"></p>
+              <div class="games-arena" id="games-arena">
+                <div class="games-seats" id="games-seats"></div>
+                <div class="games-board" id="games-board"></div>
+              </div>
+              <div class="games-actions" id="games-actions"></div>
+              <details class="games-log-wrap">
+                <summary>Журнал партии</summary>
+                <div class="games-log" id="games-log"></div>
+              </details>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div id="chat-menu" class="chat-menu" role="menu" aria-label="Действия с сообщением" hidden></div>
+
+    <div id="input-menu" class="chat-menu input-menu" role="menu" aria-label="Действия с полем ввода" hidden></div>
+
+    <div id="chat-drop" class="drop-zone" aria-hidden="true">
+      <div class="drop-zone-card">
+        <svg class="icon"><use href="#i-files"></use></svg>
+        <span class="drop-zone-title">Отпустите файлы — отправлю в чат</span>
+        <span class="drop-zone-hint" id="chat-drop-hint">До 5 файлов, до 512 МБ каждый</span>
+      </div>
+    </div>
+
+    <div id="overlay" class="overlay">
+      <div class="overlay-card">
+        <h3 id="overlay-title">Доступ к камере и микрофону</h3>
+        <p id="overlay-text">
+          Не удалось получить доступ к устройствам. Проверьте, что камера и микрофон
+          не заняты другим приложением, и повторите попытку.
+        </p>
+        <div class="overlay-actions">
+          <button id="overlay-retry" class="btn primary" type="button">Повторить</button>
+          <button id="overlay-close" class="btn ghost" type="button">Продолжить без устройств</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="stage" class="stage">
+      <video id="stage-video" class="stage-video" autoplay playsinline muted></video>
+      <div class="stage-bar">
+        <span class="stage-name" id="stage-name">Участник</span>
+        <div class="stage-actions">
+          <button id="stage-fullscreen" class="btn ghost tiny" type="button" title="На весь экран (F)">
+            <svg class="icon"><use href="#i-expand"></use></svg>
+            <span id="stage-fullscreen-label">На весь экран</span>
+          </button>
+          <button id="stage-close" class="btn ghost tiny" type="button" title="Свернуть (Esc)">
+            <svg class="icon"><use href="#i-collapse"></use></svg>
+            <span>Свернуть</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="games-rules" class="rules-modal" aria-hidden="true">
+      <div class="rules-card" role="dialog" aria-modal="true" aria-labelledby="games-rules-title">
+        <header class="rules-head">
+          <div>
+            <h3 id="games-rules-title">Правила игры</h3>
+            <span class="rules-sub" id="games-rules-sub"></span>
+          </div>
+          <button id="games-rules-close" class="btn ghost tiny" type="button">Закрыть (Esc)</button>
+        </header>
+        <div class="rules-body" id="games-rules-body"></div>
+      </div>
+    </div>
+
+    <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
+
+    <script src="/static/app.js"></script>
+  </div>
+
+</body>
+</html>
+
+

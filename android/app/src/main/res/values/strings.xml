@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GarnyDS</string>
+    <string name="loading">Готовим GarnyDS…</string>
+    <string name="loading_hint">Запускаем локальный сервер, это займёт пару секунд</string>
+    <string name="error_title">Не удалось запустить</string>
+    <string name="error_timeout">Сервер не ответил за 60 секунд. Попробуйте перезапустить приложение.</string>
+    <string name="pick_file">Выберите файл</string>
+    <string name="save_file_hint">GarnyDS: файл из комнаты</string>
+</resources>

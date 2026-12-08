@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GarnyDS" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/garnyds_bg</item>
+        <item name="android:statusBarColor">@color/garnyds_bg</item>
+        <item name="android:navigationBarColor">@color/garnyds_bg</item>
+        <item name="android:colorAccent">@color/garnyds_accent</item>
+        <item name="android:textColorPrimary">@color/garnyds_text</item>
+    </style>
+</resources>

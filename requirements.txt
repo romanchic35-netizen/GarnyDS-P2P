@@ -1,0 +1,15 @@
+# Зависимости настольной версии GarnyDS (Windows 10/11, Python 3.10+).
+# Установка: pip install -r requirements.txt
+# (или скриптом: powershell -ExecutionPolicy Bypass -File tools\install_deps.ps1)
+fastapi
+uvicorn[standard]
+websockets
+pywebview
+pythonnet
+cryptography
+psutil
+python-chess
+yt-dlp
+
+# Только для сборки dist\GarnyDS (tools\build.ps1)
+pyinstaller

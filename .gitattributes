@@ -1,2 +1,16 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Единый стиль переводов строк в репозитории: LF для всего, CRLF там, где его
+# ждут Windows-инструменты (PowerShell-скрипты и bat-файлы).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Двоичные файлы: Git не должен пытаться их сливать и менять перевод строк.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.wasm binary
+*.apk binary
+*.exe binary
+*.zip binary

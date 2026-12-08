@@ -1,0 +1,57 @@
+# Внешние бинарники виртуальной LAN (wireguard.exe, wintun.dll) не в репозитории:
+# папка создаётся по кнопке в интерфейсе и скачивается с официального сервера.
+lan_modules/
+
+# Сборка и артефакты
+build/
+dist/
+*.spec
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Логи и временные отчёты инструментов
+*.log
+tools/*_out*.txt
+tools/build_err.txt
+tools/build_log.txt
+tools/js_validate_report.txt
+tools/*_report*.txt
+tools/*_check.txt
+tools/states_out.json
+tools/install_DONE.txt
+tools/chrome_profile/
+tools/rnnoise_dl/
+tools/home_shots/
+tools/mobile_shots/
+
+# Временные каталоги сборки и прогонов
+Temp/
+tmp/
+files.txt
+latest_version.json
+
+# Сертификаты и ключи создаются при запуске и никогда не коммитятся
+*.pem
+*.key
+certs/
+
+# Рабочие выгрузки консольных прогонов
+tools/_*.txt
+
+# Сборка Android-приложения (Chaquopy): проект в android/, инструменты качаются
+# в %LOCALAPPDATA%\GarnyDS-Android, а сгенерированные каталоги живут в build/.
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+
+# Логи смартфонной сборки пишутся при каждом запуске инструментов
+tools/android_build_log.txt
+tools/android_gradle_log.txt
+tools/android_gradle_error.txt
+tools/android_setup_log.txt
+

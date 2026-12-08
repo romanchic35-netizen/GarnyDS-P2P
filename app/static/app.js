@@ -1,0 +1,18503 @@
+/* GarnyDS — групповой видеочат (WebRTC Mesh, 2–5 участников). */
+(() => {
+  "use strict";
+
+  // ------------------------------- Константы ------------------------------- //
+  const DEFAULT_NAME = "Гость";
+  const MAX_NAME_LENGTH = 24;
+  const DEFAULT_PORT = 8000;
+  const MAX_PEERS = 8;
+  const MAX_ROOM_PASSWORD = 64;
+  // E2EE чата: AES-GCM 256, ключ из пароля комнаты (PBKDF2-SHA256).
+  const E2EE_PREFIX = "gds1.";
+  const E2EE_SALT = "GarnyDS chat room v1";
+  const E2EE_ITERATIONS = 210000;
+  const E2EE_TEXT_LIMIT = 1200;
+  // Шумодав всегда включён: базовый (WebAudio) или умный (RNNoise).
+  const NOISE_MODES = ["basic", "smart"];
+  // Звук уведомления о новом участнике: короткий тон на WebAudio, без файлов.
+  const NOTIFY_SOUND_KEY = "garnyds.notifySound";
+  // Звуки игровых столов: шелест карт, стук фигур, щелчки — тоже на WebAudio.
+  const GAME_SOUND_KEY = "garnyds.games.sound";
+  const NOISE_TITLES = {
+    basic: "Базовое шумоподавление (N)",
+    smart: "Умный шумодав RNNoise (N)",
+  };
+  const NOISE_CAPTIONS = {
+    basic: "Шумодав",
+    smart: "Шумодав+",
+  };
+  // Экономия ресурсов: включается автоматически, когда на компьютере запущена
+  // игра (её определяет сервер/окно), либо вручную кнопкой. Голос остаётся,
+  // выключаются камера, анимации, метраж и тяжёлые звуки.
+  const PERF_STORAGE_KEY = "garnyds.perf.v1";
+  const PERF_POLL_INTERVAL = 10000;
+  const PERF_CHAT_LIMIT = 300;
+  const PERF_VIDEO_BITRATE = 150000;
+  const PERF_VIDEO_FPS = 5;
+  const PERF_VIDEO_SCALE = 4;
+  const RTC_CONFIG = {
+    // Заполняется applyIceServers(): встроенный STUN хоста первым, затем
+    // пользовательский список и расширенный базовый пул серверов.
+    iceServers: [],
+    bundlePolicy: "max-bundle",
+    iceCandidatePoolSize: 4,
+  };
+  // Базовый пул STUN (первые две строки — исторические российские серверы).
+  const DEFAULT_STUN_SERVERS = [
+    "stun:stun.sipnet.ru:3478",
+    "stun:stun.yandex.ru:3478",
+    "stun:stun.sipnet.net:3478",
+    "stun:stun.zadarma.com:3478",
+    "stun:stun.mangotele.com:3478",
+    "stun:stun.arbuz.ru:3478",
+    "stun:stun.comtube.ru:3478",
+    "stun:stun.cloudflare.com:3478",
+    "stun:stun.l.google.com:19302",
+    "stun:stun1.l.google.com:19302",
+    "stun:stun.voip.blackberry.com:3478",
+    "stun:stun.antisip.com:3478",
+    "stun:stun.flashdance.cx:3478",
+  ];
+  const MAX_STUN_SERVERS = 24;
+  const STUN_STORAGE_KEY = "garnyds.stun.v1";
+  const IP_STATUS_UNKNOWN_TEXT =
+    "IP не определён (UPnP и STUN недоступны) — добавьте рабочий STUN-сервер в настройках ниже или откройте порты 8000–8002 вручную";
+  const JOIN_HINT_TEXT =
+    "Код комнаты (15 символов) присылает хост: адрес и порт в приглашении не передаются, они восстанавливаются из кода. Пароль нужен, только если хост его задал. В браузере подтвердите локальный сертификат.";
+  const MEMO_HINT_TEXT =
+    "Код комнаты работает и в домашней сети, и через интернет (при включённом UPnP). При «сером» IP (CGNAT) включите программу виртуальной локальной сети (или встроенный режим Виртуальная LAN): код выдаётся уже для адреса виртуальной сети.";
+
+  const $ = (id) => document.getElementById(id);
+
+  // -------------------------------- Элементы -------------------------------- //
+  const ui = {
+    home: $("home-screen"),
+    call: $("call-screen"),
+    nameInput: $("name-input"),
+    roomCodeInput: $("room-code-input"),
+    hostPasswordInput: $("room-password-input"),
+    joinPasswordInput: $("join-password-input"),
+    ipSelect: $("ip-select"),
+    copyCodeBtn: $("copy-code-btn"),
+    copyCodeLabel: $("copy-code-label"),
+    copyLinkBtn: $("copy-link-btn"),
+    copyLinkLabel: $("copy-link-label"),
+    copyLinkV6Btn: $("copy-link-v6-btn"),
+    copyLinkV6Label: $("copy-link-v6-label"),
+    ipv6Hint: $("ipv6-hint"),
+    roomCodeNote: $("room-code-note"),
+    roomCodeValue: $("room-code-value"),
+    hostHint: $("host-hint"),
+    joinHint: $("join-hint"),
+    nameHint: $("name-hint"),
+    startHostBtn: $("start-host-btn"),
+    joinBtn: $("join-btn"),
+    localNetInfo: $("local-net-info"),
+    localStatusDot: $("local-status-dot"),
+    appVersion: $("app-version"),
+    appVersionNote: $("app-version-note"),
+    brandLogo: $("brand-logo"),
+    brandLogoImg: $("brand-logo-img"),
+    statusPill: $("status-pill"),
+    statusDot: $("status-dot"),
+    statusText: $("status-text"),
+    peerCount: $("peer-count"),
+    inviteBtn: $("invite-btn"),
+    inviteModal: $("invite-modal"),
+    inviteHint: $("invite-hint"),
+    inviteCode: $("invite-code"),
+    inviteCodeCopy: $("invite-code-copy"),
+    inviteLinksBlock: $("invite-links"),
+    inviteLinkPrimary: $("invite-link-primary"),
+    inviteLinkPrimaryCopy: $("invite-link-primary-copy"),
+    inviteLinkSecondaryRow: $("invite-link-secondary-row"),
+    inviteLinkSecondary: $("invite-link-secondary"),
+    inviteLinkSecondaryCopy: $("invite-link-secondary-copy"),
+    inviteLinkHint: $("invite-link-hint"),
+    inviteCloseBtn: $("invite-close-btn"),
+    browserLinkBtn: $("browser-link-btn"),
+    browserWarnModal: $("browser-warn-modal"),
+    browserWarnForm: $("browser-warn-form"),
+    browserWarnUrl: $("browser-warn-url"),
+    browserWarnHint: $("browser-warn-hint"),
+    browserWarnCancel: $("browser-warn-cancel"),
+    browserWarnContinue: $("browser-warn-continue"),
+    browserWarnCopy: $("browser-warn-copy"),
+    browserWarnOpen: $("browser-warn-open"),
+    grid: $("peer-grid"),
+    localCard: $("local-card"),
+    localVideo: $("local-video"),
+    localName: $("local-name"),
+    localAvatar: $("local-avatar"),
+    localSpeak: $("local-speak"),
+    localMutedBadge: $("local-muted-badge"),
+    micBtn: $("mic-btn"),
+    micCaption: $("mic-caption"),
+    camBtn: $("cam-btn"),
+    camCaption: $("cam-caption"),
+    noiseBtn: $("noise-btn"),
+    noiseCaption: $("noise-caption"),
+    cameraSelect: $("camera-select"),
+    switchCamBtn: $("switch-cam-btn"),
+    micSelect: $("mic-select"),
+    switchMicBtn: $("switch-mic-btn"),
+    screenBtn: $("screen-btn"),
+    screenCaption: $("screen-caption"),
+    chatToggleBtn: $("chat-toggle-btn"),
+    chatToggleBadge: $("chat-toggle-badge"),
+    chatPanel: $("chat-panel"),
+    chatLog: $("chat-log"),
+    chatEmpty: $("chat-empty"),
+    chatBadge: $("chat-badge"),
+    chatInput: $("chat-input"),
+    chatSendBtn: $("chat-send-btn"),
+    chatStatus: $("chat-status"),
+    attachBtn: $("attach-btn"),
+    fileInput: $("file-input"),
+    chatMenu: $("chat-menu"),
+    inputMenu: $("input-menu"),
+    chatDrop: $("chat-drop"),
+    chatDropHint: $("chat-drop-hint"),
+    stage: $("stage"),
+    stageVideo: $("stage-video"),
+    stageName: $("stage-name"),
+    stageClose: $("stage-close"),
+    stageFullscreen: $("stage-fullscreen"),
+    stageFullscreenLabel: $("stage-fullscreen-label"),
+    localExpandBtn: $("local-expand-btn"),
+    localHint: $("local-hint"),
+    hangupBtn: $("hangup-btn"),
+    gamesToggleBtn: $("games-toggle-btn"),
+    gamesScreen: $("games-screen"),
+    gamesWindow: $("games-window"),
+    gamesCloseBtn: $("games-close-btn"),
+    gamesRefreshBtn: $("games-refresh-btn"),
+    gamesSubtitle: $("games-subtitle"),
+    gamesCatalog: $("games-catalog"),
+    gamesCreate: $("games-create"),
+    gamesTables: $("games-tables"),
+    gamesPlaceholder: $("games-placeholder"),
+    gamesTableView: $("games-table-view"),
+    gamesTableTitle: $("games-table-title"),
+    gamesTableSub: $("games-table-sub"),
+    gamesTableButtons: $("games-table-buttons"),
+    gamesSeats: $("games-seats"),
+    gamesArena: $("games-arena"),
+    gamesStatus: $("games-status"),
+    gamesBoard: $("games-board"),
+    gamesActions: $("games-actions"),
+    gamesLog: $("games-log"),
+    gamesRules: $("games-rules"),
+    gamesRulesTitle: $("games-rules-title"),
+    gamesRulesSub: $("games-rules-sub"),
+    gamesRulesBody: $("games-rules-body"),
+    gamesRulesClose: $("games-rules-close"),
+    callMain: $("call-main"),
+    cinemaToggleBtn: $("cinema-toggle-btn"),
+    cinemaPanel: $("cinema-panel"),
+    cinemaCloseBtn: $("cinema-close-btn"),
+    cinemaFullscreenBtn: $("cinema-fullscreen-btn"),
+    cinemaFullscreenLabel: $("cinema-fullscreen-label"),
+    cinemaUrlInput: $("cinema-url-input"),
+    cinemaLoadBtn: $("cinema-load-btn"),
+    cinemaStopBtn: $("cinema-stop-btn"),
+    cinemaFileBtn: $("cinema-file-btn"),
+    cinemaFileInput: $("cinema-file-input"),
+    cinemaVideo: $("cinema-video"),
+    cinemaEmpty: $("cinema-empty"),
+    cinemaFlash: $("cinema-flash"),
+    cinemaStatus: $("cinema-status"),
+    cinemaNow: $("cinema-now"),
+    cinemaSourceWrap: document.querySelector(".cinema-source"),
+    keepAliveAudio: $("keep-alive-audio"),
+    cinemaWaiting: $("cinema-waiting"),
+    cinemaWaitingText: $("cinema-waiting-text"),
+    cinemaVolumeWrap: $("cinema-volume-wrap"),
+    cinemaVolume: $("cinema-volume"),
+    fxCanvas: $("fx-canvas"),
+    toast: $("toast"),
+    overlay: $("overlay"),
+    overlayTitle: $("overlay-title"),
+    overlayText: $("overlay-text"),
+    overlayRetry: $("overlay-retry"),
+    overlayClose: $("overlay-close"),
+    upnpPanel: $("upnp-panel"),
+    upnpDot: $("upnp-dot"),
+    upnpHint: $("upnp-hint"),
+    upnpDiagnoseBtn: $("upnp-diagnose-btn"),
+    upnpAdvice: $("upnp-advice"),
+    upnpRetryBtn: $("upnp-retry-btn"),
+    upnpPill: $("upnp-pill"),
+    upnpPillText: $("upnp-pill-text"),
+    stunDetails: $("stun-details"),
+    stunList: $("stun-list"),
+    stunInput: $("stun-input"),
+    stunAddBtn: $("stun-add-btn"),
+    stunResetBtn: $("stun-reset-btn"),
+    stunHint: $("stun-hint"),
+    stunCount: $("stun-count"),
+    stunHost: $("stun-host"),
+    memoHint: $("net-memo"),
+    addrDetails: $("addr-details"),
+    netAccDot: $("net-acc-dot"),
+    netAccNote: $("net-acc-note"),
+    guestNote: $("guest-mode-note"),
+    chatCloseBtn: $("chat-close-btn"),
+    chatSoundBtn: $("chat-sound-btn"),
+    gamesSoundBtn: $("games-sound-btn"),
+    lanBtn: $("lan-btn"),
+    lanPill: $("lan-pill"),
+    lanPillText: $("lan-pill-text"),
+    localLanIp: $("local-lan-ip"),
+    lanModal: $("lan-modal"),
+    lanExePath: $("lan-exe-path"),
+    lanRelay: $("lan-relay"),
+    lanError: $("lan-error"),
+    lanPickBtn: $("lan-pick-btn"),
+    lanCancelBtn: $("lan-cancel-btn"),
+    localHostBadge: $("local-host-badge"),
+    bansBtn: $("bans-btn"),
+    bansCount: $("bans-count"),
+    bansModal: $("bans-modal"),
+    bansList: $("bans-list"),
+    bansEmpty: $("bans-empty"),
+    bansCloseBtn: $("bans-close-btn"),
+    guideBtn: $("guide-btn"),
+    themeBtn: $("theme-btn"),
+    langBtn: $("lang-btn"),
+    avatarPicker: $("avatar-picker"),
+    perfBtn: $("perf-btn"),
+    perfText: $("perf-text"),
+    perfAutoInput: $("perf-auto-input"),
+    guideModal: $("guide-modal"),
+    guideCloseX: $("guide-close-x"),
+    guideCloseBtn: $("guide-close-btn"),
+    guideStartBtn: $("guide-start-btn"),
+    homeGamesBtn: $("home-games-btn"),
+  };
+  // -------------------------------- Состояние ------------------------------- //
+  const state = {
+    mode: "idle",
+    inCall: false,
+    // Выбранная тема интерфейса: "auto" (как в системе), "dark" или "light".
+    theme: "auto",
+    // Язык интерфейса: "auto" (как в системе), "ru" или "en". langResolved —
+    // язык, который реально применён сейчас (нужен для подписей).
+    lang: "auto",
+    langResolved: "ru",
+    // Выбранная аватарка: null — «Авто» (случайная), иначе номер 0..7.
+    avatarChoice: null,
+    // Аватарка, назначенная сервером комнаты (когда выбран режим «Авто»).
+    avatarIndex: null,
+    // Оболочка смартфонного приложения (Android WebView): включает мобильную
+    // раскладку и скрывает то, что на телефоне недоступно.
+    androidShell: false,
+    isHost: false,
+    hostId: "",
+    bans: [],
+    bansOpen: false,
+    e2eeKey: null,
+    e2eeReady: false,
+    e2eePassword: "",
+    peerId: null,
+    name: DEFAULT_NAME,
+    ws: null,
+    peers: new Map(),
+    localStream: null,
+    micOn: true,
+    // Камера по умолчанию выключена: видеотрек запрашивается только тогда,
+    // когда человек сам нажимает кнопку камеры (иначе кадр мелькает при входе).
+    camOn: false,
+    // Направление камеры на телефоне: null — как выберет система. Удержание
+    // кнопки камеры переключает между "user" и "environment".
+    cameraFacing: null,
+    noiseMode: "smart",
+    maxPeers: MAX_PEERS,
+    network: null,
+    ipStatus: null,
+    ipPending: null,
+    stunServers: [],
+    stunHost: null,
+    stunPending: null,
+    version: null,
+    addressPinned: false,
+    roomAddress: "",
+    joinIp: "",
+    joinPort: DEFAULT_PORT,
+    joinPassword: "",
+    reconnectAttempts: 0,
+    reconnectTimer: 0,
+    allowSelf: false,
+    inviteHandled: false,
+    pendingJoin: null,
+    lastCode: "",
+    roomCode: "",
+    roomCodeAddress: "",
+    leaving: false,
+    welcomed: false,
+    pendingSignals: [],
+    mutedPeers: new Set(),
+    audioContext: null,
+    notifyAudio: null,
+    gameAudio: null,
+    gameBus: null,
+    gameNoise: null,
+    gameSoundPrev: null,
+    gameSoundPlays: 0,
+    upnpDiagnose: null,
+    upnpDiagnosePending: null,
+    denoise: null,
+    denoiseError: "",
+    denoiseWasm: null,
+    workletReady: false,
+    analysers: new Map(),
+    speakingUntil: new Map(),
+    meterTimer: 0,
+    blockedAudio: [],
+    cameraId: "",
+    micId: "",
+    screenOn: false,
+    screenStream: null,
+    screenAudioTrack: null,
+    screenAudioLevel: null,
+    screenAudioSilent: false,
+    cameraTrack: null,
+    stageId: null,
+    appFullscreen: false,
+    rulesOpen: false,
+    celebrated: "",
+    chatOpen: true,
+    chatUnread: 0,
+    chatAutoCollapsed: false,
+    keepAliveContext: null,
+    keepAliveNodes: null,
+    keepAliveAudioOn: false,
+    micRestoring: false,
+    micWatchTimer: null,
+    silentWav: "",
+    pingTimer: null,
+    peerPings: new Map(),
+    wakeLock: null,
+    sharePort: 0,
+    roomPort: 0,
+    sharedFiles: [],
+    // Адрес сервера комнаты: единственный источник ссылок на файлы.
+    roomBase: "",
+    upnp: null,
+    upnpPending: null,
+    gamesOpen: false,
+    gamesCatalog: [],
+    gamesTables: [],
+    gamesTablesSig: "",
+    gameTable: null,
+    // Стол, от которого игрок отошёл «К списку»: он ещё живёт на сервере,
+    // но сам не должен открываться заново от сообщений WebSocket.
+    gameDetached: "",
+    gameBusy: false,
+    gameSelection: null,
+    gameTransfer: false,
+    gameCvetColorCard: null,
+    gamePlacement: null,
+    gameDraw: [],
+    gameRaise: null,
+    gameRaiseRaw: null,
+    gameRaiseError: "",
+    gameRaiseFocus: false,
+    gameRaiseCaret: null,
+    gameTrumpPrev: null,
+    gamePeer: "",
+    // Опрос открытого стола: в «Играх без комнаты» WebSocket-рассылки нет,
+    // поэтому ходы ботов подтягиваются запросом к локальному серверу.
+    gamePoll: { id: "", timer: 0, sig: "", errors: 0, active: false },
+    gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
+    cinemaOpen: false,
+    cinemaFullscreen: false,
+    cinemaSource: { kind: "", provider: "", fileId: "", url: "", link: "", title: "" },
+    cinemaClock: null,
+    cinemaPending: null,
+    cinemaHls: null,
+    cinemaWaiting: false,
+    cinemaLeaderId: null,
+    cinemaLeaderName: "",
+    cinemaApplyUntil: 0,
+    cinemaVolume: 1,
+    guestView: false,
+    // Экономия ресурсов: auto — следить за играми, manual — включено вручную,
+    // active — режим реально работает сейчас.
+    perf: {
+      auto: true,
+      manual: false,
+      active: false,
+      game: "",
+      reason: "",
+      // Режим шумодава до экономии: после неё умный шумодав возвращается сам.
+      noiseBefore: "",
+      timer: 0,
+    },
+    mobile: false,
+    shell: false,
+    lanEnabled: false,
+    lanBusy: false,
+    lanPending: false,
+    lanInfo: null,
+    lanIps: {},
+    lanSelfIp: "",
+    lanPoll: 0,
+    lanPicking: false,
+  };
+
+  // --------------------------- Окружение и адаптив --------------------------- //
+  // Гость, открывший ссылку во внешнем браузере, видит только «Подключиться».
+  const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"];
+  const GUEST_STORE_KEY = "garnyds.guest.v1";
+
+  function isLoopbackHost(host) {
+    return LOOPBACK_HOSTS.indexOf(String(host || "").toLowerCase()) >= 0;
+  }
+
+  function isNativeShell() {
+    return Boolean(window.pywebview);
+  }
+
+  // Смартфонная оболочка: страницу открыло приложение (Android WebView), а не
+  // браузер. Параметр shell=android подставляет MainActivity, поэтому оболочка
+  // известна сразу, ещё до первого запроса к серверу.
+  function isAndroidShell() {
+    if (window.__GARNYDS_SHELL__ === "android") {
+      return true;
+    }
+    try {
+      const shell = new URLSearchParams(window.location.search).get("shell");
+      return String(shell || "").toLowerCase() === "android";
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Гостевой режим: страница открыта во внешнем браузере (не в окне pywebview)
+  // и не с локального адреса. Только тогда адрес берётся из адресной строки.
+  function isBrowserGuest() {
+    if (isNativeShell()) {
+      return false;
+    }
+    const host = String(window.location.hostname || "").toLowerCase();
+    if (!host || isLoopbackHost(host)) {
+      return false;
+    }
+    return true;
+  }
+
+  function isMobileDevice() {
+    const ua = String(navigator.userAgent || "");
+    return /Android|iPhone|iPad|iPod|Windows Phone|IEMobile|Opera Mini|Mobile Safari/i.test(ua);
+  }
+
+  function isMobileLayout() {
+    if (isMobileDevice()) {
+      return true;
+    }
+    const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    const narrow = Boolean(window.matchMedia && window.matchMedia("(max-width: 768px)").matches);
+    return coarse && narrow;
+  }
+
+  // Хост комнаты — окно приложения или локальный адрес. Гость во внешнем
+  // браузере только смотрит и общается: экран, файлы, виртуальная LAN и баны
+  // остаются в распоряжении хоста.
+  function roomHost() {
+    return !state.guestView;
+  }
+
+  function applyHostRestrictions() {
+    const host = roomHost();
+    if (document.body) {
+      document.body.classList.toggle("is-room-host", host);
+      document.body.classList.toggle("is-room-guest", !host);
+    }
+    if (host) {
+      return;
+    }
+    ["screen-btn", "lan-btn", "attach-btn", "cinema-file-btn", "bans-btn"].forEach((id) => {
+      const node = $(id);
+      if (node) {
+        node.hidden = true;
+        node.setAttribute("aria-hidden", "true");
+      }
+    });
+    if (ui.cinemaFileInput) {
+      ui.cinemaFileInput.disabled = true;
+    }
+  }
+
+  // Смартфонное приложение (APK): в нём нет демонстрации экрана, виртуальной LAN
+  // (она собрана под Windows) и выбора файлов с диска компьютера. Передача файлов
+  // из памяти телефона и ссылка на видео в кинозале остаются.
+  // Простая памятка для телефона: без терминов «IPv6/UPnP/роутер/порт» — всё
+  // сводится к коду комнаты. На компьютере остаётся полный гайд из index.html.
+  const MOBILE_GUIDE_HTML = [
+    '<p class="guide-lead">Никакой регистрации и серверов. Вы создаёте комнату прямо у себя на компьютере или телефоне и отправляете другу код или ссылку.</p>',
+    '<section class="guide-step"><h4><span class="guide-num">1</span> Создайте комнату</h4><p>Введите своё имя и нажмите «Войти в комнату» (при первом запуске разрешите доступ к микрофону и камере).</p></section>',
+    '<section class="guide-step"><h4><span class="guide-num">2</span> Пригласите друга</h4><p>Нажмите «Скопировать код комнаты» (или «Скопировать ссылку») и отправьте другу в любом мессенджере.</p></section>',
+    '<section class="guide-step"><h4><span class="guide-num">3</span> Друг подключается</h4><p>Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться».</p></section>',
+    '<section class="guide-block"><h4>Что нужно для работы</h4><ul><li>Стабильный интернет или общий домашний Wi-Fi.</li></ul></section>',
+    '<section class="guide-block"><h4>Если не подключается</h4><ul><li>Создатель комнаты должен держать программу открытой — пока он в комнате, комната работает.</li><li>Проверьте, что у обоих есть интернет.</li></ul></section>',
+  ].join("");
+
+  function applyMobileShellRestrictions() {
+    if (!state.androidShell) {
+      return;
+    }
+    ["screen-btn", "lan-btn", "cinema-file-btn"].forEach((id) => {
+      const node = $(id);
+      if (node) {
+        node.hidden = true;
+        node.setAttribute("aria-hidden", "true");
+      }
+    });
+    if (ui.cinemaFileInput) {
+      ui.cinemaFileInput.disabled = true;
+    }
+    if (ui.lanPill) {
+      ui.lanPill.hidden = true;
+    }
+    if (ui.guideModal) {
+      const scroll = ui.guideModal.querySelector(".guide-scroll");
+      if (scroll) {
+        scroll.innerHTML = MOBILE_GUIDE_HTML;
+      }
+    }
+  }
+
+  function applyEnvironment() {
+    state.androidShell = isAndroidShell();
+    state.shell = isNativeShell() || state.androidShell;
+    state.guestView = isBrowserGuest();
+    state.mobile = isMobileLayout() || state.androidShell;
+    if (document.body) {
+      document.body.classList.toggle("is-guest-view", state.guestView);
+      document.body.classList.toggle("is-native-shell", state.shell);
+      document.body.classList.toggle("shell-android", state.androidShell);
+      document.body.classList.toggle("is-mobile", state.mobile);
+    }
+    if (ui.guideBtn) {
+      // Гайд нужен тому, кто создаёт комнату. Гость по ссылке из браузера
+      // сразу попадает в комнату, инструкция ему не нужна — поэтому кнопка
+      // показывается одинаково и на компьютере, и в смартфонной оболочке.
+      ui.guideBtn.hidden = state.guestView;
+    }
+    applyMobileShellRestrictions();
+    return state.guestView;
+  }
+
+  // --------------------------------- Тема ----------------------------------- //
+  // Все цвета темы выводятся из палитры логотипа: «Тёмная» — тёмные оттенки с
+  // яркой бирюзой, «Светлая» — светлые оттенки с тёмным текстом, «Авто» —
+  // повторяет оформление системы. Выбор запоминается на этом устройстве.
+  const THEME_KEY = "garnyds.theme";
+  const THEME_ORDER = ["auto", "dark", "light"];
+  const THEME_LABELS = { auto: "Авто", dark: "Тёмная", light: "Светлая" };
+  const THEME_ICONS = { auto: "🌓", dark: "🌙", light: "☀️" };
+
+  function themeMedia() {
+    if (typeof window.matchMedia !== "function") {
+      return null;
+    }
+    try {
+      return window.matchMedia("(prefers-color-scheme: dark)");
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function readThemeChoice() {
+    try {
+      const stored = window.localStorage.getItem(THEME_KEY);
+      return THEME_ORDER.indexOf(stored) >= 0 ? stored : "auto";
+    } catch (error) {
+      return "auto";
+    }
+  }
+
+  function resolveTheme(choice) {
+    if (choice === "dark" || choice === "light") {
+      return choice;
+    }
+    const mql = themeMedia();
+    return mql && mql.matches === false ? "light" : "dark";
+  }
+
+  function applyTheme(choice, options) {
+    const opts = options || {};
+    const next = THEME_ORDER.indexOf(choice) >= 0 ? choice : "auto";
+    const resolved = resolveTheme(next);
+    state.theme = next;
+    const root = document.documentElement;
+    if (root) {
+      root.setAttribute("data-theme", resolved);
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      // Цвет строки состояния/адресной строки: тот же, что фон страницы.
+      meta.setAttribute("content", resolved === "light" ? "#e8f6f5" : "#081734");
+    }
+    if (ui.themeBtn) {
+      const label = t(THEME_LABELS[next]);
+      ui.themeBtn.dataset.themeChoice = next;
+      ui.themeBtn.title = t("Тема") + ": " + label + " (" + t("нажмите, чтобы сменить") + ")";
+      ui.themeBtn.setAttribute("aria-label", t("Тема") + ": " + label);
+      const icon = ui.themeBtn.querySelector(".theme-btn-icon");
+      if (icon) {
+        icon.textContent = THEME_ICONS[next];
+      }
+      const text = ui.themeBtn.querySelector(".theme-btn-label");
+      if (text) {
+        text.textContent = label;
+      }
+    }
+    if (!opts.silent) {
+      try {
+        window.localStorage.setItem(THEME_KEY, next);
+      } catch (error) {
+        /* приватный режим браузера может запрещать localStorage */
+      }
+    }
+    return resolved;
+  }
+
+  function cycleTheme() {
+    const index = Math.max(0, THEME_ORDER.indexOf(state.theme));
+    const next = THEME_ORDER[(index + 1) % THEME_ORDER.length];
+    const resolved = resolveTheme(next);
+    applyTheme(next);
+    if (next === "auto") {
+      showToast(
+        t("Тема") + ": " + t("Авто") + " (" + t(resolved === "light" ? "светлая" : "тёмная") + ")"
+      );
+    } else {
+      showToast(t("Тема") + ": " + t(THEME_LABELS[next]));
+    }
+  }
+
+  function setupTheme() {
+    applyTheme(readThemeChoice(), { silent: true });
+    if (ui.themeBtn) {
+      ui.themeBtn.addEventListener("click", cycleTheme);
+    }
+    const mql = themeMedia();
+    if (!mql) {
+      return;
+    }
+    const onChange = () => {
+      if (state.theme === "auto") {
+        applyTheme("auto", { silent: true });
+      }
+    };
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+    } else if (typeof mql.addListener === "function") {
+      mql.addListener(onChange);
+    }
+  }
+
+  // --------------------------------- Язык ----------------------------------- //
+  // Интерфейс переводится целиком. Русские подписи в разметке и в коде — это
+  // источник, английские лежат в словаре EN_TEXT (ключ — точная русская
+  // фраза). «Авто» повторяет язык системы: русский интерфейс только для
+  // русскоязычных систем, всем остальным — английский. Выбор запоминается
+  // на устройстве ключом garnyds.lang.
+  const LANG_KEY = "garnyds.lang";
+  const LANG_ORDER = ["auto", "ru", "en"];
+  const LANG_ICONS = { auto: "🌐", ru: "RU", en: "EN" };
+
+  // Русская фраза -> английская. Разметка и скрипт пишут по-русски, поэтому
+  // словарь читается как «перевод строк интерфейса», а не как набор ключей.
+  const EN_TEXT = {
+    "Авто": "Auto",
+    "Случайная аватарка": "Random avatar",
+    "Тёмная": "Dark",
+    "Светлая": "Light",
+    // ---------- главный экран ----------
+    "Групповой голосовой и видеочат на 2–8 человек по локальной или виртуальной сети":
+      "Group voice and video chat for 2–8 people over a local or virtual network",
+    "Как пользоваться": "How to use",
+    "Ваше имя": "Your name",
+    "Имя видят остальные участники комнаты.": "Other room members can see your name.",
+    "Аватарка": "Avatar",
+    "Создать комнату": "Create room",
+    "Вы — хост": "You are the host",
+    "Пароль комнаты (необязательно)": "Room password (optional)",
+    "Скопировать код комнаты": "Copy room code",
+    "Код комнаты:": "Room code:",
+    "Скопировать ссылку (для входа друга через браузер)":
+      "Copy link (so a friend can join from a browser)",
+    "Скопировать ссылку (IPv6, для входа через браузер)":
+      "Copy link (IPv6, to join from a browser)",
+    "Настройки сети и IP": "Network and IP settings",
+    "проверяю…": "checking…",
+    "UPnP: проверяю роутер…": "UPnP: checking the router…",
+    "Проверить снова": "Check again",
+    "Диагностика": "Diagnostics",
+    "Сеть для подключения": "Network for connection",
+    "Влияет только на код комнаты и файлы. При «сером» IP используйте программу виртуальной сети (или встроенный режим Виртуальная LAN).":
+      "Affects only the room code and files. With a “grey” IP use a virtual network program (or the built-in Virtual LAN mode).",
+    "Сетевые серверы (STUN)": "Network servers (STUN)",
+    "Встроенный STUN хоста запускается вместе с комнатой":
+      "The host's built-in STUN starts together with the room",
+    "Встроенный STUN хоста запущен вместе с комнатой":
+      "The host's built-in STUN is running with the room",
+    "Приглашение работает в домашней сети; для интернета включите UPnP или виртуальную сеть.":
+      "Invites work on the home network; for the internet enable UPnP or a virtual network.",
+    "Порт открыт на роутере — приглашение работает и из интернета.":
+      "The port is open on the router — invites also work from the internet.",
+    "Код комнаты работает и в домашней сети, и через интернет (при включённом UPnP). При «сером» IP (CGNAT) включите программу виртуальной локальной сети (или встроенный режим Виртуальная LAN): код выдаётся уже для адреса виртуальной сети.":
+      "The room code works both on the home network and over the internet (with UPnP enabled). With a “grey” IP (CGNAT) start a virtual LAN program (or the built-in Virtual LAN mode): the code is then issued for the virtual network address.",
+    "виртуальная сеть": "virtual network",
+    "Локальная сеть": "Local network",
+    "Интернет (внешний IP через UPnP)": "Internet (external IP via UPnP)",
+    "Нет доступных адресов": "No addresses available",
+    "Добавить": "Add",
+    "Сбросить по умолчанию": "Reset to defaults",
+    "Список сохраняется автоматически и применяется при определении IP и в iceServers.":
+      "The list is saved automatically and used for IP detection and in iceServers.",
+    "Экономия ресурсов": "Resource saving",
+    "Экономить при запущенной игре": "Save resources while a game is running",
+    "Поиск сетевых интерфейсов…": "Scanning network interfaces…",
+    "Подключиться к комнате": "Join a room",
+    "Вы — гость": "You are a guest",
+    "Код комнаты": "Room code",
+    "Пароль комнаты": "Room password",
+    "Код комнаты выдаёт хост. Пароль нужен, только если хост его задал.":
+      "The host issues the room code. A password is needed only if the host set one.",
+    "Подключиться": "Join",
+    "Игры без комнаты": "Games without a room",
+    "Локальный сервер: запуск…": "Local server: starting…",
+    "WebRTC Mesh · до 8 участников": "WebRTC Mesh · up to 8 participants",
+    "Вход через браузер": "Join from a browser",
+    "Ожидание участников…": "Waiting for participants…",
+    "Когда на компьютере запущена игра, приложение выключает камеру, анимации и метраж — голос остаётся. Кнопка «Экономия» в комнате включает режим вручную.":
+      "When a game is running on the computer, the app turns off the camera, animations and bitrate — voice keeps working. The “Save mode” button in the room turns the mode on manually.",
+    "Для приглашения достаточно кода комнаты — адрес в нём не передаётся. Через интернет код работает при включённом UPnP на роутере. При «сером» IP (CGNAT) включите программу виртуальной локальной сети (или встроенный режим Виртуальная LAN): код выдаётся уже для адреса виртуальной сети.":
+      "A room code is all you need to invite someone — the address is not passed in it. Over the internet the code works when UPnP is enabled on the router. With a “grey” IP (CGNAT) start a virtual LAN program (or the built-in Virtual LAN mode): the code is then issued for the virtual network address.",
+    "Игровой зал открывается сразу: можно сесть за стол с ботами. Для игры с друзьями нужна комната.":
+      "The game hall opens right away: you can sit at a table with bots. Playing with friends needs a room.",
+    // ---------- комната ----------
+    "Пригласить": "Invite",
+    "LAN: выкл.": "LAN: off",
+    "Экономия": "Save mode",
+    "Баны": "Bans",
+    "Вы": "You",
+    "Хост": "Host",
+    "Микрофон включён, камера выключена": "Microphone on, camera off",
+    "Кинозал": "Cinema hall",
+    "Совместный просмотр во время звонка": "Watch together during the call",
+    "Источник не выбран": "No source selected",
+    "На весь экран": "Full screen",
+    "Свернуть": "Collapse",
+    "Включить для всех": "Enable for everyone",
+    "Завершить просмотр": "Stop watching",
+    "Выбрать файл с ПК": "Choose a file from the PC",
+    "Готовлю поток по ссылке…": "Preparing the stream from the link…",
+    "Сервер разбирает ссылку и отдаёт прямой поток всем участникам комнаты.":
+      "The server resolves the link and serves a direct stream to every room member.",
+    "Пауза, запуск и перемотка синхронизируются у всех участников.":
+      "Pause, play and seeking are synced for every participant.",
+    "K — кинозал · F — на весь экран": "K — cinema hall · F — full screen",
+    "Микрофон": "Microphone",
+    "Камера": "Camera",
+    "Шумодав": "Noise gate",
+    "Экран": "Screen",
+    "Чат": "Chat",
+    "Игры": "Games",
+    "Вирт. LAN": "Virt. LAN",
+    "Завершить": "Leave",
+    "Чат комнаты": "Room chat",
+    "Сообщения и файлы видят все участники комнаты.":
+      "All room members can see messages and files.",
+    "Копировать код": "Copy code",
+    "Код действует до перезапуска программы на компьютере хоста.":
+      "The code is valid until the program restarts on the host computer.",
+    "Ссылка для браузера": "Browser link",
+    "Копировать (IPv4)": "Copy (IPv4)",
+    "Копировать (IPv6)": "Copy (IPv6)",
+    "Закрыть": "Close",
+    "Отмена": "Cancel",
+    "Продолжить": "Continue",
+    "Копировать ссылку": "Copy link",
+    "Открыть в браузере": "Open in browser",
+    "Внимание: раскрытие домашнего IP": "Warning: home IP disclosure",
+    "Ссылка с вашим IP-адресом": "Link with your IP address",
+    // ---------- гайд ----------
+    "Как создать комнату и подключиться": "How to create a room and join",
+    "Никакой регистрации и серверов. Вы создаёте комнату прямо у себя на компьютере или телефоне и отправляете другу код или ссылку.":
+      "No sign-up and no servers. You create a room right on your computer or phone and send a friend the code or link.",
+    "Откройте комнату": "Open the room",
+    "Введите своё имя и нажмите «Войти в комнату» (при первом запуске разрешите доступ к микрофону и камере).":
+      "Enter your name and press “Enter the room” (allow microphone and camera access on the first run).",
+    "Пригласите друга": "Invite a friend",
+    "Нажмите «Скопировать код комнаты» (или «Скопировать ссылку») и отправьте другу в любом мессенджере.":
+      "Press “Copy room code” (or “Copy link”) and send it to your friend in any messenger.",
+    "Друг подключается": "Your friend joins",
+    "Что нужно для работы": "What you need",
+    "Стабильный интернет или общий домашний Wi-Fi.": "Stable internet or a shared home Wi-Fi.",
+    "Если не подключается": "If the connection fails",
+    "Перезагрузите домашний роутер:": "Reboot the home router:",
+    "Создатель комнаты должен держать программу открытой — пока он в комнате, комната работает.":
+      "The room creator must keep the program open — the room works while they are in it.",
+    "Понятно": "Got it",
+    "Виртуальная LAN для игр": "Virtual LAN for games",
+    "не найден": "not found",
+    "UDP-мост для игр:": "UDP bridge for games:",
+    "не запущен": "not running",
+    "Указать wireguard.exe вручную": "Locate wireguard.exe manually",
+    "Забаненных участников нет.": "No banned participants.",
+    "Игровой зал": "Game hall",
+    "Столы для девяти настольных игр": "Tables for nine board games",
+    "Звук игр": "Game sound",
+    "Обновить": "Refresh",
+    "Выбор игры": "Game selection",
+    "9 настольных игр": "9 board games",
+    "Столы": "Tables",
+    "Стол": "Table",
+    "Журнал партии": "Match log",
+    "Сообщение… Enter": "Message… Enter",
+    "Отправить": "Send",
+    // ---------- игровой зал и чат ----------
+    "Выберите игру и создайте стол — свободные места займут боты.":
+      "Pick a game and create a table — bots take the free seats.",
+    "Отпустите файлы — отправлю в чат": "Drop the files — they will go to the chat",
+    "До 5 файлов, до 512 МБ каждый": "Up to 5 files, up to 512 MB each",
+    "Доступ к камере и микрофону": "Camera and microphone access",
+    "Повторить": "Retry",
+    "Продолжить без устройств": "Continue without devices",
+    "Участник": "Participant",
+    "Правила игры": "Game rules",
+    "Закрыть (Esc)": "Close (Esc)",
+    "Версия приложения": "App version",
+    "Открыть порты заново и проверить их снаружи": "Re-open the ports and check them from the outside",
+    "Проверить автопроброс и скопировать отчёт для поддержки":
+      "Check port forwarding and copy a report for support",
+    "Гостю нужна ссылка с адресом этого компьютера — он предупредит об этом":
+      "A guest needs a link with this computer's address — they will be warned about it",
+    "Пригласить человека по ссылке": "Invite someone by link",
+    "Автопроброс портов через UPnP": "Automatic port forwarding via UPnP",
+    "Режим экономии: выключить камеру и анимации, чтобы не тормозила игра":
+      "Save mode: turn off the camera and animations so the game runs smoothly",
+    "Забаненные участники": "Banned participants",
+    "Создатель комнаты": "Room creator",
+    "Скопировать виртуальный IP": "Copy the virtual IP",
+    "Развернуть на весь экран": "Expand to full screen",
+    "На весь экран (F)": "Full screen (F)",
+    "Свернуть кинозал (Esc)": "Collapse the cinema hall (Esc)",
+    "Остановить фильм у всех участников комнаты": "Stop the movie for every room member",
+    "Микрофон (M)": "Microphone (M)",
+    "Устройство микрофона": "Microphone device",
+    "Переключить микрофон": "Switch the microphone",
+    "Камера (V)": "Camera (V)",
+    "Шумоподавление (N)": "Noise suppression (N)",
+    "Устройство камеры": "Camera device",
+    "Переключить камеру": "Switch the camera",
+    "Демонстрация экрана (S)": "Screen sharing (S)",
+    "Чат и файлы (C)": "Chat and files (C)",
+    "Игровой зал (G)": "Game hall (G)",
+    "Кинозал (K)": "Cinema hall (K)",
+    "Виртуальная LAN (для игр по сети)": "Virtual LAN (for network games)",
+    "Завершить звонок": "End the call",
+    "Звук уведомлений о новых участниках включён": "New-participant notification sound is on",
+    "Скрыть чат": "Hide the chat",
+    "Прикрепить файл": "Attach a file",
+    "Звуки игр включены (нажмите, чтобы выключить)": "Game sounds are on (click to turn off)",
+    "Свернуть (Esc)": "Collapse (Esc)",
+    "Как вас называть": "What to call you",
+    "Пусто — вход свободный": "Empty — free entry",
+    "stun:сервер:порт": "stun:server:port",
+    "15 или 31 символ": "15 or 31 characters",
+    "Если хост задал пароль": "If the host set a password",
+    "Гайд: как создать комнату и подключиться": "Guide: how to create a room and join",
+    "Громкость фильма": "Movie volume",
+    "Текстовый чат комнаты": "Room text chat",
+    "Закрыть гайд": "Close the guide",
+    "Список игр и столов": "List of games and tables",
+    "Действия с сообщением": "Message actions",
+    "Действия с полем ввода": "Input field actions",
+    "Ссылка на видео: YouTube, Rutube, VK или прямой .mp4/.m3u8":
+      "Video link: YouTube, Rutube, VK or a direct .mp4/.m3u8",
+    // ---------- голос, камера, шумодав ----------
+    "Гость": "Guest",
+    "Базовое шумоподавление (N)": "Basic noise suppression (N)",
+    "Умный шумодав RNNoise (N)": "Smart RNNoise noise gate (N)",
+    "Шумодав+": "Noise gate+",
+    "Тема: ": "Theme: ",
+    "Тема": "Theme",
+    " (нажмите, чтобы сменить)": " (click to change)",
+    "светлая": "light",
+    "тёмная": "dark",
+    "Язык интерфейса": "Interface language",
+    "нажмите, чтобы сменить": "click to change",
+    "Язык": "Language",
+    "Медведь": "Bear",
+    "Лис": "Fox",
+    "Сова": "Owl",
+    "Волк": "Wolf",
+    "Кот": "Cat",
+    "Енот": "Raccoon",
+    "Ворон": "Raven",
+    "Рысь": "Lynx",
+    "Б": "B",
+    "КБ": "KB",
+    "МБ": "MB",
+    "ГБ": "GB",
+    "ТБ": "TB",
+    "Скопировано": "Copied",
+    "Ваше имя в комнате:": "Your name in the room:",
+    "сеть": "network",
+    "Интернет (внешний IP через UPnP)": "Internet (external IP via UPnP)",
+    "Нет доступных адресов": "No available addresses",
+    "Локальный сервер недоступен": "The local server is unavailable",
+    "Не удалось получить список адресов": "Could not get the address list",
+    "Локальный сервер запущен": "The local server is running",
+    "Версия приложения недоступна": "App version is unavailable",
+    "версия недоступна": "version unavailable",
+    "Проверяю UPnP…": "Checking UPnP…",
+    "адрес": "address",
+    "порт открыт": "port open",
+    "серый IP": "grey IP",
+    "локальная сеть": "local network",
+    "Проверяю IP: роутер (UPnP) и STUN…": "Checking the IP: router (UPnP) and STUN…",
+    "UPnP: перезагрузите роутер": "UPnP: reboot the router",
+    "UPnP: порт открыт": "UPnP: port open",
+    "UPnP: серый IP": "UPnP: grey IP",
+    "UPnP: вирт. сеть": "UPnP: virt. network",
+    "нет связи с сервером": "no connection to the server",
+    "нет": "no",
+    "неизвестный сервис": "unknown service",
+    "работает": "works",
+    "не удался": "failed",
+    "нужна проверка": "needs a check",
+    "Проверяю…": "Checking…",
+    "Диагностика завершена": "Diagnostics finished",
+    "Проброс портов выполнен": "Port forwarding is done",
+    "Список пуст — используется базовый пул серверов.":
+      "The list is empty — the base server pool is used.",
+    "Список сохранён в браузере, но локальный сервер недоступен — повторим при следующем запуске.":
+      "The list is saved in the browser, but the local server is unavailable — we will retry on the next start.",
+    "Список сохранён: используется при определении IP и в iceServers.":
+      "The list is saved: it is used for IP detection and in iceServers.",
+    "Неверный адрес — пример: stun:stun.example.com:3478":
+      "Invalid address — example: stun:stun.example.com:3478",
+    "Введите STUN-сервер в формате stun:сервер:порт":
+      "Enter a STUN server as stun:server:port",
+    "Этот STUN-сервер уже добавлен": "This STUN server is already added",
+    "STUN-сервер удалён": "STUN server removed",
+    "Возвращён базовый пул серверов.": "The base server pool is back.",
+    "Список STUN-серверов сброшен по умолчанию": "The STUN server list was reset to defaults",
+    "Скопировать ссылку (IPv4, для входа через браузер)":
+      "Copy link (IPv4, to join from a browser)",
+    "Адрес комнаты не определён — проверьте сетевые интерфейсы":
+      "The room address is not detected — check the network interfaces",
+    "Отправляйте ссылку только тем, кому доверяете: адрес увидят все, кто её откроет.":
+      "Send the link only to people you trust: anyone who opens it sees the address.",
+    "Ссылка ещё не готова — проверьте сетевые интерфейсы":
+      "The link is not ready yet — check the network interfaces",
+    "Ссылка с вашим IP-адресом скопирована": "The link with your IP address was copied",
+    "Не удалось скопировать ссылку": "Could not copy the link",
+    "Адрес комнаты не определён": "The room address is not detected",
+    "Не удалось скопировать ссылку — выделите её вручную":
+      "Could not copy the link — select it manually",
+    "Код комнаты ещё не готов — повторите через секунду":
+      "The room code is not ready yet — try again in a second",
+    "Код комнаты не распознан — проверьте, что скопировали его целиком":
+      "The room code was not recognised — make sure you copied all of it",
+    "Код распознан — нажмите «Подключиться».": "Code recognised — press “Join”.",
+    "Разрешите всплывающие окна или скопируйте ссылку вручную":
+      "Allow pop-up windows or copy the link manually",
+    "Введите свой никнейм — его увидят участники комнаты.":
+      "Enter your nickname — room members will see it.",
+    "Комната: подключение по ссылке": "Room: joining by link",
+    "Вас пригласили в комнату — нажмите «Подключиться».":
+      "You were invited to a room — press “Join”.",
+    "Приглашение принято — нажмите «Подключиться»": "Invitation accepted — press “Join”",
+    "Камера не найдена": "No camera found",
+    "выбран": "selected",
+    "Микрофон не найден": "No microphone found",
+    "Доступен один микрофон": "Only one microphone is available",
+    "Шумодав + включён автоматически": "Noise gate + turned on automatically",
+    "Умный шумодав недоступен — включено базовое шумоподавление":
+      "The smart noise gate is unavailable — basic noise suppression is on",
+    "Доступ к микрофону": "Microphone access",
+    "Выключить микрофон (M)": "Turn the microphone off (M)",
+    "Включить микрофон (M)": "Turn the microphone on (M)",
+    "Вкл. микро": "Mic on",
+    "Вкл. камеру": "Camera on",
+    "Микрофон включён": "Microphone is on",
+    "Микрофон выключен": "Microphone is off",
+    "идёт демонстрация экрана": "screen sharing is on",
+    "камера включена": "camera is on",
+    "камера выключена": "camera is off",
+    "Микрофон недоступен": "Microphone is unavailable",
+    "Сначала остановите демонстрацию экрана": "Stop screen sharing first",
+    "Камера недоступна": "Camera is unavailable",
+    "Не удалось получить доступ к камере": "Could not access the camera",
+    "Камера включена": "Camera is on",
+    "Не удалось переключить камеру": "Could not switch the camera",
+    "Камера переключена": "Camera switched",
+    "Доступна одна камера": "Only one camera is available",
+    "Камера: задняя": "Camera: rear",
+    "Камера: фронтальная": "Camera: front",
+    "Звук уведомлений о новых участниках включён (нажмите, чтобы выключить)":
+      "New-participant sound is on (click to turn off)",
+    "Звук уведомлений выключен (нажмите, чтобы включить)":
+      "Notification sound is off (click to turn on)",
+    "Звук уведомлений выключен": "Notification sound is off",
+    "Звук уведомлений включён": "Notification sound is on",
+    "Звуки игр выключены (нажмите, чтобы включить)": "Game sounds are off (click to turn on)",
+    "Звуки игр выключены": "Game sounds are off",
+    "Звуки игр включены": "Game sounds are on",
+    "RNNoise не загрузился вовремя": "RNNoise did not load in time",
+    "RNNoise недоступен": "RNNoise is unavailable",
+    "AudioContext недоступен": "AudioContext is unavailable",
+    "Нет выходной аудиодорожки": "No output audio track",
+    "getUserMedia недоступен": "getUserMedia is unavailable",
+    "Нет аудиодорожки": "No audio track",
+    "Не удалось применить шумодав к соединению": "Could not apply the noise gate to the connection",
+    "Не удалось переключить шумоподавление": "Could not toggle noise suppression",
+    "Шумодав: ": "Noise gate: ",
+    "Включить звук участника": "Unmute the participant",
+    "Отключить звук участника (только у вас)": "Mute the participant (only for you)",
+    "Кикнуть участника из комнаты": "Kick the participant from the room",
+    "Забанить IP участника на 24 часа": "Ban the participant's IP for 24 hours",
+    "Не удалось скопировать IP": "Could not copy the IP",
+    "Подключение…": "Connecting…",
+    "Демонстрация экрана": "Screen sharing",
+    "Камера выключена": "Camera is off",
+    "В комнате": "In the room",
+    "—мс": "—ms",
+    "Пинг до участника недоступен": "Participant ping is unavailable",
+    "участник": "participant",
+    "Нет связи с комнатой — команда не отправлена":
+      "No connection to the room — the command was not sent",
+    "Не удалось подключиться к комнате": "Could not connect to the room",
+    "Подключение к комнате…": "Connecting to the room…",
+    "Комната заполнена": "The room is full",
+    "Неверный пароль комнаты": "Wrong room password",
+    "Подключения с вашего IP временно заблокированы": "Connections from your IP are temporarily blocked",
+    "Комната закрыла соединение": "The room closed the connection",
+    "Соединение с комнатой потеряно": "The connection to the room was lost",
+    "соединение с комнатой закрыто": "the connection to the room is closed",
+    "ошибка": "error",
+    "Комната защищена паролем — нужен пароль для чтения чата":
+      "The room is password-protected — a password is needed to read the chat",
+    "Видео": "Video",
+    "видео": "video",
+    "Хост забанил вас в комнате": "The host banned you from the room",
+    "Вас удалили из комнаты": "You were removed from the room",
+    "Не удалось согласовать соединение с участником":
+      "Could not negotiate a connection with the participant",
+    "Остановить демонстрацию экрана (S)": "Stop screen sharing (S)",
+    "Стоп экран": "Stop screen",
+    "неизвестная ошибка": "unknown error",
+    "устройство не найдено": "device not found",
+    "устройство занято другим приложением": "the device is busy with another application",
+    "неподдерживаемое разрешение": "unsupported resolution",
+    "Не удалось захватить экран": "Could not capture the screen",
+    "Демонстрация экрана недоступна в этом окне": "Screen sharing is unavailable in this window",
+    "Демонстрация экрана отменена": "Screen sharing cancelled",
+    "Не удалось захватить экран: ": "Could not capture the screen: ",
+    "Демонстрация экрана со звуком запущена": "Screen sharing with sound started",
+    "Демонстрация экрана остановлена": "Screen sharing stopped",
+    // ---------- кинозал ----------
+    "Видео этого участника пока недоступно": "This participant's video is not available yet",
+    "Обычный размер": "Normal size",
+    "Вернуть окно (F)": "Restore the window (F)",
+    "Полноэкранный режим недоступен": "Full-screen mode is unavailable",
+    "Видео по ссылке": "Video by link",
+    "VK Видео": "VK Video",
+    "Браузер не воспроизводит этот формат (MKV/HEVC/AVI): ":
+      "The browser cannot play this format (MKV/HEVC/AVI): ",
+    "выберите файл MP4 (H.264).": "choose an MP4 (H.264) file.",
+    "Файл не читается: возможно, он повреждён или ещё копируется.":
+      "The file cannot be read: it may be damaged or still copying.",
+    "Ошибка декодирования видео: нужен MP4 (H.264).":
+      "Video decoding error: an MP4 (H.264) file is required.",
+    "Не удалось загрузить видео: проверьте прямую ссылку и доступность потока.":
+      "Could not load the video: check the direct link and that the stream is reachable.",
+    "адрес hls.js не задан": "the hls.js address is not set",
+    "hls.js не инициализировался": "hls.js did not initialise",
+    "hls.js не загрузился": "hls.js did not load",
+    "Хост ещё не включил фильм — ждите начала показа.":
+      "The host has not started the movie yet — wait for the show to begin.",
+    "Выйти из просмотра (фильм останется у остальных)":
+      "Leave the viewing (the movie keeps playing for the others)",
+    "Завершить для всех": "Stop for everyone",
+    "Выйти из просмотра": "Leave the viewing",
+    "Площадка не отдала прямой поток видео": "The site did not provide a direct video stream",
+    "Источник не выбран. Вставьте ссылку или выберите файл с ПК.":
+      "No source selected. Paste a link or choose a file from the PC.",
+    "Загружаю HLS-плеер…": "Loading the HLS player…",
+    "HLS-плеер не загрузился: ": "The HLS player did not load: ",
+    "Загружаю HLS-поток…": "Loading the HLS stream…",
+    "HLS-поток не открылся: проверьте ссылку и доступность канала.":
+      "The HLS stream did not open: check the link and that the channel is reachable.",
+    "Звук выключен браузером — поднимите громкость на панели.":
+      "The browser muted the sound — raise the volume on the panel.",
+    "🔊 Поднимите громкость на панели кинозала": "🔊 Raise the volume on the cinema panel",
+    "Нажмите Play, чтобы присоединиться к просмотру.": "Press Play to join the viewing.",
+    "Кинозал доступен внутри звонка": "The cinema hall is available during a call",
+    "Нужна ссылка вида https://… или файл с ПК": "A https://… link or a file from the PC is required",
+    "Просмотр остановлен. Вставьте новую ссылку или выберите файл.":
+      "The viewing is stopped. Paste a new link or choose a file.",
+    "Управляет ведущий: пауза и перемотка синхронны у всех":
+      "The host controls it: pause and seeking are synced for everyone",
+    "Просмотр ещё не начат.": "The viewing has not started yet.",
+    "Просмотр завершён. Вставьте новую ссылку или выберите файл.":
+      "The viewing is finished. Paste a new link or choose a file.",
+    "Вы завершили просмотр для всех участников": "You stopped the viewing for everyone",
+    "Вы вышли из просмотра. Кинозал вернулся в исходное состояние.":
+      "You left the viewing. The cinema hall is back to its initial state.",
+    "Вы вышли из просмотра": "You left the viewing",
+    "Полноэкранный режим недоступен — кинозал развёрнут внутри окна":
+      "Full-screen mode is unavailable — the cinema hall is expanded inside the window",
+    "Готовлю файл к раздаче…": "Preparing the file for sharing…",
+    "Сервер комнаты не выдал ссылку на видео": "The room server did not provide a video link",
+    "Локальный файл": "Local file",
+    "Выбор файлов недоступен в этом окне": "File selection is unavailable in this window",
+    "ведущий": "host",
+    "Вставьте ссылку на видео": "Paste a video link",
+    "Фильм включён для всех участников комнаты": "The movie is on for every room member",
+    "Копия на сервере — только в окне программы GarnyDS":
+      "The server copy works only inside the GarnyDS app window",
+    "файла": "of the file",
+    "файл": "file",
+    "Не удалось подготовить копию на сервере": "Could not prepare the copy on the server",
+    // ---------- файлы и чат ----------
+    " — передано": " — sent",
+    "Передано": "Sent",
+    "Передача прервана": "Transfer interrupted",
+    " передано": " sent",
+    "Открыть папку загрузок": "Open the downloads folder",
+    "Скачать файл": "Download the file",
+    "Папка": "Folder",
+    "Скачать": "Download",
+    "Скопировать файл на сервер комнаты: скачивание пойдёт с сервера":
+      "Copy the file to the room server: the download will come from the server",
+    "Через сервер": "Via the server",
+    "сертификат": "certificate",
+    "Этот файл уже лежит в памяти телефона": "This file is already stored on the phone",
+    "Этот файл уже лежит на вашем компьютере": "This file is already on your computer",
+    "Ссылка на файл недоступна": "The file link is unavailable",
+    "Не удалось сохранить файл на телефон": "Could not save the file to the phone",
+    "Скачивание отменено": "Download cancelled",
+    "Сертификат участника отклонён — открываю ссылку в браузере":
+      "The participant certificate was rejected — opening the link in the browser",
+    "Отправитель недоступен: нажмите «Через сервер» на файле":
+      "The sender is unavailable: press “Via the server” on the file",
+    "Не удалось скачать файл": "Could not download the file",
+    "Чат доступен внутри звонка": "The chat is available during a call",
+    "Нет связи с комнатой — сообщение осталось локально":
+      "No connection to the room — the message stayed local",
+    "Не удалось зашифровать сообщение — оно не отправлено":
+      "Could not encrypt the message — it was not sent",
+    "🔒 Зашифрованное сообщение — введите пароль комнаты, чтобы прочитать":
+      "🔒 Encrypted message — enter the room password to read it",
+    "Скрыть чат (C)": "Hide the chat (C)",
+    "Показать чат (C)": "Show the chat (C)",
+    "Сообщение скопировано": "Message copied",
+    "Не удалось скопировать сообщение": "Could not copy the message",
+    "Название файла скопировано": "File name copied",
+    "Не удалось скопировать название": "Could not copy the name",
+    "Ссылка на файл скопирована": "File link copied",
+    "Ссылка недоступна": "The link is unavailable",
+    "Копировать текст": "Copy the text",
+    "Копировать с автором": "Copy with the author",
+    "Копировать название": "Copy the name",
+    "Вставить": "Paste",
+    "Копировать": "Copy",
+    "Вырезать": "Cut",
+    "Очистить": "Clear",
+    "Не удалось прочитать буфер обмена — нажмите Ctrl+V":
+      "Could not read the clipboard — press Ctrl+V",
+    "Нечего копировать": "Nothing to copy",
+    "Вырезано": "Cut",
+    "Нечего вырезать": "Nothing to cut",
+    "Файлами можно делиться внутри звонка": "Files can be shared during a call",
+    "Файл отправлен в чат": "The file was sent to the chat",
+    "Регистрирую файл…": "Registering the file…",
+    "Сервер комнаты не выдал ссылку на файл": "The room server did not provide a file link",
+    "загрузка отменена": "upload cancelled",
+    "Не удалось получить список банов": "Could not get the ban list",
+    "Разбанить": "Unban",
+    "Не удалось разбанить IP": "Could not unban the IP",
+    // ---------- виртуальная LAN и подключение ----------
+    "поймано ": "captured ",
+    "отправлено ": "sent ",
+    "принято ": "received ",
+    "впрыснуто ": "injected ",
+    "транзит ": "transit ",
+    "ошибок ": "errors ",
+    "без адресов ": "without addresses ",
+    "дубль-broadcast": "duplicate broadcast",
+    "цели: ": "targets: ",
+    "цели: нет": "targets: none",
+    "режим: ": "mode: ",
+    "портов: ": "ports: ",
+    "ошибка: ": "error: ",
+    "Скопировать ": "Copy ",
+    "виртуальная сеть ": "virtual network ",
+    "локальная сеть ": "local network ",
+    "внешний адрес ": "external address ",
+    "Виртуальная LAN включена": "Virtual LAN is on",
+    " — нажмите, чтобы выключить": " — click to turn it off",
+    "вкл.": "on",
+    "LAN: ожидание WireGuard…": "LAN: waiting for WireGuard…",
+    "Хост выключил виртуальную LAN": "The host turned the virtual LAN off",
+    "Виртуальная LAN отключена": "Virtual LAN is off",
+    "Виртуальная LAN включена: ": "Virtual LAN is on: ",
+    "подключено": "connected",
+    "Виртуальная LAN выключена": "Virtual LAN turned off",
+    "Не удалось включить виртуальную LAN": "Could not turn the virtual LAN on",
+    "Виртуальная LAN включается во время звонка": "The virtual LAN is turned on during a call",
+    "Виртуальная LAN недоступна": "Virtual LAN is unavailable",
+    "Подключение виртуальной сети (ожидание WireGuard)…":
+      "Connecting the virtual network (waiting for WireGuard)…",
+    "Сначала включите виртуальную LAN на компьютере хоста":
+      "Turn the virtual LAN on the host computer first",
+    "Нет связи с комнатой — повторите позже": "No connection to the room — try again later",
+    "Ошибка виртуальной LAN": "Virtual LAN error",
+    "Хост не выдал конфиг виртуальной LAN": "The host did not provide the virtual LAN config",
+    "wireguard.exe выбран — включаю виртуальную LAN":
+      "wireguard.exe selected — turning the virtual LAN on",
+    "Нельзя подключиться к собственному адресу": "You cannot connect to your own address",
+    "Сервер комнаты недоступен: пароль не сохранён":
+      "The room server is unavailable: the password was not saved",
+    "GarnyDS — Голосовой звонок": "GarnyDS — Voice call",
+    "Микрофон восстановлен после сворачивания":
+      "The microphone was restored after minimising the window",
+    "Микрофон отключился — включите его заново": "The microphone stopped — turn it on again",
+    "Введите код комнаты": "Enter the room code",
+    "Введите код комнаты (15 символов) от хоста.":
+      "Enter the room code (15 characters) from the host.",
+    "Не удалось подключиться": "Could not connect",
+    "Звонок завершён": "The call ended",
+    "Нажмите, чтобы изменить имя": "Click to change the name",
+    "Выйти из комнаты?": "Leave the room?",
+    "Имя видят остальные участники комнаты.": "Other room members see the name.",
+    "Лёгкий": "Easy",
+    "Средний": "Medium",
+    "Сложный": "Hard",
+    "красный": "red",
+    "жёлтый": "yellow",
+    "зелёный": "green",
+    "синий": "blue",
+    "пропуск": "skip",
+    "заворот": "reverse",
+    "заказ цвета": "colour order",
+    "Сервер не отвечает (": "The server is not responding (",
+    " с)": " s)",
+    "Неверные данные": "Invalid data",
+    "Дождитесь ответа на предыдущее действие": "Wait for the previous action to complete",
+    "Ошибка игрового запроса": "Game request error",
+    // ---------- игры ----------
+    "Крестики-нолики": "Tic-tac-toe",
+    "3×3 · соберите три своих знака в ряд": "3×3 · line up three of your marks",
+    "Шахматы": "Chess",
+    "классические правила · мат и пат": "classic rules · checkmate and stalemate",
+    "Шашки": "Checkers",
+    "взятие обязательно · дамки бьют в любую сторону":
+      "capturing is mandatory · kings move in any direction",
+    "Нарды": "Backgammon",
+    "длинные и короткие · два кубика · сброс в дом": "long and short · two dice · bear off home",
+    "Морской бой": "Battleship",
+    "10×10 · расстановка и выстрелы": "10×10 · deployment and shots",
+    "Дурак": "Durak",
+    "36 или 52 карты · козырь под колодой · 2–6 мест":
+      "36 or 52 cards · trump under the deck · 2–6 seats",
+    "Цветосброс": "Colour Shed",
+    "108 карт · 2–8 игроков · цвет или значение · крик «Последняя!»":
+      "108 cards · 2–8 players · colour or value · shout “Last one!”",
+    "Козёл": "Kozel",
+    "54 карты · джокеры · сменный козырь · штрафы до 12":
+      "54 cards · jokers · changing trump · penalties up to 12",
+    "Покер": "Poker",
+    "холдем · омаха · 5-card draw · 2–8 мест · блайнды 10/20 · стек 1000":
+      "hold'em · omaha · 5-card draw · 2–8 seats · blinds 10/20 · stack 1000",
+    "Для этой игры правила пока не добавлены": "Rules for this game are not added yet",
+    "Игра": "Game",
+    "Комнаты нет — доступны игры с ботами": "No room — games with bots are available",
+    "Столов: ": "Tables: ",
+    "Игры недоступны: ": "Games are unavailable: ",
+    "Список столов недоступен: ": "The table list is unavailable: ",
+    " настольных игр": " board games",
+    "каталог недоступен": "the catalogue is unavailable",
+    " · люди ": " · people ",
+    " · боты ": " · bots ",
+    "идёт": "live",
+    "набор": "open",
+    "Стол не найден": "Table not found",
+    "Стол недоступен: ": "Table unavailable: ",
+    "место ": "seat ",
+    "партия идёт": "game in progress",
+    "набор игроков": "collecting players",
+    "вы наблюдаете": "you are spectating",
+    "вы за местом ": "you take seat ",
+    "Козырь сменился: ": "Trump changed: ",
+    "свободное место": "free seat",
+    "бот ждёт старта": "the bot waits for the start",
+    "готов к партии": "ready to play",
+    "партия окончена": "the game is over",
+    "пас": "pass",
+    "выбыл": "out",
+    "вышел": "left",
+    "ходит": "to move",
+    "в игре": "in play",
+    "без карт": "no cards",
+    "готов играть": "ready to play",
+    "ждём старта": "waiting for the start",
+    "Свободно": "Free",
+    "Ошибка: ": "Error: ",
+    "Итог: ": "Result: ",
+    "банк ": "pot ",
+    "Расстановка флота: ": "Fleet deployment: ",
+    "козырь ": "trump ",
+    " · раунд ": " · round ",
+    " · в колоде ": " · in the deck ",
+    " · глазки ": " · penalty points ",
+    " до ": " up to ",
+    "ход: ": "move: ",
+    "Ход: ": "Move: ",
+    "ваш ход": "your move",
+    "кубики: ": "dice: ",
+    "Свободных мест: ": "Free seats: ",
+    "Все места заняты": "All seats are taken",
+    "Дж": "J",
+    "ноликами": "with noughts",
+    "крестиками": "with crosses",
+    " · счёт по победам ": " · score by wins ",
+    ", ничьи ": ", draws ",
+    " простых, ": " simple, ",
+    " дамок · чёрные: ": " kings · black: ",
+    " дамок": " kings",
+    " · взятие обязательно": " · capturing is mandatory",
+    "белыми": "white",
+    "чёрными": "black",
+    " · ход №": " · move #",
+    " · шах!": " · check!",
+    " · взято у вас: ": " · captured from you: ",
+    "длинные": "long",
+    "короткие": "short",
+    "Выберите шашку, затем подсвеченный пункт.": "Select a checker, then the highlighted point.",
+    "Ждём соперника.": "Waiting for the opponent.",
+    " · бар ": " · bar ",
+    "Все корабли расставлены — нажмите «Готово»": "All ships are placed — press “Ready”",
+    "Корабль не помещается — поверните его": "The ship does not fit — rotate it",
+    "Здесь нельзя: мешают другие корабли": "Not allowed here: other ships are in the way",
+    "осталось: ": "remaining: ",
+    "все корабли на поле": "all ships are on the board",
+    "Ваш флот": "Your fleet",
+    " · направление: ": " · direction: ",
+    "горизонтально": "horizontal",
+    "вертикально": "vertical",
+    " · соперник ": " · opponent ",
+    "готов": "ready",
+    "расставляет": "deploying",
+    "Ваше поле": "Your board",
+    "Поле соперника": "Opponent's board",
+    " · у соперника: ": " · the opponent has: ",
+    " · потоплено у него: ": " · sunk by you: ",
+    "следующего игрока": "the next player",
+    "Ждём хода: ": "Waiting for the move of: ",
+    "Подкиньте карту того же достоинства или нажмите «Бито».":
+      "Throw in a card of the same rank or press “Bito”.",
+    "Ваш ход: выберите карту для атаки.": "Your move: choose a card to attack.",
+    "Отбивайтесь: выберите карту или нажмите «Взять».":
+      "Defend: choose a card or press “Take”.",
+    " Можно перевести на ": " You can pass it on to ",
+    " — нажмите «Перевод».": " — press “Pass on”.",
+    " Перевод недоступен: ": " Passing on is unavailable: ",
+    "переводной": "passing",
+    "подкидной": "throw-in",
+    " · в отбое до ": " · beat up to ",
+    "любой": "any",
+    "Колода": "Deck",
+    "Взять карту": "Take a card",
+    "против часовой": "counter-clockwise",
+    "по часовой": "clockwise",
+    " · Последняя!": " · Last one!",
+    "Вы добрали карту — сыграйте её или пропустите ход":
+      "You drew a card — play it or skip the turn",
+    "Играйте карту того же цвета или значения": "Play a card of the same colour or value",
+    " · скорее кричите «Последняя!»": " · shout “Last one!” quickly",
+    "Открытая карта": "Open card",
+    "Колода пуста": "The deck is empty",
+    "козырь-цвет": "trump colour",
+    " очк. · ": " pts · ",
+    " карт · глазки ": " cards · penalty points ",
+    " · перевод": " · passing",
+    "Стол пуст — ждём захода": "The table is empty — waiting for the lead",
+    "Стол пуст": "The table is empty",
+    "Партия завершена.": "The game is over.",
+    "Выберите карту.": "Choose a card.",
+    " · взятка ": " · trick ",
+    "Победа": "Victory",
+    "Поражение": "Defeat",
+    "Партия завершена": "The game is over",
+    "У соперников закончились фишки.": "The opponents are out of chips.",
+    "Закончились фишки — вы выбыли из партии.": "You are out of chips — you left the game.",
+    "Раздач": "Hands",
+    "Наибольший банк": "Biggest pot",
+    "Мест осталось": "Seats left",
+    " из ": " of ",
+    "Ваш стек": "Your stack",
+    " фишек": " chips",
+    "Выбрано карт: ": "Selected cards: ",
+    " — нажмите «Обменять».": " — press “Exchange”.",
+    "Кликните карты, которые нужно заменить, и нажмите «Обменять».":
+      "Click the cards to replace and press “Exchange”.",
+    "Ваш ход: банк ": "Your move: pot ",
+    ", до колла ": ", to call ",
+    ", минимальный рейз ": ", minimum raise ",
+    ", максимум ": ", maximum ",
+    "Идёт торговля.": "Betting is in progress.",
+    "Вы выбыли: закончились фишки. Партия идёт без вас.":
+      "You are out of chips. The game goes on without you.",
+    "Ждём соперников.": "Waiting for the opponents.",
+    "Введите сумму ставки": "Enter the bet amount",
+    "Нужно целое число фишек": "A whole number of chips is required",
+    "Минимальный рейз — ": "Minimum raise — ",
+    "Максимум — ": "Maximum — ",
+    "Флот готов, ждём соперника.": "The fleet is ready, waiting for the opponent.",
+    "Кликните по своей сетке, чтобы поставить корабль.":
+      "Click your grid to place a ship.",
+    "Перевести на ": "Pass on to ",
+    "Перевод недоступен": "Passing on is unavailable",
+    "Перевод: вкл": "Passing: on",
+    "Перевод: выкл": "Passing: off",
+    "Перевод": "Pass on",
+    "Выберите фигуру, затем клетку назначения.":
+      "Choose a piece, then the destination square.",
+    "Выберите шашку, затем клетку назначения.": "Choose a checker, then the destination square.",
+    "Кликните по пустой клетке.": "Click an empty square.",
+    "Ждём хода соперника.": "Waiting for the opponent's move.",
+    "Кликните карту для хода.": "Click a card to move.",
+    "Сначала выберите игру": "Choose a game first",
+    "Сначала выберите шашку": "Choose a checker first",
+    "Расставьте весь флот": "Deploy the whole fleet",
+    "Экономия: ": "Save mode: ",
+    "вручную": "manual",
+    "игра": "game",
+    "Обычный режим: камера и эффекты снова доступны":
+      "Normal mode: the camera and effects are back",
+    "Режим экономии выключен": "Save mode is off",
+    "Режим экономии: камера, анимации и метраж выключены":
+      "Save mode: camera, animations and bitrate are off",
+    "Не удалось инициализировать приложение": "Could not initialise the app",
+    // ---------- серверные отказы ----------
+    "Хост забанил вас в этой комнате": "The host banned you from this room",
+    "В комнате уже {n} участников — попробуйте позже":
+      "There are already {n} participants in the room — try again later",
+    "Комната заполнена ({n} участников)": "The room is full ({n} participants)",
+    // ---------- приглашение, сеть, IP ----------
+    "Пригласить в комнату": "Invite to the room",
+    "Отправьте код комнаты (15 или 31 символ) — гость вставит его в поле «Код комнаты» в приложении GarnyDS. Адрес и порт в приглашении не передаются: они восстанавливаются из кода.":
+      "Send the room code (15 or 31 characters) — the guest pastes it into the “Room code” field in GarnyDS. The address and port are not passed in the invitation: they are restored from the code.",
+    "Ссылка для входа через браузер содержит ваш IP-адрес. Любой, кому вы её отправите, увидит этот адрес — и в сообщении, и в адресной строке браузера. Безопасный способ пригласить человека — отправить код комнаты: адрес в нём замаскирован и не показывается.":
+      "The browser invitation link contains your IP address. Anyone you send it to will see that address — both in the message and in the browser address bar. The safe way to invite someone is to send the room code: the address in it is masked and never shown.",
+    "Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться». Если друг на компьютере — он может просто открыть вашу ссылку в обычном браузере без установки программы.":
+      "Your friend opens GarnyDS, enters a name, pastes your code and presses “Join”. If the friend is on a computer, they can simply open your link in a regular browser without installing anything.",
+    "Для создания комнаты нужен домашний интернет с прямым («белым») IP или включённый IPv6 (на мобильном интернете 4G создавать комнату обычно не даёт сам оператор, но подключаться к чужой комнате с телефона можно без проблем).":
+      "Creating a room needs a home connection with a direct (“white”) IP or IPv6 enabled (on 4G mobile internet the carrier usually does not allow hosting, but joining someone else's room from a phone works fine).",
+    "Пароль комнаты — по желанию (если оставить пустым, вход свободный; с паролем включается защита переписки).":
+      "The room password is optional (leave it empty for free entry; with a password the chat is protected).",
+    "Если друг открыл ссылку в браузере и увидел предупреждение о сертификате — нажмите «Дополнительно → Перейти на сайт» (это локальное прямое соединение без внешнего сервера).":
+      "If your friend opened the link in a browser and saw a certificate warning — press “Advanced → Proceed to site” (this is a local direct connection without an external server).",
+    "Для виртуальной локальной сети нужен официальный клиент WireGuard для Windows: GarnyDS сам запускает его скрыто и поднимает сетевой адаптер. Установите клиент или укажите путь к wireguard.exe вручную, после чего нажмите переключатель заново.":
+      "The virtual LAN needs the official WireGuard client for Windows: GarnyDS starts it hidden and brings the network adapter up. Install the client or set the path to wireguard.exe manually, then press the switch again.",
+    "если роутер долго работал без перезагрузки, его таблица портов могла зависнуть — выключите роутер из розетки на 10–15 секунд, включите снова и повторите попытку.":
+      "if the router has been running for a long time without a reboot, its port table may have frozen — unplug the router for 10–15 seconds, plug it back in and try again.",
+    "Не удалось получить доступ к устройствам. Проверьте, что камера и микрофон не заняты другим приложением, и повторите попытку.":
+      "Could not access the devices. Check that the camera and microphone are not busy in another app and try again.",
+    "Не удалось получить доступ к микрофону. Проверьте, что его не заняло другое приложение, и повторите попытку.":
+      "Could not access the microphone. Check that it is not busy in another app and try again.",
+    "IP не определён (UPnP и STUN недоступны) — добавьте рабочий STUN-сервер в настройках ниже или откройте порты 8000–8002 вручную":
+      "The IP is not detected (UPnP and STUN are unavailable) — add a working STUN server in the settings below or open ports 8000–8002 manually",
+    "Код комнаты (15 символов) присылает хост: адрес и порт в приглашении не передаются, они восстанавливаются из кода. Пароль нужен, только если хост его задал. В браузере подтвердите локальный сертификат.":
+      "The host sends the room code (15 characters): the address and port are not passed in the invitation, they are restored from the code. A password is needed only if the host set one. In a browser confirm the local certificate.",
+    "используйте любую программу для виртуальной локальной сети (или встроенный режим Виртуальная LAN)":
+      "use any virtual LAN program (or the built-in Virtual LAN mode)",
+    "Порт автоматически открыт (UPnP) — программы виртуальной сети не требуются":
+      "The port is opened automatically (UPnP) — no virtual network programs needed",
+    "Порт отвечает отказом — правило проброса на роутере не работает.":
+      "The port answers with a refusal — the forwarding rule on the router does not work.",
+    "Порт молчит — возможно, роутер без NAT Loopback: проверьте ссылку":
+      "The port stays silent — the router may lack NAT Loopback: check the link",
+    "с телефона по мобильному интернету.": "from a phone over mobile internet.",
+    "Нужно перезагрузить роутер: белый IP есть, но порты не пускают друга":
+      "The router needs a reboot: the white IP is there, but the ports do not let your friend in",
+    "Внимание: при красном индикаторе создание комнаты из интернета сейчас работать не будет (порт закрыт или серый IP — друг не сможет подключиться)":
+      "Careful: with a red indicator hosting from the internet will not work now (the port is closed or the IP is grey — your friend will not be able to connect)",
+    "Порт открыт через UPnP — приглашение работает из интернета":
+      "The port is open via UPnP — invitations work from the internet",
+    "GarnyDS — диагностика автопроброса портов": "GarnyDS — port forwarding diagnostics",
+    "Шлюз не найден: SSDP-поиск не дал ответов.": "No gateway found: the SSDP search returned nothing.",
+    "Белый IPv4 недоступен — используется прямое подключение по IPv6. Код комнаты и ссылка выданы для IPv6-адреса.":
+      "A white IPv4 is unavailable — a direct IPv6 connection is used. The room code and the link are issued for the IPv6 address.",
+    "Резервный канал IPv6: работает без UPnP, если у гостя есть IPv6.":
+      "Backup IPv6 channel: works without UPnP if the guest has IPv6.",
+    "IPv6 не обнаружен: остаётся виртуальная сеть или встроенная Виртуальная LAN.":
+      "IPv6 was not detected: a virtual network or the built-in Virtual LAN remains.",
+    "Ссылка содержит ваш IP-адрес — отправляйте её только тем, кому доверяете. Код комнаты скрывает адрес.":
+      "The link contains your IP address — send it only to people you trust. The room code hides the address.",
+    "Код готов, а прямой порт откроется автоматически (UPnP) при создании комнаты.":
+      "The code is ready, and the direct port will open automatically (UPnP) when the room is created.",
+    "Внешний адрес есть, но порт не открыт (автопроброс не сработал). В домашней сети подключение работает сразу, из интернета — через виртуальную локальную сеть. Если порт не открывается, перезагрузите роутер и повторите проброс.":
+      "There is an external address, but the port is not open (automatic forwarding failed). On the home network the connection works right away, from the internet — through a virtual LAN. If the port does not open, reboot the router and retry the forwarding.",
+    "Порт открыт на роутере через UPnP — гость подключится из интернета без программ виртуальной сети.":
+      "The port is open on the router via UPnP — the guest will connect from the internet without virtual network programs.",
+    "Обнаружен сторонний туннель: приглашение и файлы используют физическую сеть. В программе виртуальной сети включите обход локальных сетей (Bypass LAN).":
+      "A third-party tunnel was detected: invitations and files use the physical network. In the virtual network program enable LAN bypass (Bypass LAN).",
+    "Автопроброс недоступен (UPnP отключён или «серый» IP провайдера) — гость подключается через виртуальную локальную сеть (или встроенный режим Виртуальная LAN).":
+      "Automatic forwarding is unavailable (UPnP is off or the carrier IP is “grey”) — the guest connects through a virtual LAN (or the built-in Virtual LAN mode).",
+    "Вы открыли ссылку приглашения — адрес комнаты уже известен. Введите свой никнейм и пароль, если хост его задал.":
+      "You opened an invitation link — the room address is already known. Enter your nickname and the password if the host set one.",
+    "Вы подключены по ссылке приглашения. Ваши имя и пароль сохраняются только на этом устройстве.":
+      "You joined through an invitation link. Your name and password are stored on this device only.",
+    // ---------- камера, экран, кинозал, файлы ----------
+    "Выключить камеру (V) · удерживайте кнопку камеры для переключения между фронтальной и задней":
+      "Turn the camera off (V) · hold the camera button to switch between the front and rear camera",
+    "Включить камеру (V) · удерживайте кнопку камеры для переключения между фронтальной и задней":
+      "Turn the camera on (V) · hold the camera button to switch between the front and rear camera",
+    "Системный звук не передаётся: при выборе экрана включите «Поделиться системным звуком»":
+      "System sound is not shared: when picking a screen enable “Share system audio”",
+    "Демонстрация экрана без звука: выберите «Весь экран» и включите «Показывать системный звук»":
+      "Screen sharing without sound: choose “Entire screen” and enable “Share system audio”",
+    "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм.":
+      "Paste a video link or pick a file from the PC — the stream starts for every room member. Pause and seeking are synchronised: the person who started the movie controls them.",
+    "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм.":
+      "Paste a video link — the stream starts for every room member. Pause and seeking are synchronised: the person who started the movie controls them.",
+    "Перетаскивание файлов больше 512 МБ запрещено — выберите файл через кнопку скрепки в чате":
+      "Dragging files larger than 512 MB is not allowed — pick the file with the paperclip button in the chat",
+    "Не удалось прочитать перетащенный файл — выберите его через скрепку в чате":
+      "Could not read the dropped file — pick it with the paperclip in the chat",
+    "Файловый сервер ещё не готов — повторите через секунду":
+      "The file server is not ready yet — try again in a second",
+    "Файл зарегистрирован, но связь с комнатой отсутствует":
+      "The file is registered, but there is no connection to the room",
+    "Для работы виртуальной локальной сети установите официальный клиент":
+      "For the virtual LAN install the official client",
+    "WireGuard для Windows (или укажите путь к wireguard.exe вручную),":
+      "WireGuard for Windows (or set the path to wireguard.exe manually),",
+    "после чего нажмите переключатель заново.": "then press the switch again.",
+    "Это адрес вашего компьютера — подключиться к самому себе нельзя. Проверьте код комнаты.":
+      "This is your own computer's address — you cannot connect to yourself. Check the room code.",
+    "Неверный пароль комнаты — уточните его у хоста и попробуйте снова.":
+      "Wrong room password — ask the host for it and try again.",
+    "Перевод включён — кликните подсвеченную карту: ход уйдёт на": "Passing is on — click the highlighted card: the move goes to",
+    "Режим экономии включён: камера, анимации и метраж выключены. Нажмите, чтобы вернуть обычный режим.":
+      "Save mode is on: camera, animations and bitrate are off. Press to return to the normal mode.",
+    "Режим экономии: выключить камеру и анимации, чтобы не тормозила игра.":
+      "Save mode: turn off the camera and animations so the game does not lag.",
+    "Ставка числом": "Stake as a number",
+    "Не удалось восстановить соединение с комнатой":
+      "Could not restore the connection to the room",
+    "Соединение с комнатой потеряно — переподключаюсь…":
+      "The connection to the room was lost — reconnecting…",
+    "Создайте комнату": "Create a room",
+    "Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться».":
+      "Your friend opens GarnyDS, enters their name, pastes your code and presses “Connect”.",
+    "Проверьте, что у обоих есть интернет.": "Check that both of you have internet.",
+  };
+
+  // Фразы с подстановками: имя участника, число, название игры.
+  // Первый элемент — шаблон поиска, второй — английская замена ($1, $2...).
+  const EN_RULES = [
+    [/^(.*) подключился\(ась\) к комнате$/, "$1 joined the room"],
+    [/^(.*) покинул\(а\) комнату$/, "$1 left the room"],
+    [/^(\d+) из (\d+)$/, "$1 of $2"],
+    [/^([\d.,]+) Б$/, "$1 B"],
+    [/^([\d.,]+) КБ$/, "$1 KB"],
+    [/^([\d.,]+) МБ$/, "$1 MB"],
+    [/^([\d.,]+) ГБ$/, "$1 GB"],
+    [/^([\d.,]+) ТБ$/, "$1 TB"],
+    [/^Сервер не отвечает \((\d+) с\)$/, "The server is not responding ($1 s)"],
+    [/^Тема: (.*)$/, "Theme: $1"],
+    [/^Язык: (.*)$/, "Language: $1"],
+    [/^Шумодав: (.*)$/, "Noise gate: $1"],
+    [/^Экономия: (.*)$/, "Save mode: $1"],
+    [/^Столов: (.*)$/, "Tables: $1"],
+    [/^Игроков: (.*)$/, "Players: $1"],
+    [/^Свободных мест: (.*)$/, "Free seats: $1"],
+    [/^Выбрано карт: (.*)$/, "Selected cards: $1"],
+    [/^Мест осталось: (.*)$/, "Seats left: $1"],
+    [/^Итог: (.*)$/, "Result: $1"],
+    [/^Ошибка: (.*)$/, "Error: $1"],
+    [/^Ход: (.*)$/, "Move: $1"],
+    [/^Ждём хода: (.*)$/, "Waiting for the move of: $1"],
+    [/^Перевести на (.*)$/, "Pass on to $1"],
+    [/^Можно перевести на (.*) — нажмите «Перевод»\.$/, "You can pass it on to $1 — press “Pass on”."],
+    [/^Козырь сменился: (.*)$/, "Trump changed: $1"],
+    [/^Стол недоступен: (.*)$/, "Table unavailable: $1"],
+    [/^Игры недоступны: (.*)$/, "Games are unavailable: $1"],
+    [/^Список столов недоступен: (.*)$/, "The table list is unavailable: $1"],
+    [/^Виртуальная LAN включена: (.*)$/, "Virtual LAN is on: $1"],
+    [/^Диагностика автопроброса: проверяю роутер…$/, "Port-forwarding diagnostics: checking the router…"],
+    [/^Не удалось захватить экран: (.*)$/, "Could not capture the screen: $1"],
+    [/^HLS-плеер не загрузился: (.*)$/, "The HLS player did not load: $1"],
+    [/^Браузер не воспроизводит этот формат \(MKV\/HEVC\/AVI\): (.*)$/,
+      "The browser cannot play this format (MKV/HEVC/AVI): $1"],
+    [/^виртуальная сеть (.+)$/, "virtual network $1"],
+    [/^Виртуальная сеть (.+)$/, "Virtual network $1"],
+    [/^локальная сеть (.+)$/, "local network $1"],
+    [/^Локальная сеть (.+)$/, "Local network $1"],
+    // ---------- динамические сообщения ----------
+    [/^Версия приложения (.+), доступна (.+) — обновите$/, "App version $1, version $2 is available — update"],
+    [/^Версия приложения (.+)$/, "App version $1"],
+    [/^доступна (.+) — обновите$/, "$1 is available — update"],
+    [/^Автопроброс недоступен \\((.+)\\) — (.+)$/, "Automatic forwarding is unavailable ($1) — $2"],
+    [/^Автопроброс недоступен — (.+)$/, "Automatic forwarding is unavailable — $1"],
+    [/^Проверьте, что приложение запущено — (.+)$/, "Check that the app is running — $1"],
+    [/^Версия: (.+)$/, "Version: $1"],
+    [/^Порт комнаты: (.+), порт файлов: (.+)$/, "Room port: $1, file port: $2"],
+    [/^Адреса компьютера: (.+)$/, "Computer addresses: $1"],
+    [/^Вердикт: (.+)$/, "Verdict: $1"],
+    [/^Что делать: (.+)$/, "What to do: $1"],
+    [/^Шлюз (\\d+): (.+) — (.+)$/, "Gateway $1: $2 — $3"],
+    [/^адрес: (.+)$/, "address: $1"],
+    [/^внешний IP: (.+)$/, "external IP: $1"],
+    [/^правил в таблице: (\\d+)$/, "rules in the table: $1"],
+    [/^Пробный проброс: (.+)$/, "Trial forwarding: $1"],
+    [/^\\(вариант (.+)\\)$/, "(variant $1)"],
+    [/^Удалено своих старых правил: (\\d+)$/, "Own old rules removed: $1"],
+    [/^Время проверки: (.+) c$/, "Check time: $1 s"],
+    [/^Диагностика недоступна: (.+)$/, "Diagnostics are unavailable: $1"],
+    [/^(.+) — отчёт скопирован$/, "$1 — the report has been copied"],
+    [/^Код комнаты не распознан\\. Проверьте код \\(15 или (\\d+) символов\\) и попробуйте снова\\.$/,
+      "The room code was not recognised. Check the code (15 or $1 characters) and try again."],
+    [/^Код комнаты скопирован: (.+)$/, "Room code copied: $1"],
+    [/^Код комнаты: (.+)$/, "Room code: $1"],
+    [/^Теперь вас видят как «(.+)»$/, "You are now seen as “$1”"],
+    [/^IP (.+) скопирован$/, "IP $1 copied"],
+    [/^IP (.+) разбанен — участник может вернуться$/, "IP $1 unbanned — the participant can come back"],
+    [/^В комнате: (\\d+) участника$/, "In the room: $1 participants"],
+    [/^В комнате: (.+)$/, "In the room: $1"],
+    [/^(.+) удалён\\(а\\) из комнаты$/, "$1 was removed from the room"],
+    [/^(.+): бан по IP на 24 часа$/, "$1: IP ban for 24 hours"],
+    [/^Пинг до участника: (\\d+) мс$/, "Ping to the participant: $1 ms"],
+    [/^(\\d+)мс$/, "$1 ms"],
+    [/^Удалить (.+)$/, "Remove $1"],
+    [/^(.+) уже есть в списке\\.$/, "$1 is already in the list."],
+    [/^Достигнут предел: (\\d+) серверов$/, "The limit is reached: $1 servers"],
+    [/^STUN-сервер добавлен: (.+)$/, "STUN server added: $1"],
+    [/^Камера (\\d+)$/, "Camera $1"],
+    [/^Микрофон (\\d+)$/, "Microphone $1"],
+    [/^Микрофон: (.+)$/, "Microphone: $1"],
+    [/^Не удалось загрузить rnnoise\\.wasm \\(HTTP (\\d+)\\)$/, "Could not load rnnoise.wasm (HTTP $1)"],
+    [/^(.+): звук отключён только у вас$/, "$1: the sound is muted for you only"],
+    [/^(.+): звук снова включён$/, "$1: the sound is back on"],
+    [/^(.+) теперь «(.+)»$/, "$1 is now “$2”"],
+    [/^Связь с (.+) прервалась$/, "The connection with $1 was lost"],
+    [/^Не удалось начать соединение с (.+)$/, "Could not start the connection with $1"],
+    // ---------- кинозал ----------
+    [/^\\[(.+)\\] поставил на паузу на (.+)$/, "[$1] paused at $2"],
+    [/^\\[(.+)\\] запустил с (.+)$/, "[$1] started from $2"],
+    [/^\\[(.+)\\] перемотал на (.+)$/, "[$1] seeked to $2"],
+    [/^\\[(.+)\\] управляет просмотром$/, "[$1] controls the playback"],
+    [/^\\[(.+)\\] остановил просмотр$/, "[$1] stopped the playback"],
+    [/^\\[(.+)\\] включил «(.+)» — откройте «Кинозал», чтобы смотреть$/,
+      "[$1] started “$2” — open “Cinema hall” to watch"],
+    [/^\\[(.+)\\] включил «(.+)»$/, "[$1] started “$2”"],
+    [/^Смотрит \\[(.+)\\]: «(.+)». Управляет ведущий\\.$/, "[$1] is watching: “$2”. The host controls it."],
+    [/^Смотрят все: «(.+)». Пауза и перемотка синхронны у участников\\.$/,
+      "Everyone is watching: “$1”. Pause and seeking are synchronised for all participants."],
+    [/^В кинозале: «(.+)» — нажмите «Кинозал», чтобы присоединиться$/,
+      "In the cinema hall: “$1” — press “Cinema hall” to join"],
+    [/^Фильм включил (.+) — смотреть можно, менять нельзя$/, "$1 started the movie — you can watch but not change it"],
+    [/^кинозал: ошибка воспроизведения \\((.+)\\)$/, "cinema hall: playback error ($1)"],
+    [/^кинозал: поток не идёт \\((.+)\\)$/, "cinema hall: the stream is not running ($1)"],
+    [/^Не удалось открыть ссылку: (.+)$/, "Could not open the link: $1"],
+    [/^Не удалось открыть файл: (.+)$/, "Could not open the file: $1"],
+    [/^Не удалось загрузить видео: (.+)$/, "Could not load the video: $1"],
+    // ---------- файлы ----------
+    [/^Готовлю копию (.+) на сервере…$/, "Preparing a copy of $1 on the server…"],
+    [/^Копия не создана: (.+)$/, "The copy was not created: $1"],
+    [/^Копия готова: (.+) раздаётся с сервера комнаты$/, "The copy is ready: $1 is shared from the room server"],
+    [/^Сохраняю в «Загрузки»: (.+)$/, "Saving to “Downloads”: $1"],
+    [/^Сохраняю (.+)…$/, "Saving $1…"],
+    [/^Скачиваю (.+)…$/, "Downloading $1…"],
+    [/^Загружаю (.+)…$/, "Uploading $1…"],
+    [/^Сохранено: (.+) \\((.+)\\)$/, "Saved: $1 ($2)"],
+    [/^Сохранено: (.+)$/, "Saved: $1"],
+    [/^Не удалось скачать: (.+)$/, "Could not download: $1"],
+    [/^Не удалось отправить файл: (.+)$/, "Could not send the file: $1"],
+    [/^Не удалось поделиться файлом: (.+)$/, "Could not share the file: $1"],
+    [/^Не удалось загрузить файл: (.+)$/, "Could not upload the file: $1"],
+    [/^Не удалось отдать файл через сервер: (.+)$/, "Could not serve the file through the server: $1"],
+    [/^За один раз можно отправить не больше (\\d+) файлов$/, "You can send no more than $1 files at once"],
+    [/^Отправлено файлов: (\\d+)$/, "Files sent: $1"],
+    [/^Не удалось задать пароль комнаты \\(HTTP (\\d+)\\)$/, "Could not set the room password (HTTP $1)"],
+    [/^(\\d+) ч (\\d+) мин$/, "$1 h $2 min"],
+    [/^(\\d+) мин$/, "$1 min"],
+    [/^(\\d+) с$/, "$1 s"],
+    [/^(\\d+) карта$/, "$1 card"],
+    [/^(\\d+) карты$/, "$1 cards"],
+    [/^(\\d+) карт$/, "$1 cards"],
+  ];
+
+  function detectSystemLang() {
+    const list = [];
+    if (Array.isArray(navigator.languages)) {
+      list.push.apply(list, navigator.languages);
+    }
+    if (navigator.language) {
+      list.push(navigator.language);
+    }
+    if (!list.length) {
+      return "ru";
+    }
+    const first = String(list[0] || "").toLowerCase();
+    return first.indexOf("ru") === 0 ? "ru" : "en";
+  }
+
+  function readLangChoice() {
+    try {
+      const stored = window.localStorage.getItem(LANG_KEY);
+      return LANG_ORDER.indexOf(stored) >= 0 ? stored : "auto";
+    } catch (error) {
+      return "auto";
+    }
+  }
+
+  // Перевод одной фразы. В русском режиме возвращается исходный текст.
+  function t(key, vars) {
+    const raw = String(key == null ? "" : key);
+    let text = raw;
+    if (vars && typeof vars === "object") {
+      text = text.replace(/\{(\w+)\}/g, (match, name) =>
+        Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+      );
+    }
+    if (state.langResolved !== "en") {
+      return text;
+    }
+    const exact = EN_TEXT[text];
+    if (typeof exact === "string") {
+      return exact;
+    }
+    for (let index = 0; index < EN_RULES.length; index += 1) {
+      const rule = EN_RULES[index];
+      if (rule[0].test(text)) {
+        return text.replace(rule[0], rule[1]);
+      }
+    }
+    return text;
+  }
+
+  function hasCyrillic(value) {
+    return /[\u0400-\u04FF]/.test(String(value || ""));
+  }
+
+  // Один текстовый узел: запоминаем русский оригинал, показываем перевод.
+  function translateTextNode(node) {
+    if (!node) {
+      return;
+    }
+    const value = node.nodeValue;
+    if (!value || !/\S/.test(value)) {
+      return;
+    }
+    const parent = node.parentElement;
+    if (parent) {
+      const tag = parent.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA") {
+        return;
+      }
+    }
+    if (state.langResolved === "en") {
+      if (!hasCyrillic(value)) {
+        return;
+      }
+      node.__garnyRu = value;
+      const trimmed = value.trim();
+      // Многострочные подписи в разметке сравниваем по «сжатому» тексту:
+      // в HTML переносы и отступы не видны, а в словаре их нет.
+      const key = trimmed.replace(/\s+/g, " ");
+      const next = t(key);
+      if (next !== key) {
+        const start = value.indexOf(trimmed);
+        node.nodeValue = value.slice(0, start) + next + value.slice(start + trimmed.length);
+      }
+      return;
+    }
+    // Русский режим: возвращаем сохранённый оригинал.
+    if (hasCyrillic(value)) {
+      node.__garnyRu = null;
+      return;
+    }
+    if (node.__garnyRu != null) {
+      node.nodeValue = node.__garnyRu;
+      node.__garnyRu = null;
+    }
+  }
+
+  const I18N_ATTRS = ["title", "placeholder", "aria-label", "alt"];
+
+  function translateAttr(el, name) {
+    if (!el || !el.getAttribute || I18N_ATTRS.indexOf(name) < 0) {
+      return;
+    }
+    const value = el.getAttribute(name);
+    if (value == null || !String(value).trim()) {
+      return;
+    }
+    const store = el.__garnyRuAttrs || (el.__garnyRuAttrs = {});
+    if (state.langResolved === "en") {
+      if (!hasCyrillic(value)) {
+        return;
+      }
+      store[name] = value;
+      const key = String(value).trim().replace(/\s+/g, " ");
+      const next = t(key);
+      if (next !== key) {
+        el.setAttribute(name, next);
+      }
+      return;
+    }
+    const original = store[name];
+    if (original != null) {
+      el.setAttribute(name, original);
+      delete store[name];
+    }
+  }
+
+  // Обход поддерева: тексты и подписи атрибутов (title, placeholder, ...).
+  function translateTree(root) {
+    if (!root) {
+      return;
+    }
+    const walk = (node) => {
+      if (node.nodeType === 3) {
+        translateTextNode(node);
+        return;
+      }
+      if (node.nodeType !== 1) {
+        return;
+      }
+      const tag = node.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA") {
+        return;
+      }
+      for (let index = 0; index < I18N_ATTRS.length; index += 1) {
+        translateAttr(node, I18N_ATTRS[index]);
+      }
+      let child = node.firstChild;
+      while (child) {
+        const next = child.nextSibling;
+        walk(child);
+        child = next;
+      }
+    };
+    walk(root);
+  }
+
+  let i18nObserver = null;
+
+  // Динамика (тосты, карточки, чат) переводится на лету.
+  function watchI18nMutations() {
+    if (i18nObserver || typeof MutationObserver !== "function" || !document.body) {
+      return;
+    }
+    i18nObserver = new MutationObserver((records) => {
+      records.forEach((record) => {
+        if (record.type === "characterData") {
+          translateTextNode(record.target);
+          return;
+        }
+        if (record.type === "attributes") {
+          translateAttr(record.target, record.attributeName);
+          return;
+        }
+        const added = record.addedNodes || [];
+        for (let index = 0; index < added.length; index += 1) {
+          translateTree(added[index]);
+        }
+      });
+    });
+    i18nObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: I18N_ATTRS,
+    });
+  }
+
+  function updateLangUi() {
+    if (!ui.langBtn) {
+      return;
+    }
+    const label = LANG_ICONS[state.lang] || "🌐";
+    ui.langBtn.dataset.langChoice = state.lang;
+    ui.langBtn.title =
+      t("Язык интерфейса") + ": " + label + " (" + t("нажмите, чтобы сменить") + ")";
+    ui.langBtn.setAttribute("aria-label", t("Язык интерфейса") + ": " + label);
+    const icon = ui.langBtn.querySelector(".theme-btn-icon");
+    if (icon) {
+      icon.textContent = "🌐";
+    }
+    const text = ui.langBtn.querySelector(".theme-btn-label");
+    if (text) {
+      text.textContent = label;
+    }
+  }
+
+  // Подпись кнопки темы и её подсказка зависят от языка интерфейса.
+  function updateThemeUi() {
+    if (!ui.themeBtn) {
+      return;
+    }
+    const choice = THEME_ORDER.indexOf(state.theme) >= 0 ? state.theme : "auto";
+    const label = t(THEME_LABELS[choice]);
+    ui.themeBtn.dataset.themeChoice = choice;
+    ui.themeBtn.title = t("Тема") + ": " + label + " (" + t("нажмите, чтобы сменить") + ")";
+    ui.themeBtn.setAttribute("aria-label", t("Тема") + ": " + label);
+    const text = ui.themeBtn.querySelector(".theme-btn-label");
+    if (text) {
+      text.textContent = label;
+    }
+  }
+
+  // Открытые правила игры перерисовываем при смене языка.
+  function refreshRulesModal() {
+    if (state.rulesOpen) {
+      showGameRules();
+    }
+  }
+
+  // Перерисовка подписей, которые собираются в скрипте, а не в разметке.
+  function refreshDynamicTexts() {
+    const jobs = [
+      updateLangUi,
+      updateThemeUi,
+      updateLocalCard,
+      updateOwnPreview,
+      updateRoomStatus,
+      renderAvatarPicker,
+      updateUpnpUi,
+      renderStunServers,
+      refreshRulesModal,
+    ];
+    jobs.forEach((job) => {
+      try {
+        if (typeof job === "function") {
+          job();
+        }
+      } catch (error) {
+        /* блок ещё не готов — обновится сам при следующем событии */
+      }
+    });
+  }
+
+  function applyLang(choice, options) {
+    const opts = options || {};
+    const next = LANG_ORDER.indexOf(choice) >= 0 ? choice : "auto";
+    state.lang = next;
+    state.langResolved = next === "auto" ? detectSystemLang() : next;
+    const root = document.documentElement;
+    if (root) {
+      root.setAttribute("lang", state.langResolved === "en" ? "en" : "ru");
+      root.setAttribute("data-lang", next);
+    }
+    if (!opts.silent) {
+      try {
+        window.localStorage.setItem(LANG_KEY, next);
+      } catch (error) {
+        /* приватный режим браузера может запрещать localStorage */
+      }
+    }
+    // Наблюдатель ставим до обновления динамики: подписи, собранные в скрипте,
+    // тоже должны попасть под перевод сразу, а не только после перезагрузки.
+    watchI18nMutations();
+    translateTree(document.body);
+    refreshDynamicTexts();
+  }
+
+  function cycleLang() {
+    const index = Math.max(0, LANG_ORDER.indexOf(state.lang));
+    const next = LANG_ORDER[(index + 1) % LANG_ORDER.length];
+    applyLang(next);
+    showToast(t("Язык") + ": " + LANG_ICONS[next]);
+  }
+
+  function setupLang() {
+    applyLang(readLangChoice(), { silent: true });
+    if (ui.langBtn) {
+      ui.langBtn.addEventListener("click", cycleLang);
+    }
+    const mql = themeMedia();
+    if (mql) {
+      const onChange = () => {
+        if (state.lang === "auto") {
+          applyLang("auto", { silent: true });
+        }
+      };
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", onChange);
+      } else if (typeof mql.addListener === "function") {
+        mql.addListener(onChange);
+      }
+    }
+  }
+
+  // Настройки гостя в браузере живут только в его localStorage:
+  // сервер хоста не узнаёт, что ввёл гость на своём устройстве.
+  function readGuestConfig() {
+    try {
+      const raw = window.localStorage.getItem(GUEST_STORE_KEY);
+      if (!raw) {
+        return {};
+      }
+      const data = JSON.parse(raw);
+      return data && typeof data === "object" ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function writeGuestConfig(patch) {
+    try {
+      const data = Object.assign(readGuestConfig(), patch || {});
+      window.localStorage.setItem(GUEST_STORE_KEY, JSON.stringify(data));
+    } catch (error) {
+      /* приватный режим браузера — настройки не сохраняем */
+    }
+  }
+
+  // Чистая ссылка: адресные параметры приглашения не нужны и удаляются из строки.
+  function clearInviteQuery() {
+    try {
+      const url = new URL(window.location.href);
+      const keys = ["join", "name", "nick", "user", "username", "password", "pw", "pass"];
+      let changed = false;
+      keys.forEach((key) => {
+        if (url.searchParams.has(key)) {
+          url.searchParams.delete(key);
+          changed = true;
+        }
+      });
+      if (changed) {
+        window.history.replaceState(null, "", url.pathname + url.hash);
+      }
+    } catch (error) {
+      /* history может быть недоступна — не критично */
+    }
+  }
+
+
+  Object.defineProperty(state, "remoteStream", {
+    get: () => firstPeer()?.remoteStream || null,
+  });
+  Object.defineProperty(state, "remoteId", {
+    get: () => firstPeer()?.id || null,
+  });
+  Object.defineProperty(state, "pc", {
+    get: () => firstPeer()?.pc || null,
+  });
+  Object.defineProperty(state, "remoteCamOn", {
+    get: () => Boolean(firstPeer()?.camOn),
+  });
+  Object.defineProperty(state, "remoteMicOn", {
+    get: () => Boolean(firstPeer()?.micOn),
+  });
+
+  function firstPeer() {
+    for (const peer of state.peers.values()) {
+      return peer;
+    }
+    return null;
+  }
+
+  function peerList() {
+    return Array.from(state.peers.values());
+  }
+
+  // -------------------------------- Утилиты -------------------------------- //
+  let toastTimer = 0;
+
+  function showToast(message) {
+    if (!ui.toast || !message) {
+      return;
+    }
+    // Показ всегда идёт через словарь: тосты собираются в коде по-русски.
+    ui.toast.textContent = t(message);
+    ui.toast.classList.add("is-visible");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      ui.toast.classList.remove("is-visible");
+    }, 3200);
+  }
+
+  function cleanName(raw) {
+    const text = String(raw || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_NAME_LENGTH);
+    return text || DEFAULT_NAME;
+  }
+
+  function initialOf(name) {
+    const text = String(name || "").trim();
+    return text ? text.charAt(0) : "?";
+  }
+
+  // --------------------------- Аватарки участников -------------------------- //
+  // Восемь лёгких встроенных SVG-аватарок в одном стиле с маскотом GarnyDS:
+  // круглая подложка, голова, уши и глаза. Рисунок не зависит от темы, поэтому
+  // одинаково читается и в тёмном, и в светлом оформлении. «Авто» — случайный
+  // зверь, которого сервер подбирает при входе (по возможности не повторяя
+  // аватарки других участников комнаты).
+  const AVATAR_KEY = "garnyds.avatar";
+  const AVATAR_AUTO = "auto";
+  const AVATAR_COUNT = 8;
+
+  // Каждый рисунок собран из простых фигур: правка одной строки не ломает вид.
+  function avatarFace(parts) {
+    return (
+      '<svg class="avatar-face" viewBox="0 0 80 80" aria-hidden="true" focusable="false">' +
+      parts.join("") +
+      "</svg>"
+    );
+  }
+
+  const AVATARS = [
+    {
+      id: "bear",
+      title: { ru: "Медведь", en: "Bear" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#2f7a5b"/>',
+        '<circle cx="20" cy="25" r="10" fill="#8a5a2b"/>',
+        '<circle cx="60" cy="25" r="10" fill="#8a5a2b"/>',
+        '<circle cx="20" cy="25" r="4.6" fill="#5f3b18"/>',
+        '<circle cx="60" cy="25" r="4.6" fill="#5f3b18"/>',
+        '<ellipse cx="40" cy="45" rx="23" ry="21" fill="#8a5a2b"/>',
+        '<ellipse cx="40" cy="54" rx="12.5" ry="10.5" fill="#e9cfa8"/>',
+        '<circle cx="31" cy="41" r="3.4" fill="#20160e"/>',
+        '<circle cx="49" cy="41" r="3.4" fill="#20160e"/>',
+        '<circle cx="32.2" cy="39.8" r="1.1" fill="#ffffff"/>',
+        '<circle cx="50.2" cy="39.8" r="1.1" fill="#ffffff"/>',
+        '<ellipse cx="40" cy="51" rx="3.4" ry="2.6" fill="#20160e"/>',
+        '<path d="M40 54v3M40 57c-2 2-4.6 2-6 .4M40 57c2 2 4.6 2 6 .4" fill="none" stroke="#20160e" stroke-width="1.6" stroke-linecap="round"/>',
+      ]),
+    },
+    {
+      id: "fox",
+      title: { ru: "Лис", en: "Fox" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#1f4f6b"/>',
+        '<path d="M17 32 20 9l15 12z" fill="#e0662a"/>',
+        '<path d="M63 32 60 9 45 21z" fill="#e0662a"/>',
+        '<path d="M20 12l4 15-9 2z" fill="#3a2216"/>',
+        '<path d="M60 12l-4 15 9 2z" fill="#3a2216"/>',
+        '<ellipse cx="40" cy="45" rx="22" ry="20" fill="#e0662a"/>',
+        '<path d="M40 65c-10 0-16-8-16-15 0-5 7-9 16-9s16 4 16 9c0 7-6 15-16 15z" fill="#fdf0e3"/>',
+        '<circle cx="31" cy="41" r="3.2" fill="#20160e"/>',
+        '<circle cx="49" cy="41" r="3.2" fill="#20160e"/>',
+        '<circle cx="32.2" cy="39.8" r="1" fill="#ffffff"/>',
+        '<circle cx="50.2" cy="39.8" r="1" fill="#ffffff"/>',
+        '<ellipse cx="40" cy="55" rx="3.2" ry="2.4" fill="#20160e"/>',
+        '<path d="M40 58v2.6" stroke="#20160e" stroke-width="1.6" stroke-linecap="round"/>',
+      ]),
+    },
+    {
+      id: "owl",
+      title: { ru: "Сова", en: "Owl" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#2d2a54"/>',
+        '<path d="M20 26 16 11l13 7z" fill="#7b6bb5"/>',
+        '<path d="M60 26 64 11 51 18z" fill="#7b6bb5"/>',
+        '<ellipse cx="40" cy="44" rx="23" ry="22" fill="#7b6bb5"/>',
+        '<ellipse cx="40" cy="55" rx="14" ry="12" fill="#c9c0ea"/>',
+        '<circle cx="30" cy="38" r="9" fill="#f6f3ff"/>',
+        '<circle cx="50" cy="38" r="9" fill="#f6f3ff"/>',
+        '<circle cx="30" cy="38" r="4.2" fill="#201a33"/>',
+        '<circle cx="50" cy="38" r="4.2" fill="#201a33"/>',
+        '<circle cx="31.5" cy="36.4" r="1.4" fill="#ffffff"/>',
+        '<circle cx="51.5" cy="36.4" r="1.4" fill="#ffffff"/>',
+        '<path d="M40 44l-5 6h10z" fill="#ffb347"/>',
+      ]),
+    },
+    {
+      id: "wolf",
+      title: { ru: "Волк", en: "Wolf" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#22313f"/>',
+        '<path d="M18 32 17 10l15 11z" fill="#6f7c8a"/>',
+        '<path d="M62 32 63 10 48 21z" fill="#6f7c8a"/>',
+        '<ellipse cx="40" cy="44" rx="22" ry="21" fill="#6f7c8a"/>',
+        '<path d="M40 66c-9 0-15-8-15-15 0-6 6-9 15-9s15 3 15 9c0 7-6 15-15 15z" fill="#dfe6ee"/>',
+        '<circle cx="31" cy="41" r="3.4" fill="#121820"/>',
+        '<circle cx="49" cy="41" r="3.4" fill="#121820"/>',
+        '<circle cx="32.2" cy="39.6" r="1.1" fill="#ffffff"/>',
+        '<circle cx="50.2" cy="39.6" r="1.1" fill="#ffffff"/>',
+        '<ellipse cx="40" cy="55" rx="3.6" ry="2.6" fill="#121820"/>',
+        '<path d="M40 58v3M40 61c-2 1.8-4.4 1.8-5.8.4M40 61c2 1.8 4.4 1.8 5.8.4" fill="none" stroke="#121820" stroke-width="1.6" stroke-linecap="round"/>',
+      ]),
+    },
+    {
+      id: "cat",
+      title: { ru: "Кот", en: "Cat" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#3a2f45"/>',
+        '<path d="M19 33 18 12l14 10z" fill="#9aa0ad"/>',
+        '<path d="M61 33 62 12 48 22z" fill="#9aa0ad"/>',
+        '<path d="M21 15l3 13-7 1z" fill="#ef8fa3"/>',
+        '<path d="M59 15l-3 13 7 1z" fill="#ef8fa3"/>',
+        '<ellipse cx="40" cy="45" rx="22" ry="20" fill="#9aa0ad"/>',
+        '<ellipse cx="40" cy="55" rx="12" ry="9" fill="#f0f2f6"/>',
+        '<circle cx="31" cy="42" r="3.2" fill="#1c2027"/>',
+        '<circle cx="49" cy="42" r="3.2" fill="#1c2027"/>',
+        '<circle cx="32.2" cy="40.6" r="1" fill="#ffffff"/>',
+        '<circle cx="50.2" cy="40.6" r="1" fill="#ffffff"/>',
+        '<path d="M40 51l-2.6 2.4h5.2z" fill="#ef8fa3"/>',
+        '<path d="M26 50h9M26 54h9M45 50h9M45 54h9" stroke="#5b6270" stroke-width="1.4" stroke-linecap="round" opacity="0.8"/>',
+      ]),
+    },
+    {
+      id: "raccoon",
+      title: { ru: "Енот", en: "Raccoon" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#2b3a3a"/>',
+        '<circle cx="19" cy="26" r="9" fill="#8c96a3"/>',
+        '<circle cx="61" cy="26" r="9" fill="#8c96a3"/>',
+        '<circle cx="19" cy="26" r="4.4" fill="#4b5560"/>',
+        '<circle cx="61" cy="26" r="4.4" fill="#4b5560"/>',
+        '<ellipse cx="40" cy="45" rx="22" ry="20" fill="#8c96a3"/>',
+        '<path d="M18 40c4-8 13-10 22-10s18 2 22 10c-4 8-13 10-22 10s-18-2-22-10z" fill="#2c3138"/>',
+        '<circle cx="31" cy="41" r="4" fill="#f4f6f8"/>',
+        '<circle cx="49" cy="41" r="4" fill="#f4f6f8"/>',
+        '<circle cx="31" cy="41" r="2" fill="#12161a"/>',
+        '<circle cx="49" cy="41" r="2" fill="#12161a"/>',
+        '<ellipse cx="40" cy="55" rx="11" ry="8" fill="#e6ebef"/>',
+        '<ellipse cx="40" cy="52" rx="3.2" ry="2.4" fill="#1b1f24"/>',
+      ]),
+    },
+    {
+      id: "raven",
+      title: { ru: "Ворон", en: "Raven" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#1a1d2b"/>',
+        '<ellipse cx="40" cy="44" rx="22" ry="21" fill="#3a4256"/>',
+        '<path d="M18 30c2-8 8-13 14-14l-6 16z" fill="#2b3244"/>',
+        '<path d="M62 30c-2-8-8-13-14-14l6 16z" fill="#2b3244"/>',
+        '<circle cx="31" cy="40" r="3.6" fill="#e9edf7"/>',
+        '<circle cx="49" cy="40" r="3.6" fill="#e9edf7"/>',
+        '<circle cx="31" cy="40" r="1.8" fill="#101520"/>',
+        '<circle cx="49" cy="40" r="1.8" fill="#101520"/>',
+        '<path d="M40 46l-6 10h12z" fill="#8d99b5"/>',
+        '<path d="M22 52c6 3 12 4 18 4s12-1 18-4" fill="none" stroke="#5b6580" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>',
+      ]),
+    },
+    {
+      id: "lynx",
+      title: { ru: "Рысь", en: "Lynx" },
+      svg: avatarFace([
+        '<circle cx="40" cy="40" r="39" fill="#4a3a26"/>',
+        '<path d="M18 32 20 13l14 9z" fill="#c49a5b"/>',
+        '<path d="M62 32 60 13 46 22z" fill="#c49a5b"/>',
+        '<path d="M20 13l1 8-4-2z" fill="#2c2114"/>',
+        '<path d="M60 13l-1 8 4-2z" fill="#2c2114"/>',
+        '<ellipse cx="40" cy="45" rx="22" ry="20" fill="#c49a5b"/>',
+        '<ellipse cx="40" cy="55" rx="13" ry="10" fill="#f2e4c9"/>',
+        '<circle cx="31" cy="41" r="3.4" fill="#241a10"/>',
+        '<circle cx="49" cy="41" r="3.4" fill="#241a10"/>',
+        '<circle cx="32.2" cy="39.6" r="1.1" fill="#ffffff"/>',
+        '<circle cx="50.2" cy="39.6" r="1.1" fill="#ffffff"/>',
+        '<path d="M40 50l-3 2.6h6z" fill="#c96b62"/>',
+        '<path d="M40 53v3M40 56c-2 1.8-4.4 1.8-5.8.4M40 56c2 1.8 4.4 1.8 5.8.4" fill="none" stroke="#241a10" stroke-width="1.6" stroke-linecap="round"/>',
+      ]),
+    },
+  ];
+
+  function avatarIndexValid(value) {
+    return Number.isInteger(value) && value >= 0 && value < AVATAR_COUNT;
+  }
+
+  // null — режим «Случайная (Авто)», иначе номер аватарки 0..7.
+  function normalizeAvatarChoice(raw) {
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+    if (typeof raw === "number") {
+      return avatarIndexValid(raw) ? raw : null;
+    }
+    const text = String(raw).trim();
+    if (!text || text === AVATAR_AUTO || text === "-1") {
+      return null;
+    }
+    const num = Number.parseInt(text, 10);
+    return avatarIndexValid(num) ? num : null;
+  }
+
+  function readAvatarChoice() {
+    try {
+      return normalizeAvatarChoice(window.localStorage.getItem(AVATAR_KEY));
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function writeAvatarChoice(value) {
+    try {
+      const norm = normalizeAvatarChoice(value);
+      window.localStorage.setItem(AVATAR_KEY, norm == null ? AVATAR_AUTO : String(norm));
+    } catch (error) {
+      /* приватный режим браузера может запрещать localStorage */
+    }
+  }
+
+  function avatarSvg(index) {
+    const item = AVATARS[Number(index)];
+    return item ? item.svg : "";
+  }
+
+  function avatarTitle(index) {
+    const item = AVATARS[Number(index)];
+    if (!item) {
+      return "";
+    }
+    const lang = state && state.langResolved === "en" ? "en" : "ru";
+    return (item.title && item.title[lang]) || item.title.ru;
+  }
+
+  // Что отправить серверу: номер аватарки или «auto» (пусть выберет сам).
+  function avatarWireValue() {
+    return state.avatarChoice == null ? AVATAR_AUTO : String(state.avatarChoice);
+  }
+
+  // Аватарка, которую видит сам участник: своя, иначе назначенная сервером.
+  function ownAvatarIndex() {
+    if (state.avatarChoice != null) {
+      return state.avatarChoice;
+    }
+    return avatarIndexValid(state.avatarIndex) ? state.avatarIndex : null;
+  }
+
+  // Компактный бейдж рядом с именем: SVG-аватарка, а если её нет —
+  // первая буква имени (совместимость со старыми клиентами комнаты).
+  function paintAvatarBadge(el, index, name) {
+    if (!el) {
+      return;
+    }
+    const svg = avatarSvg(index);
+    el.classList.toggle("is-svg", Boolean(svg));
+    if (svg) {
+      if (el.__garnyAvatar !== index) {
+        el.innerHTML = svg;
+        el.__garnyAvatar = index;
+      }
+      el.title = avatarTitle(index);
+      el.hidden = false;
+      return;
+    }
+    el.__garnyAvatar = null;
+    el.textContent = initialOf(name);
+    el.title = "";
+    el.hidden = false;
+  }
+
+  function applyOwnAvatar() {
+    paintAvatarBadge(ui.localAvatar, ownAvatarIndex(), state.name);
+  }
+
+  function escapeAttrText(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  // Галерея аватарок в главном меню: восемь зверей и «Авто».
+  function renderAvatarPicker() {
+    if (!ui.avatarPicker) {
+      return;
+    }
+    const current = state.avatarChoice;
+    const buttons = [
+      '<button type="button" class="avatar-pick is-auto" data-avatar="auto" aria-pressed="' +
+        (current == null ? "true" : "false") +
+        '" aria-label="' + escapeAttrText(t("Авто")) + '" title="' +
+        escapeAttrText(t("Случайная аватарка")) + '"><span class="avatar-pick-dice">🎲</span></button>',
+    ];
+    AVATARS.forEach((item, index) => {
+      buttons.push(
+        '<button type="button" class="avatar-pick" data-avatar="' + index + '"' +
+          ' aria-pressed="' + (current === index ? "true" : "false") + '"' +
+          ' aria-label="' + escapeAttrText(item.title.ru) + '"' +
+          ' title="' + escapeAttrText(avatarTitle(index)) + '">' +
+          item.svg +
+          "</button>"
+      );
+    });
+    setHtml(ui.avatarPicker, buttons.join(""));
+  }
+
+  // Выбор аватарки: сохраняем на устройстве, в конфиге хоста и сообщаем комнате.
+  function selectAvatar(choice) {
+    const next = normalizeAvatarChoice(choice);
+    state.avatarChoice = next;
+    writeAvatarChoice(next);
+    saveConfig({ avatar_index: next == null ? -1 : next });
+    renderAvatarPicker();
+    updateOwnPreview();
+    if (state.inCall) {
+      sendAvatarUpdate();
+    }
+  }
+
+  // Смена аватарки в комнате: сервер обновит её у всех участников.
+  function sendAvatarUpdate() {
+    if (!state.ws || state.ws.readyState !== 1) {
+      return;
+    }
+    sendSignal({ type: "hello", name: state.name, avatar: avatarWireValue() });
+  }
+
+  function setupAvatarPicker() {
+    let stored = null;
+    try {
+      stored = window.localStorage.getItem(AVATAR_KEY);
+    } catch (error) {
+      stored = null;
+    }
+    state.avatarChoice = normalizeAvatarChoice(stored);
+    if (stored == null && avatarIndexValid(Number(config.avatar_index))) {
+      // Выбор ещё не сделан на этом устройстве — берём сохранённый в конфиге.
+      state.avatarChoice = Number(config.avatar_index);
+    }
+    if (ui.avatarPicker) {
+      ui.avatarPicker.addEventListener("click", (event) => {
+        const target = event.target;
+        const button = target && target.closest ? target.closest("[data-avatar]") : null;
+        if (!button) {
+          return;
+        }
+        selectAvatar(button.getAttribute("data-avatar"));
+      });
+    }
+    renderAvatarPicker();
+    applyOwnAvatar();
+  }
+
+  function humanSize(bytes) {
+    const value = Number(bytes) || 0;
+    if (value <= 0) {
+      return "0 Б";
+    }
+    const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    const index = Math.min(
+      units.length - 1,
+      Math.floor(Math.log(value) / Math.log(1024))
+    );
+    const size = value / Math.pow(1024, index);
+    const pretty = size >= 10 || index === 0 ? Math.round(size) : size.toFixed(1);
+    return `${pretty} ${units[index]}`;
+  }
+
+  function normalizePort(raw, fallback = DEFAULT_PORT) {
+    const text = String(raw ?? "").trim();
+    if (!text) {
+      return fallback;
+    }
+    const number = Number.parseInt(text, 10);
+    if (!Number.isFinite(number) || number < 1 || number > 65535) {
+      return fallback;
+    }
+    return number;
+  }
+
+  function parseTarget(ipRaw, portRaw) {
+    let ip = String(ipRaw || "").trim();
+    let port = normalizePort(portRaw, state.joinPort || DEFAULT_PORT);
+    if (!ip) {
+      return { ip: "", port };
+    }
+    const scheme = ip.match(/^(?:wss?|https?):\/\//i);
+    if (scheme) {
+      ip = ip.slice(scheme[0].length);
+    }
+    ip = ip.replace(/\/.*$/, "");
+    const colon = ip.lastIndexOf(":");
+    if (colon > -1) {
+      const tail = ip.slice(colon + 1);
+      if (/^\d{1,5}$/.test(tail)) {
+        port = normalizePort(tail, port);
+        ip = ip.slice(0, colon);
+      }
+    }
+    return { ip: ip.replace(/^\[|\]$/g, ""), port };
+  }
+  // ------------------------------- Конфигурация ----------------------------- //
+  let config = {
+    last_code: "",
+    last_name: "",
+    port: DEFAULT_PORT,
+    volume: 100,
+    room_password: "",
+    // Аватарка: -1 — «Авто» (сервер выберет сам), иначе номер 0..7.
+    avatar_index: -1,
+  };
+
+  async function loadConfig() {
+    if (state.guestView) {
+      // Гость в браузере: только свои локальные настройки, сервер хоста не читаем.
+      const local = readGuestConfig();
+      config = Object.assign({}, config, local, {
+        last_code: "",
+        port: DEFAULT_PORT,
+      });
+      config.room_password = String(local.room_password || "");
+      config.last_name = String(local.last_name || "");
+      return config;
+    }
+    try {
+      const response = await fetch("/api/config", { cache: "no-store" });
+      if (response.ok) {
+        const data = await response.json();
+        if (data && typeof data === "object") {
+          config = Object.assign(config, data);
+        }
+      }
+    } catch (error) {
+      /* конфигурация не критична */
+    }
+    return config;
+  }
+
+  let configTimer = 0;
+  let configQueue = {};
+
+  function saveConfig(patch, options) {
+    const immediate = Boolean(options && options.immediate);
+    Object.assign(config, patch);
+    if (state.guestView) {
+      // Гость ничего не пишет на сервер хоста — только в свой localStorage.
+      writeGuestConfig(patch);
+      configQueue = {};
+      window.clearTimeout(configTimer);
+      return;
+    }
+    configQueue = Object.assign(configQueue, patch);
+    window.clearTimeout(configTimer);
+    const flush = () => {
+      const payload = configQueue;
+      configQueue = {};
+      fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    };
+    if (immediate) {
+      flush();
+      return;
+    }
+    configTimer = window.setTimeout(flush, 400);
+  }
+
+  function saveConfigNow(patch) {
+    saveConfig(patch, { immediate: true });
+  }
+
+  async function copyText(text) {
+    const value = String(text || "");
+    if (!value) {
+      return false;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch (error) {
+      /* переходим к запасному варианту */
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      if (ok) {
+        return true;
+      }
+    } catch (error) {
+      /* переходим к системному буферу окна */
+    }
+    const api = desktopApi();
+    if (api && typeof api.copy_text === "function") {
+      try {
+        const ok = await api.copy_text(value);
+        return Boolean(ok);
+      } catch (error) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function markCopied(button, label, defaultText) {
+    if (!button || !label) {
+      return;
+    }
+    button.classList.add("copied");
+    label.textContent = "Скопировано";
+    window.setTimeout(() => {
+      button.classList.remove("copied");
+      label.textContent = defaultText;
+    }, 1800);
+  }
+
+  function setStatus(text, kind) {
+    // Строки состояния тоже собираются в коде — прогоняем через словарь.
+    const shown = t(text);
+    if (ui.statusText) {
+      ui.statusText.textContent = shown;
+    }
+    if (ui.statusDot) {
+      ui.statusDot.className = `status-dot ${kind || "pending"}`;
+    }
+  }
+
+  // ---------------------------------- Ник ----------------------------------- //
+  function readNameFromInput() {
+    return cleanName(ui.nameInput ? ui.nameInput.value : state.name);
+  }
+
+  function applyOwnIdentity(name) {
+    state.name = cleanName(name);
+    if (ui.nameInput) {
+      ui.nameInput.value = state.name;
+    }
+    if (ui.localName) {
+      ui.localName.textContent = state.name;
+    }
+    if (ui.localAvatar) {
+      applyOwnAvatar();
+    }
+  }
+
+  function sendRename(name) {
+    const clean = cleanName(name);
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      applyOwnIdentity(clean);
+      return;
+    }
+    state.ws.send(JSON.stringify({ type: "rename", name: clean }));
+    applyOwnIdentity(clean);
+    saveConfig({ last_name: clean });
+  }
+
+  function promptRename() {
+    if (!state.inCall) {
+      return;
+    }
+    const next = window.prompt("Ваше имя в комнате:", state.name);
+    if (next === null) {
+      return;
+    }
+    const clean = cleanName(next);
+    if (clean === state.name) {
+      return;
+    }
+    sendRename(clean);
+    showToast(`Теперь вас видят как «${clean}»`);
+  }
+  // ----------------------------- Сетевые данные ----------------------------- //
+  function addressLabel(ip) {
+    const labels = (state.network && state.network.labels) || {};
+    return labels[ip] || "сеть";
+  }
+
+  // Подменные адреса TUN-клиентов (198.18/15): снаружи недоступны.
+  function tunnelProxyIps() {
+    const network = state.network || {};
+    return Array.isArray(network.tunnelIps) ? network.tunnelIps : [];
+  }
+
+  function renderAddressOptions() {
+    if (!ui.ipSelect) {
+      return;
+    }
+    const network = state.network || {};
+    const ips = Array.isArray(network.ips) ? network.ips : [];
+    const previous = ui.ipSelect.value;
+    const external = upnpAddress();
+    const externalIp = external ? external.split(":")[0] : "";
+    ui.ipSelect.innerHTML = "";
+    const values = [];
+    if (externalIp && !ips.includes(externalIp)) {
+      const option = document.createElement("option");
+      option.value = externalIp;
+      option.textContent = "Интернет (внешний IP через UPnP)";
+      ui.ipSelect.appendChild(option);
+      values.push(externalIp);
+    }
+    ips.forEach((ip) => {
+      const option = document.createElement("option");
+      option.value = ip;
+      option.textContent =
+        ip === externalIp ? "Интернет (внешний IP через UPnP)" : addressLabel(ip);
+      ui.ipSelect.appendChild(option);
+      values.push(ip);
+    });
+    if (values.length === 0) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Нет доступных адресов";
+      ui.ipSelect.appendChild(option);
+      return;
+    }
+    if (state.addressPinned && values.includes(previous)) {
+      ui.ipSelect.value = previous;
+    } else if (externalIp && values.includes(externalIp)) {
+      ui.ipSelect.value = externalIp;
+    } else {
+      ui.ipSelect.value = values.includes(previous) ? previous : values[0];
+    }
+  }
+
+  async function refreshNetwork() {
+    try {
+      const response = await fetch("/api/network", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      state.network = await response.json();
+    } catch (error) {
+      state.network = null;
+      if (ui.localNetInfo) {
+        ui.localNetInfo.textContent = "Локальный сервер недоступен";
+      }
+      if (ui.localStatusDot) {
+        ui.localStatusDot.className = "status-dot warn";
+      }
+      if (ui.hostHint) {
+        ui.hostHint.textContent = "Не удалось получить список адресов";
+      }
+      return null;
+    }
+
+    const network = state.network || {};
+    if (network.upnp && network.upnp.tried && !(state.upnp && state.upnp.tried)) {
+      state.upnp = network.upnp;
+    }
+
+    renderAddressOptions();
+
+    if (ui.hostHint) {
+      ui.hostHint.textContent = upnpAddress()
+        ? "Порт открыт на роутере — приглашение работает и из интернета."
+        : "Приглашение работает в домашней сети; для интернета включите UPnP или виртуальную сеть.";
+    }
+    if (ui.localNetInfo) {
+      ui.localNetInfo.textContent = "Локальный сервер запущен";
+    }
+    if (ui.localStatusDot) {
+      ui.localStatusDot.className = "status-dot ok";
+    }
+    updateUpnpUi();
+    // Код комнаты привязан к показанному адресу: при смене сети он новый.
+    roomCode(false).catch(() => null);
+    // Список адресов пригодился серверу комнаты: сообщаем его, если уже в звонке.
+    announceOwnHosts();
+    return network;
+  }
+
+  // ------------------------------ Версия в меню ----------------------------- //
+  // Цифра версии приходит с сервера (/api/version) и обновляется сама:
+  // при старте, затем каждую минуту и сразу при возврате фокуса в окно,
+  // без перезапуска приложения.
+  const VERSION_REFRESH_MS = 60000;
+  let versionTimer = null;
+  let versionListenersBound = false;
+
+  function renderVersion(data) {
+    if (!ui.appVersion) {
+      return;
+    }
+    const current = String((data && (data.current || data.version)) || "").trim();
+    const latest = String((data && data.latest) || "").trim();
+    const status = String((data && data.status) || "").trim();
+    ui.appVersion.textContent = current ? `v${current}` : "v—";
+    ui.appVersion.dataset.status = status;
+    // В главном меню показываем только номер версии: сравнение версий
+    // («эта новее», «последняя версия») не выводится — подпись появляется
+    // лишь когда действительно есть обновление.
+    const hasUpdate = Boolean(current && status === "update" && latest);
+    if (!current) {
+      ui.appVersion.title = "Версия приложения недоступна";
+    } else if (hasUpdate) {
+      ui.appVersion.title = `Версия приложения ${current}, доступна ${latest} — обновите`;
+    } else {
+      ui.appVersion.title = `Версия приложения ${current}`;
+    }
+    if (!ui.appVersionNote) {
+      return;
+    }
+    let text = "";
+    let extra = "";
+    if (!current) {
+      text = "версия недоступна";
+      extra = "is-error";
+    } else if (hasUpdate) {
+      text = `доступна ${latest} — обновите`;
+      extra = "is-update";
+    }
+    ui.appVersionNote.textContent = text;
+    ui.appVersionNote.className = extra ? `version-note ${extra}` : "version-note";
+    ui.appVersionNote.hidden = !text;
+  }
+
+  async function refreshVersion() {
+    try {
+      const response = await fetch("/api/version", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      state.version = await response.json();
+      renderVersion(state.version);
+      return state.version;
+    } catch (error) {
+      state.version = null;
+      renderVersion(null);
+      return null;
+    }
+  }
+
+  function startVersionRefresh() {
+    refreshVersion();
+    if (versionTimer) {
+      clearInterval(versionTimer);
+    }
+    versionTimer = setInterval(refreshVersion, VERSION_REFRESH_MS);
+    if (versionListenersBound) {
+      return;
+    }
+    versionListenersBound = true;
+    // Возврат к окну (после сворачивания, переключения вкладок или выхода
+    // из полноэкранного режима) сразу перечитывает версию, не дожидаясь
+    // очередного тика таймера.
+    window.addEventListener("focus", () => {
+      refreshVersion();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        refreshVersion();
+      }
+    });
+  }
+
+  // --------------------------- Автопроброс UPnP ----------------------------- //
+  function upnpActive(result) {
+    const data = result || state.upnp || {};
+    if (data && data.ok && data.whiteIp && data.publicIp) {
+      return true;
+    }
+    const status = state.ipStatus || {};
+    return status.kind === "white" && Boolean(status.ip) && status.mapped === true;
+  }
+
+  function upnpAddress() {
+    const data = state.upnp || {};
+    if (data.ok && data.whiteIp && data.publicIp) {
+      return `${data.publicIp}:${serverPort()}`;
+    }
+    const status = state.ipStatus || {};
+    if (status.kind === "white" && status.ip && status.mapped === true) {
+      return `${status.ip}:${serverPort()}`;
+    }
+    return "";
+  }
+
+  const VIRTUAL_LAN_HINT_TEXT =
+    "используйте любую программу для виртуальной локальной сети (или встроенный режим Виртуальная LAN)";
+
+  function upnpStatusText(result) {
+    const data = result || {};
+    if (data.message) {
+      return String(data.message);
+    }
+    if (data.ok) {
+      return "Порт автоматически открыт (UPnP) — программы виртуальной сети не требуются";
+    }
+    if (data.tried) {
+      return `Автопроброс недоступен — ${VIRTUAL_LAN_HINT_TEXT}`;
+    }
+    return "Проверяю UPnP…";
+  }
+
+  // Сообщения сервера приходят с адресом: на экране его быть не должно.
+  function stripAddresses(text) {
+    return String(text || "")
+      .replace(/\((?:\d{1,3}\.){3}\d{1,3}\)/g, "")
+      .replace(/(?:\d{1,3}\.){3}\d{1,3}/g, "адрес")
+      .replace(/\s{2,}/g, " ")
+      .replace(/\s+([,.;:])/g, "$1")
+      .trim();
+  }
+
+  // Логотип-медвежонок в шапке показывает состояние сети: спит — идёт проверка
+  // IP, проснулся — порт открыт, нейтральный — серый IP или виртуальная сеть.
+  const BRAND_BEAR_IMAGES = {
+    idle: "/static/bear_icon.png",
+    pending: "/static/bear_sleep.png",
+    ok: "/static/bear_awake.png",
+  };
+  let brandBearTarget = "";
+  let brandBearTimer = 0;
+  let brandBearPreloaded = false;
+
+  function renderBrandBear(kind) {
+    if (!brandBearPreloaded) {
+      brandBearPreloaded = true;
+      Object.keys(BRAND_BEAR_IMAGES).forEach((key) => {
+        const preload = new window.Image();
+        preload.src = BRAND_BEAR_IMAGES[key];
+      });
+    }
+    const next = BRAND_BEAR_IMAGES[kind] ? kind : "idle";
+    if (ui.brandLogo) {
+      ui.brandLogo.dataset.state = next;
+    }
+    const image = ui.brandLogoImg;
+    if (!image || brandBearTarget === next) {
+      return;
+    }
+    brandBearTarget = next;
+    const source = BRAND_BEAR_IMAGES[next];
+    if (image.getAttribute("src") === source) {
+      image.classList.remove("is-fading");
+      return;
+    }
+    image.classList.add("is-fading");
+    if (brandBearTimer) {
+      window.clearTimeout(brandBearTimer);
+    }
+    brandBearTimer = window.setTimeout(() => {
+      brandBearTimer = 0;
+      image.setAttribute("src", source);
+      image.classList.remove("is-fading");
+    }, 140);
+  }
+
+  // Подсказка к плашке «перезагрузите роутер»: показываем не только совет, но
+  // и настоящую причину — порт отвечает отказом или молчит вовсе.
+  function upnpProbeNote(probe) {
+    const info = probe || {};
+    if (info.refused) {
+      return "Порт отвечает отказом — правило проброса на роутере не работает.";
+    }
+    if (info.silent) {
+      return (
+        "Порт молчит — возможно, роутер без NAT Loopback: проверьте ссылку " +
+        "с телефона по мобильному интернету."
+      );
+    }
+    return "";
+  }
+
+  function upnpRebootHint(status, data, probe) {
+    const parts = [];
+    const message = String(
+      (status && status.message) || (data && data.message) || ""
+    ).trim();
+    if (message) {
+      parts.push(stripAddresses(message));
+    }
+    const note = upnpProbeNote(probe);
+    if (note) {
+      parts.push(note);
+    }
+    return (
+      parts.join(" ") ||
+      "Нужно перезагрузить роутер: белый IP есть, но порты не пускают друга"
+    );
+  }
+
+  function setupUpnpRetry() {
+    if (!ui.upnpRetryBtn) {
+      return;
+    }
+    ui.upnpRetryBtn.addEventListener("click", () => {
+      if (state.upnpPending) {
+        return;
+      }
+      ui.upnpRetryBtn.disabled = true;
+      openUpnp(false)
+        .catch(() => {})
+        .finally(() => {
+          ui.upnpRetryBtn.disabled = false;
+          updateUpnpUi();
+        });
+    });
+  }
+
+  function updateUpnpUi() {
+    const data = state.upnp;
+    const status = state.ipStatus || {};
+    const statusKnown = Boolean(status.checked);
+    const known = Boolean(data && data.tried) || statusKnown || Boolean(state.ipPending);
+    const active = upnpActive(data);
+    const grey = !active && status.kind === "grey";
+    // Белый IP есть, но порты не пускают друга: совет один — перезагрузка.
+    const reboot =
+      String(status.kind || "") === "router-reboot" ||
+      Boolean(data && data.routerStuck);
+    const probe = (data && data.externalProbe) || status.externalProbe || {};
+    if (ui.upnpPanel) {
+      ui.upnpPanel.hidden = false;
+      ui.upnpPanel.classList.toggle("is-ok", active && !reboot);
+      ui.upnpPanel.classList.toggle("is-reboot", reboot);
+      ui.upnpPanel.classList.toggle(
+        "is-warn",
+        !reboot && (grey || (!active && known && !state.ipPending))
+      );
+    }
+    // Свёрнутая строка «Настройки сети и IP»: цветная точка и короткая подпись.
+    if (ui.netAccDot) {
+      ui.netAccDot.className =
+        "net-acc-dot" + (active ? " ok" : !known || state.ipPending ? " pending" : " warn");
+    }
+    if (ui.netAccNote) {
+      ui.netAccNote.textContent = active
+        ? "порт открыт"
+        : !known || state.ipPending
+          ? "проверяю…"
+          : grey
+            ? "серый IP"
+            : "локальная сеть";
+    }
+    if (ui.upnpDot) {
+      ui.upnpDot.className =
+        "upnp-dot" + (active ? " ok" : !known || state.ipPending ? " pending" : " warn");
+    }
+    if (ui.upnpHint) {
+      const message = String(status.message || "").trim();
+      if (state.ipPending) {
+        ui.upnpHint.textContent = "Проверяю IP: роутер (UPnP) и STUN…";
+      } else if (reboot) {
+        ui.upnpHint.textContent = upnpRebootHint(status, data, probe);
+      } else if (!active && known && !state.ipPending) {
+        // Красный индикатор — комната из интернета сейчас не заработает:
+        // предупреждаем об этом прямым текстом, детали уходят в подсказку.
+        ui.upnpHint.textContent =
+          "Внимание: при красном индикаторе создание комнаты из интернета сейчас работать не будет (порт закрыт или серый IP — друг не сможет подключиться)";
+        ui.upnpHint.title = message
+          ? stripAddresses(message)
+          : data
+            ? stripAddresses(upnpStatusText(data))
+            : "";
+      } else if (message) {
+        ui.upnpHint.textContent = stripAddresses(message);
+      } else if (data) {
+        ui.upnpHint.textContent = stripAddresses(upnpStatusText(data));
+      } else {
+        ui.upnpHint.textContent = "UPnP: проверяю роутер…";
+      }
+    }
+    if (ui.upnpPill) {
+      // Статус UPnP нужен только ведущему: у гостя в комнате и в режиме
+      // «только подключение» плашка полностью скрыта.
+      const hostView = Boolean(state.isHost) || !state.inCall;
+      ui.upnpPill.hidden = !known || Boolean(state.guestView) || !hostView;
+      ui.upnpPill.classList.toggle("is-ok", active && !reboot);
+      ui.upnpPill.classList.toggle("is-reboot", reboot);
+      ui.upnpPill.classList.toggle("is-warn", !reboot && known && !active);
+      ui.upnpPill.title = data ? stripAddresses(upnpStatusText(data)) : "";
+    }
+    if (ui.upnpPillText) {
+      ui.upnpPillText.textContent = reboot
+        ? "UPnP: перезагрузите роутер"
+        : active
+          ? "UPnP: порт открыт"
+          : grey
+            ? "UPnP: серый IP"
+            : "UPnP: вирт. сеть";
+    }
+    if (ui.upnpRetryBtn) {
+      // Кнопка появляется только вместе с советом перезагрузить роутер.
+      ui.upnpRetryBtn.hidden = !reboot;
+      ui.upnpRetryBtn.disabled = Boolean(state.upnpPending);
+    }
+    renderBrandBear(active ? "ok" : !known || state.ipPending ? "pending" : "idle");
+    renderInviteLinksUi();
+  }
+
+  // Статус IP пишут несколько независимых запросов (стартовая проверка,
+  // открытие портов, список STUN). Более старый ответ не должен затирать
+  // свежий: иначе после успешного проброса снова появляется «порт не открыт».
+  function applyIpStatus(next) {
+    if (!next || typeof next !== "object") {
+      return;
+    }
+    const prev = state.ipStatus;
+    if (prev && Number(prev.checked || 0) > Number(next.checked || 0)) {
+      return;
+    }
+    state.ipStatus = next;
+  }
+
+  async function openUpnp(silent) {
+    if (state.upnpPending) {
+      return state.upnpPending;
+    }
+    state.upnpPending = (async () => {
+      try {
+        const response = await fetch("/api/upnp/open", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        state.upnp = await response.json();
+        if (state.upnp && state.upnp.ipStatus) {
+          applyIpStatus(state.upnp.ipStatus);
+        }
+        if (state.upnp && state.upnp.hostStun) {
+          state.stunHost = state.upnp.hostStun;
+        }
+        if (state.upnp && Array.isArray(state.upnp.iceServers) && state.upnp.iceServers.length) {
+          applyServerIceServers(state.upnp.iceServers);
+        } else {
+          applyIceServers();
+        }
+      } catch (error) {
+        state.upnp = {
+          tried: true,
+          ok: false,
+          upnp: false,
+          whiteIp: false,
+          publicIp: "",
+          ports: [],
+          message: `Автопроброс недоступен (${error && error.message ? error.message : "нет связи с сервером"}) — ${VIRTUAL_LAN_HINT_TEXT}`,
+        };
+      } finally {
+        state.upnpPending = null;
+        updateUpnpUi();
+        renderStunServers();
+        renderAddressOptions();
+        if (ui.hostHint) {
+          ui.hostHint.textContent = upnpAddress()
+            ? "Порт открыт на роутере — приглашение работает и из интернета."
+            : "Приглашение работает в домашней сети; для интернета включите UPnP или виртуальную сеть.";
+        }
+      }
+      if (silent) {
+        return state.upnp;
+      }
+      if (state.upnp && state.upnp.ok && state.upnp.whiteIp) {
+        showToast("Порт открыт через UPnP — приглашение работает из интернета");
+      } else if (state.upnp && state.upnp.message) {
+        showToast(stripAddresses(state.upnp.message));
+      }
+      return state.upnp;
+    })();
+    updateUpnpUi();
+    return state.upnpPending;
+  }
+
+  async function closeUpnp() {
+    if (!state.upnp) {
+      return;
+    }
+    try {
+      await fetch("/api/upnp/close", { method: "POST", cache: "no-store" });
+    } catch (error) {
+      /* сервер уже закрыт — правила удалит Python при выходе */
+    }
+    state.upnp = null;
+    updateUpnpUi();
+    renderAddressOptions();
+  }
+
+  // --------------------- Диагностика автопроброса -------------------------- //
+  // Кнопка «Диагностика» проверяет роутер и возвращает готовый отчёт: его
+  // можно скопировать и отправить в поддержку. Отчёт не содержит личных
+  // данных — только локальные адреса, модель роутера и коды ошибок UPnP.
+  function upnpReportText(report) {
+    const data = report || {};
+    const net = data.network || {};
+    const lines = [];
+    lines.push("GarnyDS — диагностика автопроброса портов");
+    lines.push(`Версия: ${net.version || "—"}`);
+    lines.push(`Порт комнаты: ${net.port || "—"}, порт файлов: ${net.sharePort || "—"}`);
+    const ips = Array.isArray(data.localIps) && data.localIps.length
+      ? data.localIps
+      : Array.isArray(net.ips)
+        ? net.ips
+        : [];
+    lines.push(`Адреса компьютера: ${ips.join(", ") || "нет"}`);
+    if (data.verdict) {
+      lines.push(`Вердикт: ${data.verdict}`);
+    }
+    if (data.advice) {
+      lines.push(`Что делать: ${data.advice}`);
+    }
+    const gateways = Array.isArray(data.gateways) ? data.gateways : [];
+    gateways.forEach((item, index) => {
+      lines.push(
+        `Шлюз ${index + 1}: ${item.name || item.host} — ${item.serviceType || "неизвестный сервис"}`
+      );
+      lines.push(`  адрес: ${item.controlUrl || item.host || "—"}`);
+      lines.push(
+        `  внешний IP: ${item.externalIp || "нет"}${item.cgNat ? " (CGNAT)" : ""}`
+      );
+      lines.push(`  правил в таблице: ${(item.mappings || []).length}`);
+    });
+    if (!gateways.length) {
+      lines.push("Шлюз не найден: SSDP-поиск не дал ответов.");
+    }
+    const trial = data.trial || {};
+    if (trial.executed) {
+      lines.push(
+        `Пробный проброс: ${trial.ok ? "работает" : "не удался"}` +
+          (trial.variant ? ` (вариант ${trial.variant})` : "") +
+          (trial.error ? `: ${trial.error}` : "")
+      );
+    }
+    const natpmp = data.natpmp || {};
+    if (natpmp.description || natpmp.error) {
+      lines.push(`NAT-PMP/PCP: ${natpmp.description || natpmp.error}`);
+    }
+    if (data.cleanup && data.cleanup.count) {
+      lines.push(`Удалено своих старых правил: ${data.cleanup.count}`);
+    }
+    if (data.tableFull) {
+      lines.push(
+        "Таблица проброса роутера переполнена — свои старые правила удалены, " +
+          "остальные принадлежат другим программам."
+      );
+    }
+    if (data.elapsed) {
+      lines.push(`Время проверки: ${data.elapsed} c`);
+    }
+    return lines.join("\n");
+  }
+
+  function renderUpnpDiagnose(report) {
+    const verdict = String((report && report.verdict) || "").trim();
+    const advice = String((report && report.advice) || "").trim();
+    if (ui.upnpHint && verdict) {
+      ui.upnpHint.textContent = stripAddresses(verdict);
+    }
+    if (ui.upnpAdvice) {
+      ui.upnpAdvice.hidden = !advice;
+      ui.upnpAdvice.textContent = stripAddresses(advice);
+    }
+    if (ui.upnpPanel && report && typeof report.ok === "boolean") {
+      ui.upnpPanel.classList.toggle("is-ok", Boolean(report.ok));
+      ui.upnpPanel.classList.toggle("is-warn", !report.ok);
+    }
+    if (ui.netAccDot && report && typeof report.ok === "boolean") {
+      ui.netAccDot.className = "net-acc-dot " + (report.ok ? "ok" : "warn");
+    }
+    if (ui.netAccNote && report && typeof report.ok === "boolean") {
+      ui.netAccNote.textContent = report.ok ? "порт открыт" : "нужна проверка";
+    }
+  }
+
+  async function diagnoseUpnp(options) {
+    if (state.upnpDiagnosePending) {
+      return state.upnpDiagnosePending;
+    }
+    const button = ui.upnpDiagnoseBtn;
+    const label = button ? button.textContent : "";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Проверяю…";
+    }
+    if (ui.upnpHint) {
+      ui.upnpHint.textContent = "Диагностика автопроброса: проверяю роутер…";
+    }
+    if (ui.upnpAdvice) {
+      ui.upnpAdvice.hidden = true;
+    }
+    state.upnpDiagnosePending = (async () => {
+      let report = null;
+      try {
+        const response = await fetch("/api/upnp/diagnose", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        report = await response.json();
+      } catch (error) {
+        report = {
+          ok: false,
+          verdict: `Диагностика недоступна: ${
+            error && error.message ? error.message : "нет связи с сервером"
+          }`,
+          advice: `Проверьте, что приложение запущено — ${VIRTUAL_LAN_HINT_TEXT}`,
+        };
+      } finally {
+        state.upnpDiagnosePending = null;
+        if (button) {
+          button.disabled = false;
+          button.textContent = label || "Диагностика";
+        }
+      }
+      state.upnpDiagnose = report;
+      renderUpnpDiagnose(report);
+      const verdict = String((report && report.verdict) || "").trim();
+      // Отчёт в буфер больше не копируется автоматически: в уведомлении
+      // только короткий итог. Копирование доступно по Shift+клику.
+      if (options && options.copyReport) {
+        const copied = await copyText(upnpReportText(report));
+        showToast(
+          copied
+            ? `${verdict || "Диагностика завершена"} — отчёт скопирован`
+            : verdict || "Диагностика завершена"
+        );
+        return report;
+      }
+      showToast(
+        report && report.ok
+          ? "Проброс портов выполнен"
+          : verdict || "Диагностика завершена"
+      );
+      return report;
+    })();
+    return state.upnpDiagnosePending;
+  }
+
+  // ----------------------- Сетевые серверы (STUN) -------------------------- //
+  // Список активных STUN-серверов хранится в localStorage и в config.json
+  // рядом с программой: при каждом запуске он подгружается и подставляется в
+  // iceServers при создании RTCPeerConnection.
+  function normalizeStunUrl(raw) {
+    let text = String(raw == null ? "" : raw)
+      .trim()
+      .replace(/\s+/g, "");
+    if (!text) {
+      return "";
+    }
+    text = text.replace(/^(?:stuns?|turns?|turn):\/*/i, "").replace(/^[/:]+/, "");
+    const match = /^([A-Za-z0-9](?:[A-Za-z0-9\-.]*[A-Za-z0-9])?)(?::(\d{1,5}))?$/.exec(
+      text
+    );
+    if (!match) {
+      return "";
+    }
+    const host = match[1].toLowerCase();
+    const port = match[2] ? Number(match[2]) : 3478;
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return "";
+    }
+    return `stun:${host}:${port}`;
+  }
+
+  function readStoredStunServers() {
+    try {
+      const raw = window.localStorage.getItem(STUN_STORAGE_KEY);
+      if (!raw) {
+        return [];
+      }
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const result = [];
+      parsed.forEach((item) => {
+        const url = normalizeStunUrl(item);
+        if (url && !result.includes(url)) {
+          result.push(url);
+        }
+      });
+      return result;
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function storeStunServers(list) {
+    try {
+      window.localStorage.setItem(STUN_STORAGE_KEY, JSON.stringify(list || []));
+    } catch (error) {
+      /* приватный режим: список останется только в памяти */
+    }
+  }
+
+  function applyIceServers() {
+    const urls = [];
+    const add = (value) => {
+      const url = normalizeStunUrl(value);
+      if (url && !urls.includes(url)) {
+        urls.push(url);
+      }
+    };
+    add((state.stunHost || {}).url || "");
+    (state.stunServers || []).forEach(add);
+    if (!urls.length) {
+      DEFAULT_STUN_SERVERS.forEach(add);
+    }
+    RTC_CONFIG.iceServers = urls.length ? [{ urls }] : [];
+    return urls;
+  }
+
+  // Список, присланный хостом в welcome (или сервером в /api/upnp/open).
+  function applyServerIceServers(list) {
+    const urls = [];
+    (Array.isArray(list) ? list : []).forEach((item) => {
+      const values = item && Array.isArray(item.urls) ? item.urls : [];
+      values.forEach((url) => {
+        const normalized = normalizeStunUrl(url);
+        if (normalized && !urls.includes(normalized)) {
+          urls.push(normalized);
+        }
+      });
+    });
+    if (urls.length) {
+      RTC_CONFIG.iceServers = [{ urls }];
+    }
+    return urls;
+  }
+
+  function stunHostText() {
+    const host = state.stunHost || {};
+    if (host.running) {
+      return "Встроенный STUN хоста запущен вместе с комнатой";
+    }
+    return "Встроенный STUN хоста запускается вместе с комнатой";
+  }
+
+  function renderStunServers() {
+    const list = state.stunServers || [];
+    if (ui.stunList) {
+      ui.stunList.textContent = "";
+      if (!list.length) {
+        const empty = document.createElement("p");
+        empty.className = "stun-empty";
+        empty.textContent = "Список пуст — используется базовый пул серверов.";
+        ui.stunList.appendChild(empty);
+      }
+      list.forEach((url) => {
+        const chip = document.createElement("span");
+        chip.className = "stun-chip";
+        const label = document.createElement("code");
+        label.textContent = url.replace(/^stun:/, "");
+        label.title = url;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "stun-remove";
+        remove.title = `Удалить ${url}`;
+        remove.setAttribute("aria-label", `Удалить ${url}`);
+        remove.textContent = "×";
+        remove.addEventListener("click", () => removeStunServer(url));
+        chip.appendChild(label);
+        chip.appendChild(remove);
+        ui.stunList.appendChild(chip);
+      });
+    }
+    if (ui.stunCount) {
+      ui.stunCount.textContent = `${list.length} из ${MAX_STUN_SERVERS}`;
+    }
+    if (ui.stunHost) {
+      ui.stunHost.textContent = stunHostText();
+      ui.stunHost.classList.toggle("is-ok", Boolean((state.stunHost || {}).running));
+    }
+  }
+
+  async function pushStunServers() {
+    try {
+      const response = await fetch("/api/stun/servers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ servers: state.stunServers || [] }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      if (data && Array.isArray(data.servers) && data.servers.length) {
+        const normalized = data.servers.map(normalizeStunUrl).filter(Boolean);
+        if (normalized.length) {
+          state.stunServers = normalized;
+        }
+      }
+      if (data && data.host) {
+        state.stunHost = data.host;
+      }
+      if (data && data.ipStatus && data.ipStatus.checked) {
+        applyIpStatus(data.ipStatus);
+      }
+      if (data && Array.isArray(data.iceServers) && data.iceServers.length) {
+        applyServerIceServers(data.iceServers);
+      } else {
+        applyIceServers();
+      }
+      renderStunServers();
+      updateUpnpUi();
+      return true;
+    } catch (error) {
+      applyIceServers();
+      return false;
+    }
+  }
+
+  async function commitStunServers(next, message) {
+    state.stunServers = (next || []).map(normalizeStunUrl).filter(Boolean);
+    storeStunServers(state.stunServers);
+    applyIceServers();
+    renderStunServers();
+    const saved = await pushStunServers();
+    if (!saved && ui.stunHint) {
+      ui.stunHint.textContent =
+        "Список сохранён в браузере, но локальный сервер недоступен — повторим при следующем запуске.";
+    } else if (saved && ui.stunHint) {
+      ui.stunHint.textContent = "Список сохранён: используется при определении IP и в iceServers.";
+    }
+    if (message) {
+      showToast(message);
+    }
+    return saved;
+  }
+
+  function addStunServer() {
+    if (!ui.stunInput) {
+      return;
+    }
+    const url = normalizeStunUrl(ui.stunInput.value);
+    if (!url) {
+      if (ui.stunHint) {
+        ui.stunHint.textContent = "Неверный адрес — пример: stun:stun.example.com:3478";
+      }
+      showToast("Введите STUN-сервер в формате stun:сервер:порт");
+      ui.stunInput.focus();
+      return;
+    }
+    if ((state.stunServers || []).includes(url)) {
+      if (ui.stunHint) {
+        ui.stunHint.textContent = `${url} уже есть в списке.`;
+      }
+      showToast("Этот STUN-сервер уже добавлен");
+      ui.stunInput.select();
+      return;
+    }
+    if ((state.stunServers || []).length >= MAX_STUN_SERVERS) {
+      showToast(`Достигнут предел: ${MAX_STUN_SERVERS} серверов`);
+      return;
+    }
+    ui.stunInput.value = "";
+    commitStunServers(
+      [...(state.stunServers || []), url],
+      `STUN-сервер добавлен: ${url}`
+    );
+    checkIpStatus();
+  }
+
+  function removeStunServer(url) {
+    if (!url) {
+      return;
+    }
+    commitStunServers(
+      (state.stunServers || []).filter((item) => item !== url),
+      "STUN-сервер удалён"
+    );
+  }
+
+  function resetStunServers() {
+    if (ui.stunHint) {
+      ui.stunHint.textContent = "Возвращён базовый пул серверов.";
+    }
+    commitStunServers([...DEFAULT_STUN_SERVERS], "Список STUN-серверов сброшен по умолчанию");
+    checkIpStatus();
+  }
+
+  async function loadStunServers() {
+    const stored = readStoredStunServers();
+    state.stunServers = stored.length ? stored : [...DEFAULT_STUN_SERVERS];
+    applyIceServers();
+    renderStunServers();
+    try {
+      const response = await fetch("/api/stun/servers", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      if (data && Array.isArray(data.servers) && data.servers.length) {
+        const fromServer = data.servers.map(normalizeStunUrl).filter(Boolean);
+        if (fromServer.length) {
+          state.stunServers = fromServer;
+        }
+      }
+      if (data && data.host) {
+        state.stunHost = data.host;
+      }
+      if (data && data.ipStatus && data.ipStatus.checked) {
+        applyIpStatus(data.ipStatus);
+      }
+      if (data && Array.isArray(data.iceServers) && data.iceServers.length) {
+        applyServerIceServers(data.iceServers);
+      } else {
+        applyIceServers();
+      }
+    } catch (error) {
+      applyIceServers();
+    }
+    storeStunServers(state.stunServers);
+    if (ui.stunHint) {
+      ui.stunHint.textContent =
+        "Список сохраняется автоматически и применяется при определении IP и в iceServers.";
+    }
+    renderStunServers();
+    updateUpnpUi();
+  }
+
+  // Каскадное определение IP: роутер (UPnP) → пул STUN → «IP не определён».
+  async function checkIpStatus() {
+    if (state.ipPending) {
+      return state.ipPending;
+    }
+    state.ipPending = (async () => {
+      try {
+        const response = await fetch("/api/ip/check", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        applyIpStatus(await response.json());
+      } catch (error) {
+        if (!state.ipStatus) {
+          state.ipStatus = {
+            ok: false,
+            ip: "",
+            kind: "",
+            source: "none",
+            message: IP_STATUS_UNKNOWN_TEXT,
+            checked: Date.now() / 1000,
+          };
+        }
+      } finally {
+        state.ipPending = null;
+      }
+      try {
+        const response = await fetch("/api/stun/servers", { cache: "no-store" });
+        if (response.ok) {
+          const data = await response.json();
+          if (data && data.host) {
+            state.stunHost = data.host;
+          }
+          if (data && data.ipStatus && data.ipStatus.checked) {
+            applyIpStatus(data.ipStatus);
+          }
+        }
+      } catch (error) {
+        /* сервер недоступен — остаётся предыдущий статус */
+      }
+      applyIceServers();
+      renderStunServers();
+      updateUpnpUi();
+      renderAddressOptions();
+      return state.ipStatus;
+    })();
+    updateUpnpUi();
+    return state.ipPending;
+  }
+
+  // Закрытие комнаты: встроенный STUN хоста останавливается, UDP-порт
+  // освобождается (правила TCP на роутере остаются до выхода из программы).
+  async function stopHostStun() {
+    try {
+      await fetch("/api/stun/host/stop", { method: "POST", cache: "no-store" });
+    } catch (error) {
+      /* сервер уже закрыт — модуль STUN остановится вместе с процессом */
+    }
+    state.stunHost = Object.assign({}, state.stunHost || {}, {
+      running: false,
+      url: "",
+    });
+    applyIceServers();
+    renderStunServers();
+  }
+
+  // --------------------------- Приглашение в комнату ------------------------ //
+  function serverPort() {
+    return normalizePort(
+      window.location.port,
+      normalizePort((state.network || {}).port, DEFAULT_PORT)
+    );
+  }
+
+  // ------------------- Адреса IPv4/IPv6 в ссылках и кодах ------------------ //
+  // IPv6-адрес в ссылке всегда в квадратных скобках: https://[2a02::1]:8000/,
+  // иначе двоеточия адреса сливаются с разделителем порта.
+  function isIpv6Host(value) {
+    return String(value || "").trim().indexOf(":") >= 0;
+  }
+
+  function hostForUrl(host) {
+    const text = String(host || "").trim();
+    if (!text) {
+      return "";
+    }
+    if (text.startsWith("[") && text.endsWith("]")) {
+      return text;
+    }
+    return isIpv6Host(text) ? `[${text}]` : text;
+  }
+
+  function hostFromUrl(host) {
+    const text = String(host || "").trim();
+    if (text.startsWith("[") && text.endsWith("]")) {
+      return text.slice(1, -1);
+    }
+    return text;
+  }
+
+  // Глобальный IPv6 хоста приходит из /api/network (параллельный слушатель).
+  function ipv6Address() {
+    const network = state.network || {};
+    return String(network.ipv6 || "").trim();
+  }
+
+  function ipv6Available() {
+    return Boolean(ipv6Address());
+  }
+
+  function ipv6Link() {
+    const address = ipv6Address();
+    if (!address) {
+      return "";
+    }
+    const scheme = String((state.network || {}).scheme || "https");
+    return `${scheme}://${hostForUrl(address)}:${serverPort()}/`;
+  }
+
+  // IPv4 «белый» адрес (порт открыт или открывается через UPnP).
+  function whiteIpv4Address() {
+    const external = upnpAddress();
+    if (external) {
+      return external;
+    }
+    const status = state.ipStatus || {};
+    if (status.kind === "white" && status.ip) {
+      return `${status.ip}:${serverPort()}`;
+    }
+    return "";
+  }
+
+  function localIpv4Address() {
+    const network = state.network || {};
+    const ips = Array.isArray(network.ips) ? network.ips : [];
+    const selected = ui.ipSelect ? ui.ipSelect.value : "";
+    return String(
+      selected || network.primaryIp || ips[0] || window.location.hostname || ""
+    ).trim();
+  }
+
+  // Основной адрес приглашения: белый IPv4, иначе IPv6 (при «сером» IPv4
+  // прямое подключение по IPv6 работает без программ виртуальной сети),
+  // иначе локальный IPv4. Явный выбор в списке сетей всегда в приоритете.
+  function inviteAddress() {
+    const external = whiteIpv4Address();
+    if (external) {
+      return external;
+    }
+    const ip = localIpv4Address();
+    const ipv6 = ipv6Address();
+    const status = state.ipStatus || {};
+    const greyIpv4 = Boolean(ip) && status.kind === "grey" && !state.addressPinned;
+    if (ipv6 && (greyIpv4 || !ip)) {
+      return `${hostForUrl(ipv6)}:${serverPort()}`;
+    }
+    return ip ? `${ip}:${serverPort()}` : "";
+  }
+
+  // Ссылка на IPv4-адрес (локальный или внешний) — без IPv6.
+  function inviteLinkV4() {
+    const external = whiteIpv4Address();
+    if (external) {
+      return `https://${external}/`;
+    }
+    const ip = localIpv4Address();
+    return ip ? `https://${hostForUrl(ip)}:${serverPort()}/` : "";
+  }
+
+  // Чистая ссылка для внешнего браузера: только адрес и порт, без данных хоста.
+  function inviteLink() {
+    const address = inviteAddress();
+    if (!address) {
+      return "";
+    }
+    return `https://${address}/`;
+  }
+
+  // Ссылки для приглашения: основная и резервная (IPv4 или IPv6).
+  // Основная — по тому же адресу, что и код комнаты (inviteAddress):
+  // белый IPv4 → IPv4, «серый» IPv4 с IPv6 → IPv6.
+  function inviteLinks() {
+    const ipv6 = ipv6Link();
+    const primary = inviteLink();
+    if (!ipv6) {
+      return { primary, secondary: "", ipv6: "", primaryIpv6: false };
+    }
+    const primaryIpv6 = primary === ipv6;
+    const secondary = primaryIpv6 ? inviteLinkV4() : ipv6;
+    return { primary, secondary, ipv6, primaryIpv6 };
+  }
+
+  // Кнопки и ссылки приглашения: основная + резервная IPv6 (или IPv4).
+  // Если глобального IPv6 нет, лишние кнопки не показываются вовсе —
+  // поведение интерфейса остаётся прежним.
+  function renderInviteLinksUi() {
+    const links = inviteLinks();
+    const status = state.ipStatus || {};
+    const hasIpv6 = Boolean(links.ipv6);
+    const grey = status.kind === "grey";
+    const primaryIsV6 = Boolean(links.primaryIpv6);
+    if (ui.copyLinkBtn) {
+      ui.copyLinkBtn.hidden = false;
+      ui.copyLinkBtn.disabled = !links.primary;
+      if (ui.copyLinkLabel) {
+        ui.copyLinkLabel.textContent = primaryIsV6
+          ? "Скопировать ссылку (IPv6, для входа через браузер)"
+          : "Скопировать ссылку (для входа друга через браузер)";
+      }
+    }
+    if (ui.copyLinkV6Btn) {
+      const showSecondary = Boolean(links.secondary);
+      ui.copyLinkV6Btn.hidden = !showSecondary;
+      if (showSecondary && ui.copyLinkV6Label) {
+        ui.copyLinkV6Label.textContent = primaryIsV6
+          ? "Скопировать ссылку (IPv4, для входа через браузер)"
+          : "Скопировать ссылку (IPv6, для входа через браузер)";
+      }
+    }
+    if (ui.ipv6Hint) {
+      let hint = "";
+      if (hasIpv6) {
+        hint = grey
+          ? "Белый IPv4 недоступен — используется прямое подключение по IPv6. Код комнаты и ссылка выданы для IPv6-адреса."
+          : "Резервный канал IPv6: работает без UPnP, если у гостя есть IPv6.";
+      } else if (grey) {
+        hint =
+          "IPv6 не обнаружен: остаётся виртуальная сеть или встроенная Виртуальная LAN.";
+      }
+      ui.ipv6Hint.textContent = hint;
+      ui.ipv6Hint.hidden = !hint;
+    }
+    if (ui.inviteLinksBlock) {
+      ui.inviteLinksBlock.hidden = !hasIpv6;
+    }
+    if (ui.inviteLinkPrimary) {
+      ui.inviteLinkPrimary.value = links.primary || "";
+    }
+    if (ui.inviteLinkPrimaryCopy) {
+      ui.inviteLinkPrimaryCopy.textContent = primaryIsV6
+        ? "Копировать (IPv6)"
+        : "Копировать (IPv4)";
+      ui.inviteLinkPrimaryCopy.disabled = !links.primary;
+    }
+    if (ui.inviteLinkSecondaryRow) {
+      ui.inviteLinkSecondaryRow.hidden = !links.secondary;
+    }
+    if (ui.inviteLinkSecondary) {
+      ui.inviteLinkSecondary.value = links.secondary || "";
+    }
+    if (ui.inviteLinkSecondaryCopy) {
+      ui.inviteLinkSecondaryCopy.textContent = primaryIsV6
+        ? "Копировать (IPv4)"
+        : "Копировать (IPv6)";
+    }
+    if (ui.inviteLinkHint) {
+      ui.inviteLinkHint.textContent = hasIpv6
+        ? "Ссылка содержит ваш IP-адрес — отправляйте её только тем, кому доверяете. Код комнаты скрывает адрес."
+        : "";
+    }
+  }
+
+  function inviteHintText() {
+    const status = state.ipStatus || {};
+    if (status.kind === "white" && status.ip && status.mapped !== true) {
+      const notTried =
+        status.attempted === false || Boolean(state.upnp && state.upnp.tried === false);
+      if (notTried) {
+        return "Код готов, а прямой порт откроется автоматически (UPnP) при создании комнаты.";
+      }
+      return "Внешний адрес есть, но порт не открыт (автопроброс не сработал). В домашней сети подключение работает сразу, из интернета — через виртуальную локальную сеть. Если порт не открывается, перезагрузите роутер и повторите проброс.";
+    }
+    if (upnpAddress()) {
+      return "Порт открыт на роутере через UPnP — гость подключится из интернета без программ виртуальной сети.";
+    }
+    if (tunnelProxyIps().length) {
+      return "Обнаружен сторонний туннель: приглашение и файлы используют физическую сеть. В программе виртуальной сети включите обход локальных сетей (Bypass LAN).";
+    }
+    return "Автопроброс недоступен (UPnP отключён или «серый» IP провайдера) — гость подключается через виртуальную локальную сеть (или встроенный режим Виртуальная LAN).";
+  }
+
+  function showInviteModal() {
+    if (!ui.inviteModal) {
+      return;
+    }
+    updateUpnpUi();
+    if (ui.inviteHint) {
+      ui.inviteHint.textContent = inviteHintText();
+    }
+    renderInviteLinksUi();
+    renderRoomCode();
+    roomCode(false).then(() => {
+      renderRoomCode();
+    });
+    ui.inviteModal.hidden = false;
+    ui.inviteModal.classList.add("is-visible");
+    if (ui.inviteCodeCopy) {
+      ui.inviteCodeCopy.focus();
+    }
+  }
+
+  function hideInviteModal() {
+    if (!ui.inviteModal) {
+      return;
+    }
+    ui.inviteModal.classList.remove("is-visible");
+    ui.inviteModal.hidden = true;
+  }
+
+  // ------------------------- Гайд для смартфона ------------------------------ //
+  // Простая памятка без технических терминов: адреса, порты и UPnP человеку на
+  // телефоне не нужны, всё сводится к коду комнаты.
+  function guideVisible() {
+    return Boolean(ui.guideModal && !ui.guideModal.hidden);
+  }
+
+  function showGuide() {
+    if (!ui.guideModal) {
+      return;
+    }
+    ui.guideModal.hidden = false;
+    ui.guideModal.classList.add("is-visible");
+    if (ui.guideCloseBtn) {
+      ui.guideCloseBtn.focus();
+    }
+  }
+
+  function hideGuide() {
+    if (!ui.guideModal) {
+      return;
+    }
+    ui.guideModal.classList.remove("is-visible");
+    ui.guideModal.hidden = true;
+  }
+
+  function setupGuide() {
+    if (ui.guideBtn) {
+      ui.guideBtn.addEventListener("click", showGuide);
+    }
+    if (ui.guideCloseX) {
+      ui.guideCloseX.addEventListener("click", hideGuide);
+    }
+    if (ui.guideCloseBtn) {
+      ui.guideCloseBtn.addEventListener("click", hideGuide);
+    }
+    if (ui.guideStartBtn) {
+      // Гайд закрывается, дальше обычный старт комнаты с проверками имени и прав.
+      ui.guideStartBtn.addEventListener("click", () => {
+        hideGuide();
+        startCall({ mode: "host" });
+      });
+    }
+    if (ui.guideModal) {
+      ui.guideModal.addEventListener("click", (event) => {
+        if (event.target === ui.guideModal) {
+          hideGuide();
+        }
+      });
+    }
+  }
+
+  // --------- Ссылка для браузера: предупреждение о раскрытии IP-адреса ------ //
+  // kind = "primary" (основной канал) или "secondary" (резервный IPv6/IPv4).
+  function browserWarnLink(kind) {
+    const links = inviteLinks();
+    if (kind === "secondary") {
+      return String(links.secondary || links.primary || "");
+    }
+    return String(links.primary || "");
+  }
+
+  function showBrowserWarn(kind) {
+    if (!ui.browserWarnModal) {
+      return;
+    }
+    const mode = kind === "secondary" ? "secondary" : "primary";
+    ui.browserWarnModal.dataset.kind = mode;
+    ui.browserWarnModal.dataset.link = browserWarnLink(mode);
+    if (ui.browserWarnForm) {
+      ui.browserWarnForm.hidden = true;
+    }
+    if (ui.browserWarnUrl) {
+      ui.browserWarnUrl.value = "";
+    }
+    if (ui.browserWarnHint) {
+      ui.browserWarnHint.textContent = "";
+    }
+    if (ui.browserWarnContinue) {
+      ui.browserWarnContinue.hidden = false;
+    }
+    if (ui.browserWarnCopy) {
+      ui.browserWarnCopy.hidden = true;
+    }
+    if (ui.browserWarnOpen) {
+      ui.browserWarnOpen.hidden = true;
+    }
+    ui.browserWarnModal.hidden = false;
+    ui.browserWarnModal.classList.add("is-visible");
+    if (ui.browserWarnContinue) {
+      ui.browserWarnContinue.focus();
+    } else if (ui.browserWarnCancel) {
+      ui.browserWarnCancel.focus();
+    }
+  }
+
+  function hideBrowserWarn() {
+    if (!ui.browserWarnModal) {
+      return;
+    }
+    ui.browserWarnModal.classList.remove("is-visible");
+    ui.browserWarnModal.hidden = true;
+    ui.browserWarnModal.dataset.link = "";
+    ui.browserWarnModal.dataset.kind = "";
+  }
+
+  // Второй шаг: ссылку с адресом показываем только после явного согласия.
+  function confirmBrowserWarn() {
+    if (!ui.browserWarnModal) {
+      return;
+    }
+    const kind = ui.browserWarnModal.dataset.kind || "primary";
+    const link = String(ui.browserWarnModal.dataset.link || browserWarnLink(kind) || "");
+    if (!link) {
+      showToast("Адрес комнаты не определён — проверьте сетевые интерфейсы");
+      return;
+    }
+    ui.browserWarnModal.dataset.link = link;
+    if (ui.browserWarnForm) {
+      ui.browserWarnForm.hidden = false;
+    }
+    if (ui.browserWarnUrl) {
+      ui.browserWarnUrl.value = link;
+      ui.browserWarnUrl.focus();
+      ui.browserWarnUrl.select();
+    }
+    if (ui.browserWarnHint) {
+      ui.browserWarnHint.textContent =
+        "Отправляйте ссылку только тем, кому доверяете: адрес увидят все, кто её откроет.";
+    }
+    if (ui.browserWarnContinue) {
+      ui.browserWarnContinue.hidden = true;
+    }
+    if (ui.browserWarnCopy) {
+      ui.browserWarnCopy.hidden = false;
+    }
+    if (ui.browserWarnOpen) {
+      ui.browserWarnOpen.hidden = false;
+    }
+  }
+
+  async function copyBrowserLink() {
+    const kind = (ui.browserWarnModal && ui.browserWarnModal.dataset.kind) || "primary";
+    const link = String(
+      (ui.browserWarnModal && ui.browserWarnModal.dataset.link) || browserWarnLink(kind) || ""
+    );
+    if (!link) {
+      showToast("Ссылка ещё не готова — проверьте сетевые интерфейсы");
+      return false;
+    }
+    const done = await copyText(link);
+    showToast(done ? "Ссылка с вашим IP-адресом скопирована" : "Не удалось скопировать ссылку");
+    return done;
+  }
+
+  async function copyInviteLink(button, label, defaultText, quiet, link) {
+    const text = String(link || inviteLink() || "");
+    if (!text) {
+      showToast("Адрес комнаты не определён");
+      return false;
+    }
+    const done = await copyText(text);
+    if (done) {
+      if (button && label) {
+        markCopied(button, label, defaultText);
+      }
+      if (!quiet) {
+        showToast("Ссылка с вашим IP-адресом скопирована");
+      }
+      return true;
+    }
+    showToast("Не удалось скопировать ссылку — выделите её вручную");
+    return false;
+  }
+
+  // ------------------------------ Код комнаты ------------------------------- //
+  // Код приглашения: адрес комнаты без открытого IP. Живёт один запуск —
+  // сервер выпускает новый код после перезапуска программы.
+  // IPv4-адрес даёт прежний код из 15 символов (совместимость), IPv6-адрес —
+  // из 31 символа: 16 байт адреса в старый формат не укладываются.
+  const ROOM_CODE_LENGTH = 15;
+  const ROOM_CODE_LENGTH_V6 = 31;
+  const ROOM_CODE_LENGTH_MAX = ROOM_CODE_LENGTH_V6;
+  const ROOM_CODE_RE = /^[0-9A-Za-z]{15}$/;
+  const ROOM_CODE_RE_V6 = /^[0-9A-Za-z]{31}$/;
+
+  function isRoomCode(text) {
+    const code = String(text || "").trim();
+    return ROOM_CODE_RE.test(code) || ROOM_CODE_RE_V6.test(code);
+  }
+
+  function cachedRoomCode() {
+    return String(state.roomCode || "");
+  }
+
+  function renderRoomCode() {
+    const code = cachedRoomCode();
+    if (ui.roomCodeNote) {
+      ui.roomCodeNote.hidden = !code;
+    }
+    if (ui.roomCodeValue) {
+      ui.roomCodeValue.textContent = code || "—";
+    }
+    if (ui.inviteCode) {
+      ui.inviteCode.value = code;
+    }
+  }
+
+  async function roomCode(refresh) {
+    const address = inviteAddress();
+    if (!address) {
+      return "";
+    }
+    const wantRefresh = Boolean(refresh) || address !== state.roomCodeAddress;
+    const query = new URLSearchParams();
+    query.set("address", address);
+    if (wantRefresh) {
+      query.set("refresh", "1");
+    }
+    try {
+      const response = await fetch(`/api/room-code?${query.toString()}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      const code = String((data && data.code) || "").trim();
+      if (!isRoomCode(code)) {
+        return "";
+      }
+      state.roomCode = code;
+      state.roomCodeAddress = String((data && data.address) || address);
+      renderRoomCode();
+      return code;
+    } catch (error) {
+      return "";
+    }
+  }
+
+  async function decodeRoomCode(text) {
+    const code = String(text || "").trim();
+    if (!isRoomCode(code)) {
+      return null;
+    }
+    try {
+      const response = await fetch(
+        `/api/room-code/decode?code=${encodeURIComponent(code)}`,
+        { cache: "no-store" }
+      );
+      if (!response.ok) {
+        return null;
+      }
+      const data = await response.json();
+      const ip = String((data && data.ip) || "").trim();
+      const port = Number((data && data.port) || 0);
+      if (!ip || !(port > 0)) {
+        return null;
+      }
+      return { ip, port };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  async function copyRoomCode(button, label, defaultText, quiet) {
+    let code = cachedRoomCode();
+    if (!code || state.roomCodeAddress !== inviteAddress()) {
+      code = await roomCode(true);
+    }
+    if (!code) {
+      showToast("Код комнаты ещё не готов — повторите через секунду");
+      return false;
+    }
+    const done = await copyText(code);
+    if (done) {
+      if (button && label) {
+        markCopied(button, label, defaultText);
+      }
+      if (!quiet) {
+        showToast(`Код комнаты скопирован: ${code}`);
+      }
+      return true;
+    }
+    showInviteModal();
+    showToast(`Код комнаты: ${code}`);
+    return false;
+  }
+
+  // Гость ввёл код: разворачиваем его в адрес и держим адрес в памяти.
+  async function resolveJoinTarget() {
+    const raw = ui.roomCodeInput ? ui.roomCodeInput.value.trim() : "";
+    if (!isRoomCode(raw)) {
+      return { handled: false, ok: false };
+    }
+    const decoded = await decodeRoomCode(raw);
+    if (!decoded) {
+      showToast("Код комнаты не распознан — проверьте, что скопировали его целиком");
+      setJoinHint(
+        `Код комнаты не распознан. Проверьте код (15 или ${ROOM_CODE_LENGTH_V6} символов) и попробуйте снова.`,
+        true
+      );
+      if (ui.roomCodeInput) {
+        ui.roomCodeInput.focus();
+        ui.roomCodeInput.select();
+      }
+      return { handled: true, ok: false };
+    }
+    setJoinTarget(decoded);
+    saveConfig({ last_code: raw });
+    setJoinHint("Код распознан — нажмите «Подключиться».", false);
+    return { handled: true, ok: true };
+  }
+
+  function openInviteInBrowser() {
+    const link = inviteLink();
+    if (!link) {
+      showToast("Адрес комнаты не определён");
+      return;
+    }
+    const api = desktopApi();
+    if (api && typeof api.open_external === "function") {
+      Promise.resolve(api.open_external(link)).catch(() => null);
+      return;
+    }
+    const opened = window.open(link, "_blank", "noopener");
+    if (!opened) {
+      showToast("Разрешите всплывающие окна или скопируйте ссылку вручную");
+    }
+  }
+
+  // ---------------------- Режим «Только подключение» ------------------------ //
+  function canShareScreen() {
+    return Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  }
+
+  // Адрес сервера, страница которого открыта в браузере гостя.
+  function browserAddress() {
+    // location.hostname у IPv6-ссылки приходит в квадратных скобках.
+    const host = hostFromUrl(window.location.hostname);
+    if (!host) {
+      return null;
+    }
+    return { ip: host, port: normalizePort(window.location.port, DEFAULT_PORT) };
+  }
+
+  // Адрес из кода комнаты храним только в состоянии: на экране его нет.
+  function setJoinTarget(target) {
+    if (!target || !target.ip) {
+      state.pendingJoin = null;
+      return null;
+    }
+    const port = normalizePort(target.port, DEFAULT_PORT);
+    state.pendingJoin = { ip: String(target.ip), port };
+    state.joinIp = state.pendingJoin.ip;
+    state.joinPort = port;
+    return state.pendingJoin;
+  }
+
+  // Режим «Только подключение»: убираем всё, что относится к созданию комнаты.
+  function setupGuestView() {
+    if (ui.addrDetails) {
+      ui.addrDetails.open = false;
+    }
+    if (ui.memoHint) {
+      ui.memoHint.hidden = true;
+    }
+    if (ui.hostHint) {
+      ui.hostHint.textContent = "";
+    }
+    if (ui.nameHint) {
+      ui.nameHint.textContent = "Введите свой никнейм — его увидят участники комнаты.";
+    }
+    if (ui.browserLinkBtn) {
+      // Гостю не нужна ссылка с адресом хоста: он подключается по коду.
+      ui.browserLinkBtn.hidden = true;
+    }
+    if (ui.localNetInfo) {
+      ui.localNetInfo.textContent = "Комната: подключение по ссылке";
+    }
+    if (ui.localStatusDot) {
+      ui.localStatusDot.className = "status-dot ok";
+    }
+  }
+
+  // Гость открыл чистую ссылку https://<IP>:<ПОРТ>/ — адрес берём из браузера.
+  // Ник и пароль остаются пустыми: их гость вводит сам на своём устройстве.
+  function applyGuestLocation() {
+    const address = browserAddress();
+    if (!address) {
+      return false;
+    }
+    setJoinTarget(address);
+    state.allowSelf = true;
+    state.inviteHandled = true;
+    setJoinHint(
+      "Вы открыли ссылку приглашения — адрес комнаты уже известен. Введите свой никнейм и пароль, если хост его задал.",
+      false
+    );
+    if (ui.guestNote) {
+      ui.guestNote.hidden = false;
+      ui.guestNote.textContent =
+        "Вы подключены по ссылке приглашения. Ваши имя и пароль сохраняются только на этом устройстве.";
+    }
+    clearInviteQuery();
+    return true;
+  }
+
+  // В окне приложения поддерживаем и старый вид /?join=192.168.0.5:8000.
+  function applyInviteLink() {
+    if (state.guestView) {
+      return applyGuestLocation();
+    }
+    let raw = "";
+    try {
+      raw = new URLSearchParams(window.location.search).get("join") || "";
+    } catch (error) {
+      raw = "";
+    }
+    const parsed = parseTarget(raw, DEFAULT_PORT);
+    if (!parsed.ip) {
+      return false;
+    }
+    setJoinTarget(parsed);
+    state.allowSelf = true;
+    state.inviteHandled = true;
+    setJoinHint("Вас пригласили в комнату — нажмите «Подключиться».", false);
+    clearInviteQuery();
+    showToast("Приглашение принято — нажмите «Подключиться»");
+    return true;
+  }
+  // ------------------------------- Устройства ------------------------------- //
+  async function refreshCameras() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return;
+    }
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (error) {
+      return;
+    }
+    const cameras = devices.filter((device) => device.kind === "videoinput");
+    if (!ui.cameraSelect) {
+      return;
+    }
+    const previous = state.cameraId || ui.cameraSelect.value;
+    ui.cameraSelect.innerHTML = "";
+    if (cameras.length === 0) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Камера не найдена";
+      ui.cameraSelect.appendChild(option);
+      return;
+    }
+    cameras.forEach((camera, index) => {
+      const option = document.createElement("option");
+      option.value = camera.deviceId;
+      option.textContent = camera.label || `Камера ${index + 1}`;
+      ui.cameraSelect.appendChild(option);
+    });
+    if (previous && cameras.some((camera) => camera.deviceId === previous)) {
+      ui.cameraSelect.value = previous;
+      state.cameraId = previous;
+    } else {
+      state.cameraId = cameras[0].deviceId;
+      ui.cameraSelect.value = cameras[0].deviceId;
+    }
+  }
+
+  function audioBase(noiseSuppression) {
+    const base = {
+      echoCancellation: true,
+      noiseSuppression: Boolean(noiseSuppression),
+      autoGainControl: true,
+      channelCount: 1,
+    };
+    if (state.micId) {
+      base.deviceId = { exact: state.micId };
+    }
+    return base;
+  }
+
+  function audioConstraints() {
+    return audioBase(state.noiseMode === "basic");
+  }
+
+  async function getMicStream(noiseSuppression) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: audioBase(noiseSuppression),
+      });
+    } catch (error) {
+      if (state.micId) {
+        state.micId = "";
+        if (ui.micSelect) {
+          ui.micSelect.value = "";
+        }
+        return navigator.mediaDevices.getUserMedia({
+          audio: audioBase(noiseSuppression),
+        });
+      }
+      throw error;
+    }
+  }
+
+  function micLabel() {
+    if (ui.micSelect && ui.micSelect.selectedIndex >= 0) {
+      const option = ui.micSelect.options[ui.micSelect.selectedIndex];
+      if (option && option.textContent) {
+        return option.textContent;
+      }
+    }
+    return "выбран";
+  }
+
+  async function refreshMicrophones() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return;
+    }
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (error) {
+      return;
+    }
+    const microphones = devices.filter((device) => device.kind === "audioinput");
+    if (!ui.micSelect) {
+      return;
+    }
+    const previous = state.micId || ui.micSelect.value;
+    ui.micSelect.innerHTML = "";
+    if (microphones.length === 0) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Микрофон не найден";
+      ui.micSelect.appendChild(option);
+      return;
+    }
+    microphones.forEach((microphone, index) => {
+      const option = document.createElement("option");
+      option.value = microphone.deviceId;
+      option.textContent = microphone.label || `Микрофон ${index + 1}`;
+      ui.micSelect.appendChild(option);
+    });
+    if (previous && microphones.some((item) => item.deviceId === previous)) {
+      ui.micSelect.value = previous;
+      state.micId = previous;
+    } else {
+      state.micId = microphones[0].deviceId;
+      ui.micSelect.value = microphones[0].deviceId;
+    }
+  }
+
+  async function applyMicDevice(deviceId) {
+    const next = String(deviceId || "");
+    if (next === state.micId) {
+      return;
+    }
+    state.micId = next;
+    if (!state.inCall) {
+      return;
+    }
+    const applied = await setNoiseMode(state.noiseMode, { silent: true });
+    if (applied) {
+      showToast(`Микрофон: ${micLabel()}`);
+    }
+  }
+
+  async function switchToNextMic() {
+    if (!ui.micSelect || ui.micSelect.options.length < 2) {
+      showToast("Доступен один микрофон");
+      return;
+    }
+    const total = ui.micSelect.options.length;
+    const nextIndex = (ui.micSelect.selectedIndex + 1) % total;
+    ui.micSelect.selectedIndex = nextIndex;
+    await applyMicDevice(ui.micSelect.value);
+  }
+
+  function videoConstraints() {
+    const video = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30, max: 30 },
+    };
+    if (state.cameraId) {
+      video.deviceId = { exact: state.cameraId };
+    } else if (state.cameraFacing) {
+      // Направление задаётся только после смены камеры удержанием: на ПК
+      // поведение по умолчанию не меняется.
+      video.facingMode = { ideal: state.cameraFacing };
+    }
+    return video;
+  }
+
+  function showDeviceProblem(title, text) {
+    if (!ui.overlay) {
+      return;
+    }
+    if (ui.overlayTitle && title) {
+      ui.overlayTitle.textContent = title;
+    }
+    if (ui.overlayText && text) {
+      ui.overlayText.textContent = text;
+    }
+    ui.overlay.classList.add("is-visible");
+  }
+
+  function hideDeviceProblem() {
+    if (ui.overlay) {
+      ui.overlay.classList.remove("is-visible");
+    }
+  }
+
+  // Режим шумодава применяется сразу после выдачи микрофона: getUserMedia
+  // отдаёт «сырую» дорожку, и выбранный «Шумодав +» (RNNoise) включался
+  // только при ручном нажатии кнопки. Теперь он ставится сам при входе.
+  async function applyActiveNoiseMode() {
+    if (!state.localStream || state.noiseMode === "basic") {
+      updateNoiseButton();
+      return state.noiseMode;
+    }
+    try {
+      const applied = await setNoiseMode(state.noiseMode, { silent: true });
+      if (applied === "smart") {
+        showToast("Шумодав + включён автоматически");
+      } else if (applied === "basic") {
+        showToast("Умный шумодав недоступен — включено базовое шумоподавление");
+      }
+      return applied;
+    } catch (error) {
+      updateNoiseButton();
+      return state.noiseMode;
+    }
+  }
+
+  // Вход в комнату запрашивает ТОЛЬКО микрофон: видеотрек появляется строго по
+  // нажатию кнопки камеры. Раньше видео просили сразу и тут же гасили трек —
+  // на смартфоне и на компьютере кадр камеры мелькал в первые секунды.
+  async function ensureMedia() {
+    if (state.localStream && state.localStream.getTracks().length > 0) {
+      return true;
+    }
+    try {
+      const audioOnly = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraints(),
+        video: false,
+      });
+      attachLocalStream(audioOnly);
+      await applyActiveNoiseMode();
+      hideDeviceProblem();
+      return true;
+    } catch (error) {
+      showDeviceProblem(
+        "Доступ к микрофону",
+        "Не удалось получить доступ к микрофону. Проверьте, что его не заняло другое приложение, и повторите попытку."
+      );
+      return false;
+    }
+  }
+
+  function attachLocalStream(stream) {
+    state.localStream = stream;
+    const audioTrack = stream.getAudioTracks()[0];
+    const videoTrack = stream.getVideoTracks()[0];
+    const micEnabled = Boolean(audioTrack && audioTrack.enabled);
+    // Сохраняем мьют, выставленный пользователем до смены устройства.
+    state.micOn = state.micOn === false ? false : micEnabled;
+    state.camOn = Boolean(videoTrack && videoTrack.enabled);
+    if (ui.localVideo) {
+      // Пока камеры нет, локальный тег остаётся пустым: на экране только аватарка.
+      ui.localVideo.srcObject = videoTrack ? stream : null;
+      ui.localVideo.classList.toggle("is-video-off", !videoTrack);
+    }
+    restartAnalyser("local", stream);
+    applyMicMute(state.micOn);
+  }
+
+  // Зеркалим только фронтальную камеру: на телефоне задняя камера смотрит на
+  // мир, и отражение превращает его в зеркальный — текст в кадре становится
+  // нечитаемым. На ПК направление неизвестно, поэтому поведение прежнее.
+  function localMirrored() {
+    if (state.screenOn) {
+      return false;
+    }
+    const track = state.localStream ? state.localStream.getVideoTracks()[0] : null;
+    let facing = "";
+    if (track && typeof track.getSettings === "function") {
+      try {
+        const settings = track.getSettings() || {};
+        facing = settings.facingMode || "";
+      } catch (error) {
+        /* некоторые браузеры не отдают настройки трека */
+      }
+    }
+    // Явный выбор игрока (удержание кнопки камеры) главнее настроек трека:
+    // некоторые браузеры сообщают направление неточно.
+    facing = state.cameraFacing || facing;
+    return String(facing) !== "environment";
+  }
+
+  function updateLocalCard() {
+    if (!ui.localCard) {
+      return;
+    }
+    ui.localCard.classList.toggle("cam-off", !state.camOn);
+    if (ui.localMutedBadge) {
+      ui.localMutedBadge.classList.toggle("is-visible", !state.micOn);
+    }
+    if (ui.micBtn) {
+      ui.micBtn.classList.toggle("is-off", !state.micOn);
+      ui.micBtn.title = state.micOn
+        ? "Выключить микрофон (M)"
+        : "Включить микрофон (M)";
+    }
+    if (ui.micCaption) {
+      ui.micCaption.textContent = state.micOn ? "Микрофон" : "Вкл. микро";
+    }
+    if (ui.camBtn) {
+      ui.camBtn.classList.toggle("is-off", !state.camOn);
+      ui.camBtn.classList.toggle("is-on-screen", state.screenOn);
+      ui.camBtn.title = state.camOn
+        ? "Выключить камеру (V) · удерживайте кнопку камеры для переключения между фронтальной и задней"
+        : "Включить камеру (V) · удерживайте кнопку камеры для переключения между фронтальной и задней";
+    }
+    if (ui.camCaption) {
+      ui.camCaption.textContent = state.screenOn
+        ? "Экран"
+        : state.camOn
+        ? "Камера"
+        : "Вкл. камеру";
+    }
+    if (ui.localCard) {
+      ui.localCard.classList.toggle("is-screen", state.screenOn);
+    }
+    if (ui.localVideo) {
+      ui.localVideo.classList.toggle("mirrored", localMirrored());
+      // Демонстрация экрана ведёт свой поток: её тег не трогаем.
+      const screenOn = Boolean(state.screenOn);
+      const hasVideoTrack = screenOn
+        ? Boolean(
+            state.screenStream && state.screenStream.getVideoTracks().length > 0
+          )
+        : Boolean(
+            state.localStream && state.localStream.getVideoTracks().length > 0
+          );
+      const showVideo = Boolean(state.camOn) || screenOn;
+      if (!showVideo || !hasVideoTrack) {
+        // Камера выключена — кадра нет вообще: видна только аватарка участника.
+        ui.localVideo.srcObject = null;
+      } else if (!screenOn && ui.localVideo.srcObject !== state.localStream) {
+        ui.localVideo.srcObject = state.localStream;
+      }
+      ui.localVideo.classList.toggle("is-video-off", !showVideo || !hasVideoTrack);
+    }
+    if (ui.localHint) {
+      const micPart = state.micOn ? "Микрофон включён" : "Микрофон выключен";
+      const videoPart = state.screenOn
+        ? "идёт демонстрация экрана"
+        : state.camOn
+        ? "камера включена"
+        : "камера выключена";
+      ui.localHint.textContent = `${micPart}, ${videoPart}`;
+    }
+  }
+
+  function sendMediaState() {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    state.ws.send(
+      JSON.stringify({
+        type: "media-state",
+        cam: state.camOn,
+        mic: state.micOn,
+        screen: state.screenOn,
+        name: state.name,
+      })
+    );
+  }
+
+  function ensureMicSender(peer) {
+    if (!peer || !peer.pc) {
+      return null;
+    }
+    if (peer.micSender) {
+      return peer.micSender;
+    }
+    const sender = peer.pc
+      .getSenders()
+      .find(
+        (item) =>
+          item !== peer.screenAudioSender &&
+          item.track &&
+          item.track.kind === "audio"
+      );
+    if (sender) {
+      peer.micSender = sender;
+    }
+    return peer.micSender;
+  }
+
+  // Мьют микрофона: гасим и трек, и гейт шумодава, и сам сендер.
+  // replaceTrack(null) гарантирует тишину у собеседника без ренегоциации —
+  // одного track.enabled для WebAudio-цепочек (шумодав) недостаточно.
+  function applyMicMute(enabled) {
+    const on = enabled !== false;
+    state.micOn = on;
+    const track = micTrackOfLocal();
+    if (track) {
+      try {
+        track.enabled = on;
+      } catch (error) {
+        /* трек уже закрыт */
+      }
+    }
+    if (state.denoise && state.denoise.gain) {
+      try {
+        state.denoise.gain.gain.value = on ? 1 : 0;
+      } catch (error) {
+        /* узел уже отключён */
+      }
+    }
+    for (const peer of peerList()) {
+      const sender = ensureMicSender(peer);
+      if (!sender) {
+        continue;
+      }
+      const target = on ? track : null;
+      if (sender.track === target) {
+        continue;
+      }
+      try {
+        sender.replaceTrack(target).catch(() => {});
+      } catch (error) {
+        /* соединение уже закрыто */
+      }
+    }
+    updateLocalCard();
+  }
+
+  function toggleMic() {
+    const track = micTrackOfLocal();
+    if (!track) {
+      showToast("Микрофон недоступен");
+      return;
+    }
+    applyMicMute(!state.micOn);
+    sendMediaState();
+  }
+
+  function toggleCam() {
+    if (state.screenOn) {
+      showToast("Сначала остановите демонстрацию экрана");
+      return;
+    }
+    const videoTrack = state.localStream
+      ? state.localStream.getVideoTracks()[0]
+      : null;
+    if (!videoTrack) {
+      enableCameraTrack();
+      return;
+    }
+    videoTrack.enabled = !videoTrack.enabled;
+    state.camOn = videoTrack.enabled;
+    updateLocalCard();
+    sendMediaState();
+  }
+
+  async function attachOutgoingTrack(kind, track) {
+    const tasks = [];
+    let needsOffer = false;
+    for (const peer of peerList()) {
+      const sender = peer.pc
+        .getSenders()
+        .find((item) => item.track && item.track.kind === kind);
+      if (sender) {
+        tasks.push(sender.replaceTrack(track || null).catch(() => {}));
+      } else if (track) {
+        try {
+          peer.pc.addTrack(track, state.localStream || new MediaStream([track]));
+          needsOffer = true;
+        } catch (error) {
+          /* соединение уже закрыто */
+        }
+      }
+    }
+    await Promise.all(tasks);
+    if (needsOffer) {
+      peerList().forEach((peer) => {
+        if (peer.pc.signalingState === "stable") {
+          sendOffer(peer);
+        }
+      });
+    }
+  }
+
+  async function enableCameraTrack() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Камера недоступна");
+      return null;
+    }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints(),
+      });
+    } catch (error) {
+      showToast("Не удалось получить доступ к камере");
+      return null;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track) {
+      showToast("Камера недоступна");
+      return null;
+    }
+    track.enabled = true;
+    if (state.localStream) {
+      state.localStream.addTrack(track);
+    } else {
+      state.localStream = new MediaStream([track]);
+    }
+    if (ui.localVideo) {
+      // Камеру включили вручную — показываем кадр и снимаем заглушку.
+      ui.localVideo.classList.remove("is-video-off");
+      ui.localVideo.srcObject = state.localStream;
+    }
+    await attachOutgoingTrack("video", track);
+    state.cameraTrack = track;
+    state.camOn = true;
+    updateLocalCard();
+    sendMediaState();
+    // Первое включение камеры даёт разрешение: названия устройств в списке
+    // становятся настоящими (до разрешения браузер отдаёт пустые label).
+    await refreshCameras();
+    showToast("Камера включена");
+    return track;
+  }
+
+  // Замена видеотрека без ренегоциации. options.enable — включён ли новый трек,
+  // options.doneText / options.failText — тексты уведомлений.
+  async function replaceVideoTrack(options) {
+    const opts = options || {};
+    if (!navigator.mediaDevices) {
+      return null;
+    }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints(),
+      });
+    } catch (error) {
+      showToast(opts.failText || "Не удалось переключить камеру");
+      return null;
+    }
+    const newTrack = stream.getVideoTracks()[0];
+    if (!newTrack) {
+      return null;
+    }
+    newTrack.enabled =
+      opts.enable === undefined
+        ? state.camOn && !state.screenOn
+        : opts.enable !== false;
+    const oldTrack = state.localStream
+      ? state.localStream.getVideoTracks()[0]
+      : null;
+    if (state.localStream) {
+      if (oldTrack) {
+        state.localStream.removeTrack(oldTrack);
+      }
+      state.localStream.addTrack(newTrack);
+    } else {
+      state.localStream = new MediaStream([newTrack]);
+    }
+    if (ui.localVideo && !state.screenOn) {
+      ui.localVideo.srcObject = state.localStream;
+    }
+    if (state.screenOn) {
+      state.cameraTrack = newTrack;
+    } else {
+      await attachOutgoingTrack("video", newTrack);
+      state.cameraTrack = newTrack;
+    }
+    if (oldTrack) {
+      oldTrack.stop();
+    }
+    state.camOn = newTrack.enabled;
+    updateLocalCard();
+    showToast(opts.doneText || "Камера переключена");
+    return newTrack;
+  }
+
+  async function switchToNextCamera() {
+    if (!ui.cameraSelect || ui.cameraSelect.options.length < 2) {
+      showToast("Доступна одна камера");
+      return;
+    }
+    const total = ui.cameraSelect.options.length;
+    const nextIndex = (ui.cameraSelect.selectedIndex + 1) % total;
+    ui.cameraSelect.selectedIndex = nextIndex;
+    state.cameraId = ui.cameraSelect.value;
+    await replaceVideoTrack();
+  }
+
+  // Смена направления камеры на телефоне (фронтальная ↔ задняя). Вызывается
+  // удержанием кнопки камеры: короткий тап по-прежнему включает/выключает её.
+  async function switchCameraFacing() {
+    if (state.screenOn) {
+      showToast("Сначала остановите демонстрацию экрана");
+      return false;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Камера недоступна");
+      return false;
+    }
+    const next = state.cameraFacing === "environment" ? "user" : "environment";
+    const previousFacing = state.cameraFacing;
+    const previousId = state.cameraId;
+    state.cameraFacing = next;
+    state.cameraId = "";
+    if (ui.cameraSelect) {
+      ui.cameraSelect.value = "";
+    }
+    const text = next === "environment" ? "Камера: задняя" : "Камера: фронтальная";
+    if (typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(40);
+      } catch (error) {
+        /* вибрация не критична */
+      }
+    }
+    const hasVideo = Boolean(
+      state.localStream && state.localStream.getVideoTracks().length
+    );
+    let track = null;
+    if (hasVideo) {
+      track = await replaceVideoTrack({ enable: true, doneText: text });
+    } else {
+      track = await enableCameraTrack();
+      if (track) {
+        showToast(text);
+      }
+    }
+    if (!track) {
+      // Направление откатываем: следующее удержание попробует то же самое.
+      state.cameraFacing = previousFacing;
+      state.cameraId = previousId;
+      if (ui.cameraSelect) {
+        ui.cameraSelect.value = previousId || "";
+      }
+      return false;
+    }
+    updateLocalCard();
+    return true;
+  }
+
+  // Долгое нажатие на кнопке камеры (570 мс) меняет камеру. После срабатывания
+  // следующий click подавляется, иначе камера тут же выключилась бы.
+  function bindCameraHold() {
+    const btn = ui.camBtn;
+    if (!btn) {
+      return;
+    }
+    const HOLD_MS = 570;
+    const MOVE_PX = 12;
+    let timer = 0;
+    let startX = 0;
+    let startY = 0;
+    let pressing = false;
+    let suppressClick = false;
+
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+    };
+
+    const begin = (x, y) => {
+      clearTimer();
+      suppressClick = false;
+      startX = x;
+      startY = y;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        suppressClick = true;
+        switchCameraFacing();
+      }, HOLD_MS);
+    };
+
+    const stop = (moved) => {
+      pressing = false;
+      if (timer) {
+        clearTimer();
+        if (moved) {
+          suppressClick = true;
+        }
+      }
+    };
+
+    btn.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) {
+        return;
+      }
+      pressing = true;
+      begin(event.clientX, event.clientY);
+    });
+
+    btn.addEventListener("pointermove", (event) => {
+      if (!pressing || !timer) {
+        return;
+      }
+      const moved =
+        Math.abs(event.clientX - startX) > MOVE_PX ||
+        Math.abs(event.clientY - startY) > MOVE_PX;
+      if (moved) {
+        stop(true);
+      }
+    });
+
+    btn.addEventListener("pointerup", () => {
+      stop(false);
+    });
+    btn.addEventListener("pointercancel", () => {
+      stop(false);
+    });
+    btn.addEventListener("pointerleave", () => {
+      stop(false);
+    });
+
+    btn.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+    });
+
+    // Старые WebView без Pointer Events: дублируем долгое нажатие касаниями.
+    if (!window.PointerEvent) {
+      btn.addEventListener(
+        "touchstart",
+        (event) => {
+          const touch = event.touches && event.touches[0];
+          if (!touch) {
+            return;
+          }
+          pressing = true;
+          begin(touch.clientX, touch.clientY);
+        },
+        { passive: true }
+      );
+      btn.addEventListener(
+        "touchend",
+        () => {
+          stop(false);
+        },
+        { passive: true }
+      );
+      btn.addEventListener(
+        "touchcancel",
+        () => {
+          stop(false);
+        },
+        { passive: true }
+      );
+    }
+
+    btn.addEventListener(
+      "click",
+      (event) => {
+        if (suppressClick) {
+          suppressClick = false;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        toggleCam();
+      },
+      true
+    );
+  }
+  // ---------------------------- Шумоподавление ----------------------------- //
+  async function ensureAudioContext() {
+    const ctx = createAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      try {
+        await ctx.resume();
+      } catch (error) {
+        /* контекст останется прежним */
+      }
+    }
+    return ctx;
+  }
+
+  function createAudioContext() {
+    if (state.audioContext) {
+      return state.audioContext;
+    }
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) {
+      return null;
+    }
+    try {
+      state.audioContext = new Ctor({ sampleRate: 48000 });
+    } catch (error) {
+      try {
+        state.audioContext = new Ctor();
+      } catch (innerError) {
+        state.audioContext = null;
+      }
+    }
+    return state.audioContext;
+  }
+
+  // ------------------ Звук уведомления о новом участнике ------------------- //
+  // Короткий двухтоновый сигнал генерируется на WebAudio: не нужен звуковой
+  // файл (сборка не растёт), сигнал не попадает в микрофон и не зависит от
+  // шумоподавления — для него отдельный контекст.
+  function notifySoundEnabled() {
+    try {
+      return window.localStorage.getItem(NOTIFY_SOUND_KEY) !== "off";
+    } catch (error) {
+      return true;
+    }
+  }
+
+  function updateNotifySoundButton() {
+    if (!ui.chatSoundBtn) {
+      return;
+    }
+    const enabled = notifySoundEnabled();
+    ui.chatSoundBtn.classList.toggle("is-on", enabled);
+    ui.chatSoundBtn.classList.toggle("is-off", !enabled);
+    ui.chatSoundBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    ui.chatSoundBtn.title = enabled
+      ? "Звук уведомлений о новых участниках включён (нажмите, чтобы выключить)"
+      : "Звук уведомлений выключен (нажмите, чтобы включить)";
+  }
+
+  function toggleNotifySound() {
+    const enabled = notifySoundEnabled();
+    try {
+      window.localStorage.setItem(NOTIFY_SOUND_KEY, enabled ? "off" : "on");
+    } catch (error) {
+      /* приватный режим: настройка живёт до перезапуска */
+    }
+    updateNotifySoundButton();
+    showToast(enabled ? "Звук уведомлений выключен" : "Звук уведомлений включён");
+    if (!enabled) {
+      playJoinSound();
+    }
+  }
+
+  function notifyAudioContext() {
+    if (state.notifyAudio) {
+      return state.notifyAudio;
+    }
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) {
+      return null;
+    }
+    try {
+      state.notifyAudio = new Ctor();
+    } catch (error) {
+      state.notifyAudio = null;
+    }
+    return state.notifyAudio;
+  }
+
+  function unlockNotifySound() {
+    const ctx = notifyAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => {
+        /* браузер разрешит звук после следующего действия пользователя */
+      });
+    }
+  }
+
+  function playJoinSound() {
+    if (!notifySoundEnabled() || state.perf.active) {
+      return;
+    }
+    const ctx = notifyAudioContext();
+    if (!ctx) {
+      return;
+    }
+    const play = () => {
+      const start = ctx.currentTime + 0.01;
+      [660, 990].forEach((frequency, index) => {
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency;
+        const begin = start + index * 0.085;
+        gain.gain.setValueAtTime(0.0001, begin);
+        gain.gain.exponentialRampToValueAtTime(0.07, begin + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, begin + 0.13);
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+        oscillator.start(begin);
+        oscillator.stop(begin + 0.15);
+      });
+    };
+    if (ctx.state === "suspended") {
+      ctx.resume().then(play).catch(() => {
+        /* звук появится после первого действия пользователя */
+      });
+    } else {
+      play();
+    }
+  }
+
+  // Тихий сигнал о новом сообщении в свёрнутом чате: два коротких тона ниже
+  // сигнала подключения, чтобы события не путались.
+  function playChatSound() {
+    if (!notifySoundEnabled() || state.perf.active) {
+      return;
+    }
+    const ctx = notifyAudioContext();
+    if (!ctx) {
+      return;
+    }
+    const play = () => {
+      const start = ctx.currentTime + 0.01;
+      [520, 700].forEach((frequency, index) => {
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+        oscillator.type = "triangle";
+        oscillator.frequency.value = frequency;
+        const begin = start + index * 0.07;
+        gain.gain.setValueAtTime(0.0001, begin);
+        gain.gain.exponentialRampToValueAtTime(0.045, begin + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, begin + 0.1);
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+        oscillator.start(begin);
+        oscillator.stop(begin + 0.12);
+      });
+    };
+    if (ctx.state === "suspended") {
+      ctx.resume().then(play).catch(() => {
+        /* звук появится после первого действия пользователя */
+      });
+    } else {
+      play();
+    }
+  }
+
+  // --------------------------- Звуки игровых столов -------------------------- //
+  // Шелест карт, стук фигур, броски кубиков и щелчки генерируются на WebAudio:
+  // звуковые файлы не нужны, сборка не растёт, сигнал не попадает в микрофон
+  // (поэтому у игр отдельный контекст).
+  function gameSoundEnabled() {
+    try {
+      return window.localStorage.getItem(GAME_SOUND_KEY) !== "off";
+    } catch (error) {
+      return true;
+    }
+  }
+
+  function updateGameSoundButton() {
+    if (!ui.gamesSoundBtn) {
+      return;
+    }
+    const enabled = gameSoundEnabled();
+    ui.gamesSoundBtn.classList.toggle("is-on", enabled);
+    ui.gamesSoundBtn.classList.toggle("is-off", !enabled);
+    ui.gamesSoundBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    const use = ui.gamesSoundBtn.querySelector("use");
+    if (use) {
+      use.setAttribute("href", enabled ? "#i-volume" : "#i-volume-off");
+    }
+    ui.gamesSoundBtn.title = enabled
+      ? "Звуки игр включены (нажмите, чтобы выключить)"
+      : "Звуки игр выключены (нажмите, чтобы включить)";
+  }
+
+  function toggleGameSound() {
+    const enabled = gameSoundEnabled();
+    try {
+      window.localStorage.setItem(GAME_SOUND_KEY, enabled ? "off" : "on");
+    } catch (error) {
+      /* приватный режим: настройка живёт до перезапуска */
+    }
+    updateGameSoundButton();
+    showToast(enabled ? "Звуки игр выключены" : "Звуки игр включены");
+    if (!enabled) {
+      playGameSound("card", "cvetosbros", 0);
+    }
+  }
+
+  function gameAudioContext() {
+    if (state.gameAudio) {
+      return state.gameAudio;
+    }
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) {
+      return null;
+    }
+    try {
+      state.gameAudio = new Ctor();
+    } catch (error) {
+      state.gameAudio = null;
+    }
+    return state.gameAudio;
+  }
+
+  function gameNoiseBuffer(ctx) {
+    if (state.gameNoise && state.gameNoise.ctx === ctx) {
+      return state.gameNoise.buffer;
+    }
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.5));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let index = 0; index < length; index += 1) {
+      data[index] = Math.random() * 2 - 1;
+    }
+    state.gameNoise = { ctx: ctx, buffer: buffer };
+    return buffer;
+  }
+
+  // Общая шина игровых звуков: усиление и компрессор. Компрессор не даёт
+  // сумме слоёв (шелест + удар + отклик) уйти в клиппинг, поэтому звук можно
+  // держать громким без хрипа.
+  function gameBus(ctx) {
+    if (state.gameBus && state.gameBus.ctx === ctx) {
+      return state.gameBus.input;
+    }
+    const master = ctx.createGain();
+    master.gain.value = 2.1;
+    master.connect(ctx.destination);
+    let input = master;
+    if (typeof ctx.createDynamicsCompressor === "function") {
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -12;
+      compressor.knee.value = 8;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.2;
+      compressor.connect(master);
+      input = compressor;
+    }
+    state.gameBus = { ctx: ctx, input: input, master: master };
+    return input;
+  }
+
+  // Каждый звук уходит в шину через панораму: удар чуть левее или правее —
+  // так серия ходов не сливается в один механический щелчок.
+  function gameOutput(ctx, pan) {
+    const bus = gameBus(ctx);
+    if (pan && typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      panner.connect(bus);
+      return panner;
+    }
+    return bus;
+  }
+
+  function gameRand(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  function gameTone(ctx, start, frequency, duration, type, volume, options) {
+    const opts = options || {};
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = type || "triangle";
+    oscillator.frequency.setValueAtTime(frequency, start);
+    if (opts.glide) {
+      oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, opts.glide), start + duration);
+    }
+    if (opts.detune) {
+      oscillator.detune.value = opts.detune;
+    }
+    const peak = typeof volume === "number" ? volume : 0.06;
+    const attack = Math.max(0.001, opts.attack || 0.012);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(peak, start + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    oscillator.connect(gain);
+    gain.connect(gameOutput(ctx, opts.pan));
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.03);
+  }
+
+  function gameNoise(ctx, start, duration, filterType, frequency, volume, options) {
+    const opts = options || {};
+    const source = ctx.createBufferSource();
+    source.buffer = gameNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType || "bandpass";
+    filter.frequency.setValueAtTime(frequency || 3000, start);
+    if (opts.sweep) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(60, opts.sweep), start + duration);
+    }
+    filter.Q.value = typeof opts.q === "number" ? opts.q : 1.1;
+    const gain = ctx.createGain();
+    const peak = typeof volume === "number" ? volume : 0.08;
+    const attack = Math.max(0.001, opts.attack || 0.008);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(peak, start + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(gameOutput(ctx, opts.pan));
+    source.start(start);
+    source.stop(start + duration + 0.03);
+  }
+
+  // Шелест карты по сукну: три коротких шумовых слоя на разных частотах плюс
+  // глухой «шлёпок» от касания стола.
+  function gameCardSwish(ctx, start) {
+    const base = gameRand(2400, 3400);
+    for (let layer = 0; layer < 3; layer += 1) {
+      gameNoise(
+        ctx,
+        start + layer * 0.03,
+        gameRand(0.05, 0.075),
+        "bandpass",
+        base + layer * 640,
+        0.26 - layer * 0.06,
+        { q: 1.4, attack: 0.004, pan: gameRand(-0.25, 0.25) }
+      );
+    }
+    gameTone(ctx, start + 0.008, gameRand(165, 215), 0.055, "triangle", 0.2, {
+      attack: 0.003,
+      pan: gameRand(-0.15, 0.15),
+    });
+  }
+
+  // Добор нескольких карт: частые короткие шелесты с разным тембром.
+  function gameCardDeal(ctx, start) {
+    const layers = 3 + Math.floor(Math.random() * 2);
+    for (let index = 0; index < layers; index += 1) {
+      gameNoise(
+        ctx,
+        start + index * 0.052,
+        gameRand(0.04, 0.06),
+        "bandpass",
+        gameRand(2300, 3700),
+        0.2,
+        { q: 1.25, attack: 0.003, pan: gameRand(-0.35, 0.35) }
+      );
+    }
+  }
+
+  // Деревянная фигура на доске: низкий стук корпуса, призвук и шорох о клетку.
+  function gameWoodPiece(ctx, start) {
+    const pitch = gameRand(132, 168);
+    gameTone(ctx, start, pitch, 0.075, "triangle", 0.34, {
+      attack: 0.002,
+      glide: pitch * 0.72,
+      pan: gameRand(-0.2, 0.2),
+    });
+    gameTone(ctx, start + 0.008, pitch * 2.05, 0.05, "sine", 0.16, { attack: 0.002 });
+    gameNoise(ctx, start, 0.03, "bandpass", gameRand(700, 1050), 0.2, { q: 2.4, attack: 0.001 });
+  }
+
+  // Пластиковая шашка: звонкий щелчок с коротким высоким призвуком.
+  function gamePlasticPiece(ctx, start) {
+    const pitch = gameRand(290, 360);
+    gameTone(ctx, start, pitch, 0.045, "square", 0.15, {
+      attack: 0.001,
+      glide: pitch * 0.7,
+      pan: gameRand(-0.2, 0.2),
+    });
+    gameTone(ctx, start, pitch * 1.7, 0.032, "triangle", 0.14, { attack: 0.001 });
+    gameNoise(ctx, start, 0.03, "bandpass", gameRand(2100, 2800), 0.22, { q: 2, attack: 0.001 });
+  }
+
+  // Нарды: стук фишки о деревянную доску и мягкий отскок.
+  function gameBackgammon(ctx, start) {
+    gameWoodPiece(ctx, start);
+    gameNoise(ctx, start + 0.06, 0.05, "bandpass", gameRand(1000, 1300), 0.12, {
+      q: 2.5,
+      attack: 0.002,
+    });
+  }
+
+  // Бросок костей: сухая дробь из коротких щелчков.
+  function gameDiceRoll(ctx, start) {
+    for (let index = 0; index < 5; index += 1) {
+      gameNoise(
+        ctx,
+        start + index * 0.045 + Math.random() * 0.015,
+        0.03,
+        "highpass",
+        gameRand(1500, 2500),
+        0.2,
+        { q: 0.9, attack: 0.001, pan: gameRand(-0.4, 0.4) }
+      );
+    }
+    gameTone(ctx, start + 0.02, gameRand(180, 220), 0.05, "triangle", 0.16, { attack: 0.002 });
+  }
+
+  // Крестики-нолики: маркер/мел рисует по доске — мягкие шумовые штрихи с
+  // плавной атакой и высоким «скрипом» поверхности.
+  function gameMarkStroke(ctx, start) {
+    for (let stroke = 0; stroke < 2; stroke += 1) {
+      const begin = start + stroke * 0.075;
+      gameNoise(ctx, begin, 0.09, "bandpass", gameRand(1500, 2200), 0.24, {
+        q: 1.1,
+        attack: 0.02,
+        sweep: gameRand(2400, 2900),
+        pan: gameRand(-0.3, 0.3),
+      });
+    }
+    gameTone(ctx, start + 0.02, gameRand(1450, 1750), 0.11, "sine", 0.09, {
+      attack: 0.02,
+      glide: 1050,
+    });
+  }
+
+  // Покерная фишка: металлический тик о стол.
+  function gameChip(ctx, start) {
+    gameTone(ctx, start, gameRand(600, 700), 0.05, "triangle", 0.26, {
+      attack: 0.001,
+      glide: 470,
+      pan: gameRand(-0.3, 0.3),
+    });
+    gameNoise(ctx, start, 0.02, "bandpass", 3400, 0.14, { q: 2.6, attack: 0.001 });
+  }
+
+  function gameWinJingle(ctx, start) {
+    [523.25, 659.25, 783.99, 1046.5].forEach((frequency, index) => {
+      gameTone(ctx, start + index * 0.1, frequency, 0.2, "triangle", 0.24, { attack: 0.006 });
+    });
+    gameNoise(ctx, start + 0.02, 0.25, "highpass", 2200, 0.1, { attack: 0.01 });
+  }
+
+  // Тип звука выбирается по игре и по тому, что именно изменилось в состоянии:
+  // ход картой отличается от добора, бросок костей — от перестановки фишки.
+  function gameSoundKindFor(gameId, view, prev) {
+    const now = view || {};
+    const before = prev || {};
+    switch (gameId) {
+      case "chess":
+        return "wood";
+      case "checkers":
+        return "plastic";
+      case "backgammon":
+        return String(now.dice || "") !== String(before.dice || "") ? "dice" : "backgammon";
+      case "tictactoe":
+        return "mark";
+      case "battleship":
+        return Number(now.events || 0) % 3 === 0 ? "splash" : "shot";
+      case "poker":
+        return Number(now.pot || 0) > Number(before.pot || 0) ? "chip" : "card";
+      case "durak":
+      case "kozel":
+      case "cvetosbros": {
+        const handNow = Number(now.hand);
+        const handBefore = Number(before.hand);
+        if (handNow >= 0 && handBefore >= 0 && handNow > handBefore) {
+          return "deal";
+        }
+        return "card";
+      }
+      default:
+        return "click";
+    }
+  }
+
+  function playGameSound(kind, gameId, step, delay) {
+    if (!gameSoundEnabled() || state.perf.active) {
+      return;
+    }
+    const ctx = gameAudioContext();
+    if (!ctx) {
+      return;
+    }
+    const shift = typeof delay === "number" && delay > 0 ? delay : 0;
+    const play = () => {
+      const start = ctx.currentTime + 0.01 + shift;
+      const type = kind || gameSoundKindFor(gameId, null, null);
+      state.gameSoundPlays += 1;
+      if (type === "win") {
+        gameWinJingle(ctx, start);
+        return;
+      }
+      if (type === "card") {
+        gameCardSwish(ctx, start);
+        return;
+      }
+      if (type === "deal" || type === "draw") {
+        gameCardDeal(ctx, start);
+        return;
+      }
+      if (type === "wood" || type === "piece") {
+        gameWoodPiece(ctx, start);
+        return;
+      }
+      if (type === "plastic") {
+        gamePlasticPiece(ctx, start);
+        return;
+      }
+      if (type === "backgammon") {
+        gameBackgammon(ctx, start);
+        return;
+      }
+      if (type === "dice") {
+        gameDiceRoll(ctx, start);
+        return;
+      }
+      if (type === "mark") {
+        gameMarkStroke(ctx, start);
+        return;
+      }
+      if (type === "chip") {
+        gameChip(ctx, start);
+        return;
+      }
+      if (type === "shot") {
+        gameNoise(ctx, start, 0.2, "lowpass", 640, 0.3, { q: 0.8, attack: 0.004 });
+        gameTone(ctx, start, 108, 0.16, "sawtooth", 0.16, { attack: 0.004, glide: 70 });
+        return;
+      }
+      if (type === "splash") {
+        gameNoise(ctx, start, 0.2, "bandpass", 880, 0.22, { q: 1.2, attack: 0.01 });
+        gameNoise(ctx, start + 0.05, 0.14, "bandpass", 1600, 0.16, { q: 1.2, attack: 0.008 });
+        return;
+      }
+      gameTone(ctx, start, 880, 0.06, "triangle", 0.24, { attack: 0.003 });
+    };
+    if (ctx.state === "suspended") {
+      ctx.resume().then(play).catch(() => {
+        /* звук появится после первого действия пользователя */
+      });
+    } else {
+      play();
+    }
+  }
+
+  // Снимок стола. Журнал наружу приходит окном из 6 строк, поэтому прирост
+  // журнала ничего не значит: сервер присылает номер события `events`, и звук
+  // играется на каждый ход. Без этого поля (старая сборка) сравниваем
+  // последнюю запись журнала, очередь хода и доску.
+  function maybePlayGameSounds(table, view) {
+    if (!table || !table.id || !table.started) {
+      state.gameSoundPrev = null;
+      return;
+    }
+    const log = Array.isArray(view.log) ? view.log : [];
+    const prev = state.gameSoundPrev;
+    const eventsRaw = Number(view.events);
+    const snap = {
+      id: String(table.id),
+      gameId: String(table.gameId || ""),
+      events: Number.isFinite(eventsRaw) ? eventsRaw : -1,
+      finished: Boolean(table.finished),
+      hand: Array.isArray(view.hand) ? view.hand.length : -1,
+      dice: Array.isArray(view.dice) ? view.dice.join(",") : "",
+      pot: Number(view.pot || 0),
+      cells: Array.isArray(view.cells) ? view.cells.join("") : "",
+      logTail: log.length ? String(log[log.length - 1]) : "",
+      turn: view.turn == null ? -1 : Number(view.turn),
+    };
+    state.gameSoundPrev = snap;
+    if (!prev || prev.id !== snap.id || prev.gameId !== snap.gameId) {
+      return;
+    }
+    if (snap.finished && !prev.finished) {
+      playGameSound("win", snap.gameId, snap.events);
+      return;
+    }
+    let added = 0;
+    if (snap.events >= 0 && prev.events >= 0) {
+      added = snap.events - prev.events;
+    } else if (
+      snap.logTail !== prev.logTail ||
+      snap.turn !== prev.turn ||
+      snap.cells !== prev.cells ||
+      snap.dice !== prev.dice
+    ) {
+      added = 1;
+    }
+    if (added <= 0) {
+      return;
+    }
+    const kind = gameSoundKindFor(snap.gameId, snap, prev);
+    const plays = Math.min(added, 3);
+    for (let index = 0; index < plays; index += 1) {
+      playGameSound(kind, snap.gameId, prev.events + index + 1, index * 0.12);
+    }
+  }
+
+  async function loadDenoiseWasm() {
+    if (state.denoiseWasm) {
+      return state.denoiseWasm;
+    }
+    const response = await fetch("/static/vendor/rnnoise/rnnoise.wasm", {
+      cache: "force-cache",
+    });
+    if (!response.ok) {
+      throw new Error(`Не удалось загрузить rnnoise.wasm (HTTP ${response.status})`);
+    }
+    state.denoiseWasm = await response.arrayBuffer();
+    return state.denoiseWasm;
+  }
+
+  function waitWorkletReady(node, timeout) {
+    const limit = typeof timeout === "number" ? timeout : 6000;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = 0;
+      const finish = (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      timer = window.setTimeout(() => {
+        finish(new Error("RNNoise не загрузился вовремя"));
+      }, limit);
+      node.port.onmessage = (event) => {
+        const data = event.data || {};
+        if (data.type === "ready") {
+          finish(null);
+        } else if (data.type === "error") {
+          const details = data.env ? " " + JSON.stringify(data.env) : "";
+          finish(new Error((data.message || "RNNoise недоступен") + details));
+        }
+      };
+    });
+  }
+
+  async function startDenoise(rawStream) {
+    let source = null;
+    let node = null;
+    let gain = null;
+    let dest = null;
+    try {
+      const ctx = await ensureAudioContext();
+      if (!ctx) {
+        throw new Error("AudioContext недоступен");
+      }
+      if (ctx.state === "suspended") {
+        try {
+          await ctx.resume();
+        } catch (error) {
+          /* контекст останется прежним */
+        }
+      }
+      if (!state.workletReady) {
+        await ctx.audioWorklet.addModule("/static/rnnoise-worklet.js");
+        state.workletReady = true;
+      }
+      source = ctx.createMediaStreamSource(rawStream);
+      const wasmBytes = await loadDenoiseWasm();
+      node = new AudioWorkletNode(ctx, "garnyds-denoise", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: { wasm: wasmBytes },
+      });
+      dest = ctx.createMediaStreamDestination();
+      // Гейт микрофона: у трека MediaStreamAudioDestinationNode enabled
+      // не даёт тишины, поэтому мьют делаем через GainNode.
+      gain = ctx.createGain();
+      gain.gain.value = state.micOn === false ? 0 : 1;
+      source.connect(node);
+      node.connect(gain);
+      gain.connect(dest);
+      await waitWorkletReady(node, 6000);
+      const track = dest.stream.getAudioTracks()[0];
+      if (!track) {
+        throw new Error("Нет выходной аудиодорожки");
+      }
+      state.denoise = { ctx, source, node, gain, dest, raw: rawStream };
+      state.denoiseError = "";
+      return track;
+    } catch (error) {
+      state.denoiseError = String((error && error.message) || error || "RNNoise");
+      try {
+        if (source) {
+          source.disconnect();
+        }
+      } catch (disconnectError) {
+        /* уже отключён */
+      }
+      try {
+        if (node) {
+          node.disconnect();
+        }
+      } catch (disconnectError) {
+        /* уже отключён */
+      }
+      try {
+        if (gain) {
+          gain.disconnect();
+        }
+      } catch (disconnectError) {
+        /* уже отключён */
+      }
+      try {
+        if (node && node.port) {
+          node.port.postMessage({ type: "close" });
+        }
+      } catch (closeError) {
+        /* порт уже закрыт */
+      }
+      try {
+        if (dest) {
+          dest.stream.getTracks().forEach((trackItem) => trackItem.stop());
+        }
+      } catch (stopError) {
+        /* уже остановлены */
+      }
+      try {
+        rawStream.getTracks().forEach((trackItem) => trackItem.stop());
+      } catch (stopError) {
+        /* уже остановлены */
+      }
+      throw error;
+    }
+  }
+
+  function teardownDenoise(current) {
+    if (!current) {
+      return;
+    }
+    try {
+      if (current.node && current.node.port) {
+        current.node.port.postMessage({ type: "close" });
+      }
+    } catch (error) {
+      /* порт уже закрыт */
+    }
+    try {
+      current.source.disconnect();
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      current.node.disconnect();
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      if (current.gain) {
+        current.gain.disconnect();
+      }
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      current.dest.stream.getTracks().forEach((trackItem) => trackItem.stop());
+    } catch (error) {
+      /* уже остановлены */
+    }
+    try {
+      if (current.raw) {
+        current.raw.getTracks().forEach((trackItem) => trackItem.stop());
+      }
+    } catch (error) {
+      /* уже остановлены */
+    }
+    if (state.denoise === current) {
+      state.denoise = null;
+    }
+  }
+  async function buildAudioTrack(mode) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("getUserMedia недоступен");
+    }
+    if (mode === "smart") {
+      const raw = await getMicStream(false);
+      return startDenoise(raw);
+    }
+    const stream = await getMicStream(mode === "basic");
+    const track = stream.getAudioTracks()[0];
+    if (!track) {
+      throw new Error("Нет аудиодорожки");
+    }
+    return track;
+  }
+
+  function replaceLocalAudioTrack(newTrack) {
+    const previous = state.localStream
+      ? state.localStream.getAudioTracks()[0]
+      : null;
+    if (state.localStream) {
+      if (previous && previous !== newTrack) {
+        state.localStream.removeTrack(previous);
+      }
+      if (!state.localStream.getAudioTracks().includes(newTrack)) {
+        state.localStream.addTrack(newTrack);
+      }
+    } else {
+      state.localStream = new MediaStream([newTrack]);
+    }
+    const on = state.micOn !== false;
+    try {
+      newTrack.enabled = on;
+    } catch (error) {
+      /* трек уже закрыт */
+    }
+    for (const peer of peerList()) {
+      const sender = ensureMicSender(peer);
+      if (!sender) {
+        if (state.localStream) {
+          try {
+            peer.micSender = peer.pc.addTrack(newTrack, state.localStream);
+          } catch (error) {
+            /* игнорируем */
+          }
+        }
+        continue;
+      }
+      sender.replaceTrack(on ? newTrack : null).catch(() => {
+        showToast("Не удалось применить шумодав к соединению");
+      });
+    }
+    if (state.denoise && state.denoise.gain) {
+      try {
+        state.denoise.gain.gain.value = on ? 1 : 0;
+      } catch (error) {
+        /* узел уже отключён */
+      }
+    }
+    if (ui.localVideo) {
+      ui.localVideo.srcObject = state.localStream;
+    }
+    restartAnalyser("local", state.localStream);
+    if (previous && previous !== newTrack) {
+      try {
+        previous.stop();
+      } catch (error) {
+        /* уже остановлена */
+      }
+    }
+  }
+
+  function updateNoiseButton() {
+    if (ui.noiseBtn) {
+      ui.noiseBtn.classList.toggle("is-off", state.noiseMode === "off");
+      ui.noiseBtn.classList.toggle("is-smart", state.noiseMode === "smart");
+      ui.noiseBtn.title = NOISE_TITLES[state.noiseMode] || NOISE_TITLES.basic;
+    }
+    if (ui.noiseCaption) {
+      ui.noiseCaption.textContent =
+        NOISE_CAPTIONS[state.noiseMode] || NOISE_CAPTIONS.basic;
+    }
+  }
+  async function setNoiseMode(nextMode, options) {
+    const opts = options || {};
+    const mode = NOISE_MODES.indexOf(nextMode) >= 0 ? nextMode : "basic";
+    if (!state.localStream) {
+      state.noiseMode = mode;
+      updateNoiseButton();
+      persistNoiseMode();
+      return mode;
+    }
+
+    const previousTrack = state.localStream.getAudioTracks()[0] || null;
+    const previousDenoise = state.denoise;
+
+    let newTrack = null;
+    let applied = mode;
+    try {
+      newTrack = await buildAudioTrack(mode);
+    } catch (error) {
+      if (mode === "smart") {
+        try {
+          newTrack = await buildAudioTrack("basic");
+          applied = "basic";
+        } catch (fallbackError) {
+          showToast("Не удалось переключить шумоподавление");
+          return state.noiseMode;
+        }
+      } else {
+        showToast("Не удалось переключить шумоподавление");
+        return state.noiseMode;
+      }
+    }
+
+    newTrack.enabled = state.micOn;
+    replaceLocalAudioTrack(newTrack);
+    teardownDenoise(previousDenoise);
+    if (previousTrack && previousTrack !== newTrack) {
+      try {
+        previousTrack.stop();
+      } catch (error) {
+        /* уже остановлена */
+      }
+    }
+
+    state.noiseMode = applied;
+    updateNoiseButton();
+    persistNoiseMode();
+    // Умный шумодав выключен — буфер WASM (несколько сотен килобайт) больше не
+    // нужен: заново он загрузится только при следующем включении RNNoise.
+    if (applied !== "smart" && !state.denoise) {
+      state.denoiseWasm = null;
+    }
+    if (applied !== mode && !opts.silent) {
+      showToast("Умный шумодав недоступен — включено базовое шумоподавление");
+    } else if (!opts.silent) {
+      showToast("Шумодав: " + (NOISE_CAPTIONS[applied] || ""));
+    }
+    return applied;
+  }
+
+  function cycleNoiseMode() {
+    const index = NOISE_MODES.indexOf(state.noiseMode);
+    const next = NOISE_MODES[(index + 1) % NOISE_MODES.length];
+    setNoiseMode(next);
+  }
+
+  function persistNoiseMode() {
+    try {
+      window.localStorage.setItem("garnyds.noise", state.noiseMode);
+    } catch (error) {
+      /* localStorage может быть недоступен */
+    }
+  }
+
+  function restoreNoiseMode() {
+    try {
+      const stored = window.localStorage.getItem("garnyds.noise");
+      if (stored === "off") {
+        // Старые настройки: «выключено» больше не поддерживается.
+        state.noiseMode = "basic";
+        window.localStorage.setItem("garnyds.noise", state.noiseMode);
+      } else if (stored && NOISE_MODES.indexOf(stored) >= 0) {
+        state.noiseMode = stored;
+      } else {
+        state.noiseMode = "smart";
+      }
+    } catch (error) {
+      /* localStorage может быть недоступен */
+    }
+    updateNoiseButton();
+  }
+  // ------------------------- Индикация речи и звук ------------------------- //
+  const SPEAK_THRESHOLD = 0.09;
+  const SPEAK_HOLD_MS = 260;
+
+  function stopAnalyser(key) {
+    const entry = state.analysers.get(key);
+    if (!entry) {
+      return;
+    }
+    state.analysers.delete(key);
+    try {
+      entry.source.disconnect();
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      entry.analyser.disconnect();
+    } catch (error) {
+      /* уже отключён */
+    }
+  }
+
+  function restartAnalyser(key, stream) {
+    const ctx = createAudioContext();
+    if (!ctx || !stream || !stream.getAudioTracks().length) {
+      return;
+    }
+    stopAnalyser(key);
+    let source = null;
+    let analyser = null;
+    try {
+      source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.55;
+      source.connect(analyser);
+    } catch (error) {
+      return;
+    }
+    state.analysers.set(key, {
+      source,
+      analyser,
+      data: new Uint8Array(analyser.frequencyBinCount),
+    });
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    startMeterLoop();
+  }
+
+  function startMeterLoop() {
+    if (state.meterTimer) {
+      return;
+    }
+    // Метраж — только индикатор активности: 60 кадров в секунду ему не нужны, а
+    // каждый кадр читает все анализаторы. Считаем ~12 раз в секунду и молчим,
+    // когда окно скрыто или включён режим экономии.
+    const METER_FRAME_MS = 80;
+    let last = 0;
+    const tick = (now) => {
+      state.meterTimer = window.requestAnimationFrame(tick);
+      if (state.analysers.size === 0) {
+        window.cancelAnimationFrame(state.meterTimer);
+        state.meterTimer = 0;
+        return;
+      }
+      if (document.hidden || state.perf.active) {
+        return;
+      }
+      const stamp = typeof now === "number" ? now : Date.now();
+      if (stamp - last < METER_FRAME_MS) {
+        return;
+      }
+      last = stamp;
+      state.analysers.forEach((entry, key) => {
+        let level = 0;
+        try {
+          entry.analyser.getByteTimeDomainData(entry.data);
+          let sum = 0;
+          for (let i = 0; i < entry.data.length; i += 1) {
+            const value = (entry.data[i] - 128) / 128;
+            sum += value * value;
+          }
+          level = Math.min(1, Math.sqrt(sum / entry.data.length) * 4);
+        } catch (error) {
+          level = 0;
+        }
+        applyMeterLevel(key, level);
+      });
+    };
+    state.meterTimer = window.requestAnimationFrame(tick);
+  }
+
+  function applyMeterLevel(key, level) {
+    const now = Date.now();
+    const loud = level > SPEAK_THRESHOLD;
+    if (key === "local") {
+      const allowed = state.micOn && state.inCall;
+      if (loud && allowed) {
+        state.speakingUntil.set("local", now + SPEAK_HOLD_MS);
+      }
+      const active = allowed && (now < (state.speakingUntil.get("local") || 0));
+      if (ui.localCard) {
+        ui.localCard.classList.toggle("is-speaking", active);
+      }
+      if (ui.localSpeak) {
+        ui.localSpeak.classList.toggle("is-on", active);
+      }
+      return;
+    }
+    const peer = state.peers.get(key);
+    if (!peer || !peer.card) {
+      return;
+    }
+    const allowed = peer.micOn !== false;
+    if (loud && allowed) {
+      state.speakingUntil.set(key, now + SPEAK_HOLD_MS);
+    }
+    const active = allowed && now < (state.speakingUntil.get(key) || 0);
+    peer.card.classList.toggle("is-speaking", active);
+    if (peer.speakDot) {
+      peer.speakDot.classList.toggle("is-on", active);
+    }
+  }
+
+  function isPeerMuted(peerId) {
+    return state.mutedPeers.has(String(peerId || ""));
+  }
+
+  function peerAudioElements(peer) {
+    if (!peer.audioEls) {
+      peer.audioEls = new Map();
+    }
+    return peer.audioEls;
+  }
+
+  function applyPeerMute(peer) {
+    const muted = isPeerMuted(peer.id);
+    peerAudioElements(peer).forEach((entry) => {
+      try {
+        entry.el.muted = muted;
+        entry.el.volume = 1;
+      } catch (error) {
+        /* элемент уже удалён */
+      }
+    });
+    // Страховка: если трек был пересоздан и элемент потерял запись в Map,
+    // всё равно глушим все <audio> этого участника по data-peer.
+    document
+      .querySelectorAll('audio[data-role="peer-audio-track"]')
+      .forEach((el) => {
+        if (el.dataset.peer !== peer.id) {
+          return;
+        }
+        try {
+          el.muted = muted;
+          el.volume = 1;
+        } catch (error) {
+          /* элемент уже удалён */
+        }
+      });
+    if (peer.audioBtn) {
+      peer.audioBtn.classList.toggle("is-muted", muted);
+      peer.audioBtn.title = muted
+        ? "Включить звук участника"
+        : "Отключить звук участника (только у вас)";
+      const use = peer.audioBtn.querySelector("use");
+      if (use) {
+        use.setAttribute("href", muted ? "#i-volume-off" : "#i-volume");
+      }
+    }
+  }
+
+  function togglePeerMute(peerId) {
+    const id = String(peerId || "");
+    const peer = state.peers.get(id);
+    if (!peer) {
+      return false;
+    }
+    if (state.mutedPeers.has(id)) {
+      state.mutedPeers.delete(id);
+    } else {
+      state.mutedPeers.add(id);
+    }
+    applyPeerMute(peer);
+    showToast(
+      state.mutedPeers.has(id)
+        ? `${cleanName(peer.name)}: звук отключён только у вас`
+        : `${cleanName(peer.name)}: звук снова включён`
+    );
+    return state.mutedPeers.has(id);
+  }
+
+  function removeRemoteAudioElement(peer, trackId) {
+    const elements = peerAudioElements(peer);
+    const entry = elements.get(trackId);
+    if (!entry) {
+      return;
+    }
+    elements.delete(trackId);
+    const audio = entry.el;
+    try {
+      audio.pause();
+    } catch (error) {
+      /* уже остановлено */
+    }
+    audio.srcObject = null;
+    if (audio.parentNode) {
+      audio.parentNode.removeChild(audio);
+    }
+    const index = state.blockedAudio.indexOf(audio);
+    if (index >= 0) {
+      state.blockedAudio.splice(index, 1);
+    }
+  }
+
+  // На каждый входящий аудиотрек — свой <audio>: голос и системный звук
+  // демонстрации экрана приходят разными треками, поэтому так гарантированно
+  // слышны оба, а мьют участника глушит их все сразу.
+  function attachRemoteTrackAudio(peer, track) {
+    if (!peer || !track || track.kind !== "audio") {
+      return null;
+    }
+    const elements = peerAudioElements(peer);
+    const existing = elements.get(track.id);
+    if (existing && existing.track === track) {
+      applyPeerMute(peer);
+      return existing.el;
+    }
+    if (existing) {
+      removeRemoteAudioElement(peer, track.id);
+    }
+    const audio = new Audio();
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.volume = 1;
+    audio.srcObject = new MediaStream([track]);
+    audio.style.display = "none";
+    audio.dataset.role = "peer-audio-track";
+    audio.dataset.trackId = track.id;
+    audio.dataset.peer = peer.id;
+    audio.muted = isPeerMuted(peer.id);
+    document.body.appendChild(audio);
+    elements.set(track.id, { el: audio, track });
+    audio.play().catch(() => {
+      if (state.blockedAudio.indexOf(audio) < 0) {
+        state.blockedAudio.push(audio);
+      }
+    });
+    track.addEventListener("ended", () => {
+      removeRemoteAudioElement(peer, track.id);
+    });
+    applyPeerMute(peer);
+    return audio;
+  }
+
+  function attachRemoteAudio(peer, stream) {
+    if (!peer || !stream) {
+      return;
+    }
+    const tracks = stream.getAudioTracks();
+    tracks.forEach((track) => attachRemoteTrackAudio(peer, track));
+    const elements = peerAudioElements(peer);
+    const stale = [];
+    elements.forEach((entry, id) => {
+      if (tracks.indexOf(entry.track) < 0) {
+        stale.push(id);
+      }
+    });
+    stale.forEach((id) => removeRemoteAudioElement(peer, id));
+    applyPeerMute(peer);
+  }
+
+  function detachRemoteAudio(peer) {
+    const elements = peerAudioElements(peer);
+    const ids = [];
+    elements.forEach((entry, id) => ids.push(id));
+    ids.forEach((id) => removeRemoteAudioElement(peer, id));
+  }
+
+  function resumeBlockedAudio() {
+    if (state.blockedAudio.length === 0) {
+      return;
+    }
+    const pending = state.blockedAudio.slice();
+    state.blockedAudio.length = 0;
+    pending.forEach((audio) => {
+      audio.play().catch(() => {
+        state.blockedAudio.push(audio);
+      });
+    });
+  }
+  // ------------------------------ Карточки --------------------------------- //
+  // Кружок с инициалом по центру карточки убран: при выключенной камере виден
+  // ровный фон, имя и значок микрофона. Аватарка участника показывается
+  // компактно рядом с именем (peer-avatar-sm), чтобы персонализация осталась.
+  const PEER_CARD_HTML = `
+    <video class="peer-video" autoplay playsinline muted></video>
+    <div class="peer-top">
+      <div class="peer-id">
+        <span class="peer-avatar-sm" data-role="peer-avatar" aria-hidden="true" hidden></span>
+        <span class="peer-name">Участник</span>
+        <span class="participant-ping" data-role="peer-ping" hidden>—мс</span>
+      </div>
+      <span class="host-badge" data-role="host-badge" title="Создатель комнаты" hidden>Хост</span>
+    </div>
+    <div class="peer-bottom">
+      <span class="speak-dot"></span>
+      <span class="peer-hint">Подключение…</span>
+      <button class="peer-lan" type="button" data-role="peer-lan"
+        title="Скопировать виртуальный IP" hidden>—</button>
+    </div>
+    <div class="peer-muted"><svg class="icon"><use href="#i-mic-off"></use></svg></div>
+    <button class="peer-audio-toggle" type="button" data-role="peer-audio"
+      title="Отключить звук участника (только у вас)">
+      <svg class="icon"><use href="#i-volume"></use></svg>
+    </button>
+    <button class="peer-expand" type="button" data-role="expand-remote"
+      title="Развернуть на весь экран">
+      <svg class="icon"><use href="#i-expand"></use></svg>
+    </button>
+    <div class="peer-mod" data-role="peer-mod" hidden>
+      <button class="peer-mod-btn" type="button" data-role="peer-kick"
+        title="Кикнуть участника из комнаты">Кик</button>
+      <button class="peer-mod-btn is-ban" type="button" data-role="peer-ban"
+        title="Забанить IP участника на 24 часа">Бан</button>
+    </div>
+  `;
+
+  function createPeerCard(peer) {
+    const card = document.createElement("article");
+    card.className = "peer-card is-remote";
+    card.dataset.peerId = peer.id;
+    card.innerHTML = PEER_CARD_HTML;
+
+    peer.card = card;
+    peer.video = card.querySelector(".peer-video");
+    if (peer.video) {
+      // Звук участника идёт только через <audio>-элементы: видеоэлемент
+      // с тем же потоком звучал бы вторым источником и мьют не срабатывал.
+      peer.video.muted = true;
+    }
+    peer.avatarEl = card.querySelector('[data-role="peer-avatar"]');
+    peer.nameEl = card.querySelector(".peer-name");
+    peer.pingEl = card.querySelector('[data-role="peer-ping"]');
+    peer.hostBadge = card.querySelector('[data-role="host-badge"]');
+    peer.hintEl = card.querySelector(".peer-hint");
+    peer.speakDot = card.querySelector(".speak-dot");
+    peer.mutedBadge = card.querySelector(".peer-muted");
+    peer.audioBtn = card.querySelector('[data-role="peer-audio"]');
+    peer.expandBtn = card.querySelector(".peer-expand");
+    peer.modBox = card.querySelector('[data-role="peer-mod"]');
+    peer.kickBtn = card.querySelector('[data-role="peer-kick"]');
+    peer.banBtn = card.querySelector('[data-role="peer-ban"]');
+    peer.lanBtn = card.querySelector('[data-role="peer-lan"]');
+
+    if (peer.lanBtn) {
+      peer.lanBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const ip = state.lanIps[peer.id] || "";
+        if (!ip) {
+          return;
+        }
+        copyText(ip)
+          .then((ok) => showToast(ok ? `IP ${ip} скопирован` : "Не удалось скопировать IP"))
+          .catch(() => showToast("Не удалось скопировать IP"));
+      });
+    }
+
+    if (peer.kickBtn) {
+      peer.kickBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moderatePeer(peer.id, "kick");
+      });
+    }
+    if (peer.banBtn) {
+      peer.banBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moderatePeer(peer.id, "ban");
+      });
+    }
+
+    if (peer.audioBtn) {
+      peer.audioBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        togglePeerMute(peer.id);
+      });
+    }
+    if (peer.expandBtn) {
+      peer.expandBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleStage(peer);
+      });
+    }
+    const videoEl = peer.video;
+    if (videoEl) {
+      videoEl.addEventListener("dblclick", () => toggleStage(peer));
+    }
+
+    ui.grid.appendChild(card);
+    updatePeerCard(peer);
+    updateGridCount();
+    return card;
+  }
+
+  function updatePeerCard(peer) {
+    if (!peer.card) {
+      return;
+    }
+    const name = cleanName(peer.name);
+    if (peer.nameEl) {
+      peer.nameEl.textContent = name;
+      peer.nameEl.title = name;
+    }
+    if (peer.avatarEl) {
+      paintAvatarBadge(peer.avatarEl, peer.avatar, name);
+    }
+    peer.card.classList.toggle("cam-off", peer.camOn === false);
+    peer.card.classList.toggle("is-screen", Boolean(peer.screenOn));
+    const hostPeer = Boolean(state.hostId) && state.hostId === peer.id;
+    peer.card.classList.toggle("is-host", hostPeer);
+    if (peer.hostBadge) {
+      // Бейдж «Хост» показывает создателя комнаты всем участникам.
+      peer.hostBadge.hidden = !hostPeer;
+    }
+    if (peer.modBox) {
+      // Кик и бан доступны только хосту комнаты (сервер проверяет это же).
+      const canModerate = Boolean(state.isHost && state.inCall);
+      peer.modBox.hidden = !canModerate;
+      // Класс отодвигает ник и плашку «Хост» влево, чтобы кнопки в правом
+      // верхнем углу не наезжали на имя участника.
+      peer.card.classList.toggle("has-mod", canModerate);
+    }
+    if (peer.mutedBadge) {
+      peer.mutedBadge.classList.toggle("is-visible", peer.micOn === false);
+    }
+    if (peer.audioBtn) {
+      applyPeerMute(peer);
+    }
+    updatePeerLan(peer);
+    if (peer.hintEl) {
+      if (peer.status !== "connected") {
+        peer.hintEl.textContent = "Подключение…";
+      } else if (peer.screenOn) {
+        peer.hintEl.textContent = "Демонстрация экрана";
+      } else if (peer.camOn === false) {
+        peer.hintEl.textContent = "Камера выключена";
+      } else {
+        peer.hintEl.textContent = "В комнате";
+      }
+    }
+    if (peer.video && peer.remoteStream && peer.video.srcObject !== peer.remoteStream) {
+      peer.video.muted = true;
+      peer.video.srcObject = peer.remoteStream;
+    }
+    if (peer.status !== "connected") {
+      peer.card.classList.remove("is-speaking");
+      if (peer.speakDot) {
+        peer.speakDot.classList.remove("is-on");
+      }
+    }
+  }
+
+  // ------------------------------ Пинг участников --------------------------- //
+  // Пинг показываем только на компьютере: на смартфоне карточки маленькие и
+  // лишние getStats() каждые 3 секунды расходуют батарею.
+  const PING_INTERVAL_MS = 3000;
+
+  function pingText(ms) {
+    if (ms === null || ms === undefined || !isFinite(ms)) {
+      return "—мс";
+    }
+    return `${Math.round(ms)}мс`;
+  }
+
+  function pingColor(ms) {
+    if (ms === null || ms === undefined || !isFinite(ms)) {
+      return "#facc15";
+    }
+    if (ms < 60) {
+      return "#4ade80";
+    }
+    if (ms <= 150) {
+      return "#facc15";
+    }
+    return "#f87171";
+  }
+
+  function applyPeerPing(peer, ms) {
+    if (!peer || !peer.pingEl) {
+      return;
+    }
+    if (state.peerPings instanceof Map) {
+      state.peerPings.set(peer.id, ms);
+    }
+    peer.pingEl.hidden = false;
+    peer.pingEl.textContent = pingText(ms);
+    peer.pingEl.title =
+      ms === null || ms === undefined || !isFinite(ms)
+        ? "Пинг до участника недоступен"
+        : `Пинг до участника: ${Math.round(ms)} мс`;
+    peer.pingEl.style.color = pingColor(ms);
+  }
+
+  function clearPeerPings() {
+    state.peers.forEach((peer) => {
+      if (!peer.pingEl) {
+        return;
+      }
+      peer.pingEl.hidden = true;
+      peer.pingEl.textContent = "—мс";
+    });
+  }
+
+  // Пинг берётся из уже существующего соединения: пара кандидатов, которая
+  // реально передаёт медиа, и её currentRoundTripTime.
+  async function readPeerRtt(peer) {
+    if (!peer || !peer.pc || typeof peer.pc.getStats !== "function") {
+      return null;
+    }
+    let report = null;
+    try {
+      report = await peer.pc.getStats();
+    } catch (error) {
+      return null;
+    }
+    if (!report) {
+      return null;
+    }
+    let best = null;
+    report.forEach((item) => {
+      if (!item || item.type !== "candidate-pair" || item.state !== "succeeded") {
+        return;
+      }
+      const rtt = Number(item.currentRoundTripTime);
+      if (!isFinite(rtt) || rtt <= 0) {
+        return;
+      }
+      const nominated = item.nominated ? 1 : 0;
+      if (!best || nominated > best.nominated) {
+        best = { nominated, ms: rtt * 1000 };
+      }
+    });
+    return best ? best.ms : null;
+  }
+
+  async function pollPeerPings() {
+    if (!state.inCall || state.mobile || document.visibilityState === "hidden") {
+      return;
+    }
+    const peers = Array.from(state.peers.values());
+    for (const peer of peers) {
+      if (!peer.pc) {
+        continue;
+      }
+      const live =
+        peer.pc.connectionState === "connected" || peer.status === "connected";
+      if (!live) {
+        continue;
+      }
+      const ms = await readPeerRtt(peer);
+      if (ms !== null) {
+        applyPeerPing(peer, ms);
+      }
+    }
+  }
+
+  function startPingLoop() {
+    stopPingLoop();
+    if (state.mobile) {
+      return;
+    }
+    state.pingTimer = window.setInterval(() => {
+      pollPeerPings();
+    }, PING_INTERVAL_MS);
+    pollPeerPings();
+  }
+
+  function stopPingLoop() {
+    if (state.pingTimer) {
+      window.clearInterval(state.pingTimer);
+      state.pingTimer = null;
+    }
+    state.peerPings = new Map();
+    clearPeerPings();
+  }
+
+  function moderatePeer(peerId, action) {
+    if (!state.isHost || !state.inCall || !peerId) {
+      return false;
+    }
+    if (action !== "kick" && action !== "ban") {
+      return false;
+    }
+    const peer = state.peers.get(peerId);
+    const name = peer ? cleanName(peer.name) : "участник";
+    const sent = sendSignal({ type: "moderate", action, peerId });
+    if (sent) {
+      showToast(
+        action === "ban"
+          ? `${name}: бан по IP на 24 часа`
+          : `${name} удалён(а) из комнаты`
+      );
+      if (action === "ban") {
+        // Забаненный сразу исчезает из комнаты — обновляем список банов.
+        refreshBans(true);
+      }
+    } else {
+      showToast("Нет связи с комнатой — команда не отправлена");
+    }
+    return sent;
+  }
+
+  function removePeerCard(peer) {
+    if (peer.card && peer.card.parentNode) {
+      peer.card.parentNode.removeChild(peer.card);
+    }
+    peer.card = null;
+    updateGridCount();
+  }
+
+  function updateGridCount() {
+    const total = state.peers.size + 1;
+    if (ui.grid) {
+      ui.grid.dataset.count = String(Math.max(1, Math.min(MAX_PEERS, total)));
+    }
+    if (ui.peerCount) {
+      ui.peerCount.textContent = `${total} / ${state.maxPeers || MAX_PEERS}`;
+    }
+  }
+
+  function updateRoomStatus() {
+    if (!state.inCall) {
+      return;
+    }
+    const others = state.peers.size;
+    if (others === 0) {
+      setStatus("Ожидание участников…", "pending");
+    } else if (others === 1) {
+      const peer = firstPeer();
+      setStatus(`В комнате: ${cleanName(peer.name)}`, "ok");
+    } else {
+      setStatus(`В комнате: ${others + 1} участника`, "ok");
+    }
+  }
+  // ------------------------------ Сигналинг -------------------------------- //
+  // Схема WebSocket для адреса комнаты. Приложение на смартфоне открывает
+  // страницу локального сервера по http://127.0.0.1, но серверы комнаты
+  // GarnyDS поднимаются с TLS (app/main.py: ssl_certfile/ssl_keyfile). Если
+  // брать схему только из адресной строки, телефон уходил на ws://<IP ПК>:8000
+  // и handshake к TLS-порту обрывался — «Не удалось подключиться к комнате».
+  function wsSecureFor(target) {
+    const page = window.location || {};
+    if (page.protocol === "https:") {
+      return true;
+    }
+    const host = hostFromUrl(String((target && target.ip) || "")).toLowerCase();
+    if (!host || isLoopbackHost(host)) {
+      return false;
+    }
+    // Тот же адрес, что и в адресной строке: страница открыта по http,
+    // значит и сервер комнаты здесь без TLS (ПК без cryptography).
+    const pageHost = hostFromUrl(String(page.hostname || "")).toLowerCase();
+    if (pageHost && !isLoopbackHost(pageHost) && pageHost === host) {
+      return false;
+    }
+    // Любой другой адрес — сервер комнаты GarnyDS, он всегда с TLS.
+    return true;
+  }
+
+  function wsUrlFor(target, password, secure) {
+    const useTls = typeof secure === "boolean" ? secure : wsSecureFor(target);
+    const scheme = useTls ? "wss" : "ws";
+    // IPv6-адрес в URL — только в квадратных скобках, иначе WebSocket
+    // не сможет отделить адрес от порта.
+    const host = hostForUrl(target.ip || "127.0.0.1");
+    const port = normalizePort(target.port, DEFAULT_PORT);
+    const secret = String(password || "").trim();
+    // Аватарка: номер 0..7 или «auto» — тогда зверя подберёт сервер комнаты.
+    const avatar = encodeURIComponent(avatarWireValue());
+    const base = `${scheme}://${host}:${port}/ws?name=${encodeURIComponent(state.name)}&avatar=${avatar}`;
+    // Пароль комнаты уходит в query-параметре (wss шифрует канал).
+    return secret ? `${base}&pw=${encodeURIComponent(secret)}` : base;
+  }
+  function sendSignal(payload) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      state.ws.send(JSON.stringify(payload));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Сколько ждём открытия сокета: живой сервер комнаты отвечает сразу, а
+  // недоступный адрес молча висит — без таймаута экран звонка «залипал».
+  const WS_OPEN_TIMEOUT_MS = 5000;
+
+  function connectSignaling(target, password) {
+    const secure = wsSecureFor(target);
+    return attemptSignaling(target, password, secure).catch((error) => {
+      // Хост без TLS (нет библиотеки cryptography) — пробуем обычный ws.
+      if (!secure || !error || !error.wsFallback) {
+        throw error;
+      }
+      return attemptSignaling(target, password, false);
+    });
+  }
+
+  function signalingError(text, fallback) {
+    // Серверные отказы приходят по-русски: переводим по словарю интерфейса.
+    const error = new Error(t(text));
+    error.wsFallback = Boolean(fallback);
+    return error;
+  }
+
+  function attemptSignaling(target, password, secure) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = 0;
+      const url = wsUrlFor(target, password, secure);
+      // Ссылки на файлы строятся от сервера комнаты, а не от «адреса
+      // приглашения»: только этот адрес гарантированно отвечает.
+      state.roomBase = baseFromWsUrl(url);
+      let socket = null;
+      try {
+        socket = new WebSocket(url);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      state.ws = socket;
+      state.welcomed = false;
+
+      // Единая точка выхода: снимает таймаут и закрывает неудачный сокет,
+      // чтобы следующая попытка (ws после wss) начиналась с чистого листа.
+      const finish = (error, message) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = 0;
+        }
+        if (!error) {
+          resolve(message);
+          return;
+        }
+        if (state.ws === socket) {
+          state.ws = null;
+        }
+        try {
+          socket.close();
+        } catch (closeError) {
+          // сокет уже закрыт браузером
+        }
+        reject(error);
+      };
+
+      timer = setTimeout(() => {
+        finish(signalingError("Не удалось подключиться к комнате", true));
+      }, WS_OPEN_TIMEOUT_MS);
+
+      socket.addEventListener("open", () => {
+        setStatus("Подключение к комнате…", "pending");
+        // Свои LAN/туннельные адреса: по ним сервер комнаты заберёт файлы, даже
+        // если внешний IP участника совпал с адресом этого же роутера (петля NAT).
+        announceOwnHosts();
+      });
+
+      socket.addEventListener("message", (event) => {
+        let message = null;
+        try {
+          message = JSON.parse(event.data);
+        } catch (error) {
+          return;
+        }
+        if (!message || typeof message !== "object") {
+          return;
+        }
+        if (message.type === "welcome") {
+          state.welcomed = true;
+          finish(null, message);
+        } else if (message.type === "room-full") {
+          finish(signalingError("Комната заполнена", false));
+          handleSignal(message);
+          return;
+        } else if (message.type === "bad-password") {
+          finish(
+            signalingError(
+              message.message || "Неверный пароль комнаты",
+              false
+            )
+          );
+          return;
+        } else if (message.type === "banned") {
+          finish(
+            signalingError(
+              message.message || "Подключения с вашего IP временно заблокированы",
+              false
+            )
+          );
+          return;
+        } else if (!state.welcomed) {
+          state.pendingSignals.push(message);
+          return;
+        }
+        handleSignal(message);
+        if (message.type === "welcome") {
+          flushPendingSignals();
+        }
+      });
+
+      socket.addEventListener("error", () => {
+        finish(signalingError("Не удалось подключиться к комнате", true));
+      });
+
+      socket.addEventListener("close", () => {
+        if (!settled) {
+          finish(signalingError("Комната закрыла соединение", true));
+          return;
+        }
+        if (state.ws === socket) {
+          handleSocketClose();
+        }
+      });
+    });
+  }
+  function flushPendingSignals() {
+    const pending = state.pendingSignals.slice();
+    state.pendingSignals.length = 0;
+    pending.forEach((message) => handleSignal(message));
+  }
+
+  // Автопереподключение: при коротком обрыве сети звонок не разваливается.
+  // Пробуем вернуться в комнату на тот же адрес с тем же паролем; локальный
+  // поток (микрофон/камера), ник и шифрование чата остаются на месте.
+  const RECONNECT_MAX_ATTEMPTS = 5;
+  const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 8000];
+
+  function handleSocketClose() {
+    if (state.leaving) {
+      return;
+    }
+    const wasInCall = state.inCall;
+    state.ws = null;
+    state.welcomed = false;
+    state.roomBase = "";
+    if (wasInCall && state.joinIp) {
+      scheduleReconnect();
+      return;
+    }
+    if (wasInCall) {
+      showToast("Соединение с комнатой потеряно");
+      endCall({ silent: true });
+    }
+  }
+
+  function scheduleReconnect() {
+    if (state.reconnectTimer) {
+      return;
+    }
+    state.reconnectAttempts += 1;
+    if (state.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {
+      state.reconnectAttempts = 0;
+      showToast("Не удалось восстановить соединение с комнатой");
+      endCall({ silent: true });
+      return;
+    }
+    // Старые WebRTC-соединения уже мертвы: закрываем их, чтобы после welcome
+    // сервер заново создал участников без дублей карточек.
+    closeAllPeers();
+    state.pendingSignals.length = 0;
+    setStatus("Соединение с комнатой потеряно — переподключаюсь…", "pending");
+    showToast("Соединение с комнатой потеряно — переподключаюсь…");
+    const delay = RECONNECT_DELAYS[
+      Math.min(state.reconnectAttempts - 1, RECONNECT_DELAYS.length - 1)
+    ];
+    state.reconnectTimer = window.setTimeout(() => {
+      state.reconnectTimer = 0;
+      const target = { ip: state.joinIp, port: state.joinPort };
+      connectSignaling(target, state.joinPassword)
+        .then(() => {
+          state.reconnectAttempts = 0;
+          if (state.inCall) {
+            setStatus("Ожидание участников…", "pending");
+            updateGridCount();
+            updateRoomStatus();
+            refreshShareInfo();
+          }
+        })
+        .catch(() => {
+          // Неудачная попытка: close-обработчик или timeout уже сбросили сокет.
+          if (!state.ws) {
+            scheduleReconnect();
+          }
+        });
+    }, delay);
+  }
+
+  // ------------------- Резервная передача файла через комнату -------------- //
+  // Если порты участника закрыты снаружи, сервер просит файл сообщением
+  // file_need, а окно программы читает файл у себя и шлёт его бинарными
+  // кадрами: 32 байта номера передачи + кусок данных (лимит WS — 64 КБ).
+  // На диск сервера ничего не попадает: куски сразу уходят получателю.
+  const FILE_TUNNEL_TICKET_BYTES = 32;
+  const FILE_TUNNEL_CHUNK = 48 * 1024;
+  const FILE_TUNNEL_PAUSE = 4 * 1024 * 1024;
+  const fileTunnelTasks = new Map();
+
+  function tunnelTicketBytes(ticket) {
+    const text = String(ticket || "").slice(0, FILE_TUNNEL_TICKET_BYTES);
+    const bytes = new Uint8Array(FILE_TUNNEL_TICKET_BYTES).fill(0x20);
+    for (let index = 0; index < text.length; index += 1) {
+      bytes[index] = text.charCodeAt(index) & 0xff;
+    }
+    return bytes;
+  }
+
+  function socketCanSend(limit) {
+    return Boolean(state.ws) && state.ws.readyState === WebSocket.OPEN
+      ? state.ws.bufferedAmount <= limit
+      : false;
+  }
+
+  // Ждём, пока сокет отправит накопленное: иначе большой файл раздувает
+  // буфер браузера и «съедает» память окна.
+  function waitSocketRoom(limit) {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const check = () => {
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+          resolve(false);
+          return;
+        }
+        if (socketCanSend(limit)) {
+          resolve(true);
+          return;
+        }
+        if (Date.now() - started > 60000) {
+          resolve(false);
+          return;
+        }
+        window.setTimeout(check, 25);
+      };
+      check();
+    });
+  }
+
+  async function serveFileTunnel(message) {
+    const ticket = String(message.ticket || "");
+    const fileId = String(message.fileId || "");
+    if (!ticket || !fileId || fileTunnelTasks.has(ticket)) {
+      return;
+    }
+    const task = (async () => {
+      // Файл лежит на ЭТОМ компьютере, поэтому читаем его с локального сервера
+      // (window.location.origin), а не по roomBase — roomBase у отправителя ведёт
+      // на сервер комнаты (хоста), где этого файла нет: fetch уходил бы по кругу
+      // и сервер отвечал 502 «Сервер комнаты не смог получить файл».
+      const url = new URL(
+        `/api/files/${encodeURIComponent(fileId)}/content`,
+        window.location.origin
+      ).href;
+      const offset = Math.max(0, Number(message.offset) || 0);
+      const limit = Math.max(0, Number(message.length) || 0);
+      let reader = null;
+      let sent = 0;
+      try {
+        const headers = offset > 0 ? { Range: `bytes=${offset}-` } : {};
+        const response = await fetch(url, { headers, cache: "no-store" });
+        if (!response.ok || !response.body) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        reader = response.body.getReader();
+        const ticketBytes = tunnelTicketBytes(ticket);
+        for (;;) {
+          const step = await reader.read();
+          if (step.done) {
+            break;
+          }
+          const chunk = step.value;
+          if (!chunk || !chunk.length) {
+            continue;
+          }
+          let start = 0;
+          while (start < chunk.length) {
+            if (limit && sent >= limit) {
+              break;
+            }
+            const room = limit ? limit - sent : chunk.length;
+            const take = Math.min(FILE_TUNNEL_CHUNK, chunk.length - start, room);
+            const piece = chunk.subarray(start, start + take);
+            const frame = new Uint8Array(ticketBytes.length + piece.length);
+            frame.set(ticketBytes, 0);
+            frame.set(piece, ticketBytes.length);
+            if (!(await waitSocketRoom(FILE_TUNNEL_PAUSE))) {
+              throw new Error("соединение с комнатой закрыто");
+            }
+            state.ws.send(frame);
+            start += take;
+            sent += take;
+          }
+          if (limit && sent >= limit) {
+            break;
+          }
+        }
+        sendSignal({ type: "file_end", ticket });
+      } catch (error) {
+        const reason = String((error && error.message) || error || "ошибка");
+        sendSignal({ type: "file_error", ticket, error: reason });
+        showToast(`Не удалось отдать файл через сервер: ${reason}`);
+      } finally {
+        fileTunnelTasks.delete(ticket);
+        if (reader) {
+          try {
+            await reader.cancel();
+          } catch (error) {
+            /* поток уже закрыт */
+          }
+        }
+      }
+    })();
+    fileTunnelTasks.set(ticket, task);
+  }
+
+  function handleSignal(message) {
+    switch (message.type) {
+      case "welcome":
+        onWelcome(message);
+        break;
+      case "peer-joined":
+        onPeerJoined(message);
+        break;
+      case "peer-left":
+        onPeerLeft(message);
+        break;
+      case "peer-renamed":
+        onPeerRenamed(message);
+        break;
+      case "peer-avatar":
+        onPeerAvatar(message);
+        break;
+      case "room-full":
+        onRoomFull(message);
+        break;
+      case "description":
+        onDescription(message);
+        break;
+      case "ice":
+        onIceCandidate(message);
+        break;
+      case "media-state":
+        onMediaState(message);
+        break;
+      case "chat":
+        onChatMessage(message).catch(() => {
+          /* расшифровка не удалась — сообщение просто не показываем */
+        });
+        break;
+      case "kicked":
+      case "banned":
+        onKicked(message);
+        break;
+      case "file":
+        onFileMessage(message);
+        break;
+      case "file_need":
+        // Сервер просит файл: порты этого компьютера закрыты снаружи, и
+        // файл пойдёт потоком через сокет комнаты (см. serveFileTunnel).
+        serveFileTunnel(message).catch(() => {
+          /* ошибку уже показали внутри serveFileTunnel */
+        });
+        break;
+      case "games-tables":
+        onGamesTables(message);
+        break;
+      case "game-table":
+        onGameTable(message);
+        break;
+      case "cinema_load":
+        onCinemaLoad(message);
+        break;
+      case "cinema_sync":
+        onCinemaSync(message);
+        break;
+      case "cinema_stop":
+        onCinemaStop(message);
+        break;
+      case "hello-ack":
+        if (message.name) {
+          applyOwnIdentity(message.name);
+        }
+        break;
+      case "lan_connect":
+        onLanConnect(message);
+        break;
+      case "lan_ip":
+        onLanIp(message);
+        break;
+      case "host":
+        // Сервер сообщает, кто создатель комнаты (бейдж «Хост» у всех).
+        state.hostId = String(message.peerId || "");
+        updateHostBadges();
+        updateBansUi();
+        break;
+      case "lan_state":
+        onLanState(message);
+        break;
+      case "perf":
+        onPerfMessage(message);
+        break;
+      case "leave":
+        if (message.from) {
+          onPeerLeft({ peerId: message.from });
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  function onWelcome(message) {
+    state.peerId = message.peerId;
+    state.maxPeers = Number(message.maxPeers) || MAX_PEERS;
+    state.isHost = Boolean(message.isHost);
+    // Хост передаёт актуальный список iceServers (встроенный STUN хоста первым).
+    if (Array.isArray(message.iceServers) && message.iceServers.length) {
+      applyServerIceServers(message.iceServers);
+    }
+    if (message.stun && message.stun.host) {
+      state.stunHost = message.stun.host;
+      renderStunServers();
+    }
+    if (message.ipStatus && message.ipStatus.checked) {
+      applyIpStatus(message.ipStatus);
+      updateUpnpUi();
+    }
+    state.hostId = String(
+      message.hostId || (state.isHost && message.peerId ? message.peerId : "")
+    );
+    if (message.e2ee && !state.e2eeKey) {
+      setChatStatus("Комната защищена паролем — нужен пароль для чтения чата");
+    }
+    if (message.name) {
+      applyOwnIdentity(message.name);
+      saveConfig({ last_name: state.name });
+    }
+    // Аватарка, которую назначил сервер (для режима «Авто»).
+    if (avatarIndexValid(normalizeAvatarChoice(message.avatar))) {
+      state.avatarIndex = normalizeAvatarChoice(message.avatar);
+      applyOwnAvatar();
+    }
+    const peers = Array.isArray(message.peers) ? message.peers : [];
+    peers.forEach((info) => {
+      if (info && info.id) {
+        createPeer({ id: info.id, name: info.name, avatar: info.avatar }, false);
+      }
+    });
+    updateGridCount();
+    updateRoomStatus();
+    if (message.cinema && message.cinema.url) {
+      state.cinemaPending = {
+        type: "cinema_load",
+        source: {
+          kind: message.cinema.kind || "video",
+          provider: message.cinema.provider || "",
+          fileId: message.cinema.fileId || "",
+          url: message.cinema.url,
+          title: message.cinema.title || "Видео",
+        },
+        time: Number(message.cinema.time) || 0,
+        paused: Boolean(message.cinema.paused),
+        fromName: cleanName(message.cinema.fromName),
+        from: message.cinema.fromId || null,
+      };
+      showToast(
+        `В кинозале: «${message.cinema.title || "видео"}» — нажмите «Кинозал», чтобы присоединиться`
+      );
+    }
+    if (
+      message.cinema &&
+      message.cinema.url &&
+      (message.cinema.provider === "internet" || message.cinema.provider === "room")
+    ) {
+      // Потоком и фильмом участника управляет только ведущий — его id в welcome.
+      state.cinemaLeaderId = message.cinema.fromId || null;
+      state.cinemaLeaderName = cleanName(message.cinema.fromName);
+    }
+    // Виртуальная LAN: адреса участников и адрес координатора хоста.
+    state.lanIps = {};
+    if (message.lanIps && typeof message.lanIps === "object") {
+      applyLanIps(message.lanIps);
+    }
+    state.lanInfo = Object.assign({}, state.lanInfo || {}, {
+      room: message.lan && typeof message.lan === "object" ? message.lan : {},
+    });
+    updateLanUi();
+    updateHostBadges();
+    // Хост сразу подтягивает список банов, гость кнопку не видит.
+    refreshBans(true);
+  }
+  function onPeerJoined(message) {
+    if (!message.peerId || message.peerId === state.peerId) {
+      return;
+    }
+    const peer = createPeer(
+      { id: message.peerId, name: message.name, avatar: message.avatar },
+      true
+    );
+    if (peer) {
+      playJoinSound();
+      showToast(`${cleanName(peer.name)} подключился(ась) к комнате`);
+      sendOffer(peer);
+      if (state.perf.active) {
+        // Новый сосед должен узнать про экономию сразу: иначе он кодировал бы
+        // видео в полном качестве до следующего переключения режима.
+        perfSendState();
+      }
+    }
+    updateRoomStatus();
+  }
+
+  function onPeerLeft(message) {
+    const id = message.peerId;
+    if (!id) {
+      return;
+    }
+    const peer = state.peers.get(id);
+    const name = peer ? cleanName(peer.name) : "Участник";
+    dropPeer(id);
+    if (peer) {
+      showToast(`${name} покинул(а) комнату`);
+    }
+    updateRoomStatus();
+  }
+
+  function onPeerRenamed(message) {
+    const peer = state.peers.get(message.peerId);
+    if (!peer) {
+      return;
+    }
+    const previous = cleanName(peer.name);
+    peer.name = cleanName(message.name);
+    updatePeerCard(peer);
+    updateRoomStatus();
+    if (previous !== peer.name) {
+      showToast(`${previous} теперь «${peer.name}»`);
+    }
+  }
+
+  // Аватарку участник сменил прямо в комнате: обновляем значок у имени.
+  function onPeerAvatar(message) {
+    const peer = state.peers.get(message.peerId);
+    if (!peer) {
+      return;
+    }
+    const next = normalizeAvatarChoice(message.avatar);
+    if (!avatarIndexValid(next) || peer.avatar === next) {
+      return;
+    }
+    peer.avatar = next;
+    updatePeerCard(peer);
+  }
+
+  function onRoomFull(message) {
+    const limit = Number(message.maxPeers) || MAX_PEERS;
+    showToast(t("В комнате уже {n} участников — попробуйте позже", { n: limit }));
+    endCall({ silent: true, keepOverlay: false });
+
+    setStatus(t("Комната заполнена ({n} участников)", { n: limit }), "warn");
+  }
+
+  function onKicked(message) {
+    const text = String((message && message.message) || "").trim();
+    const banned = Boolean(message && message.banned);
+    showToast(
+      t(text) || (banned ? t("Хост забанил вас в комнате") : t("Вас удалили из комнаты"))
+    );
+    endCall({ silent: true });
+  }
+
+  function onMediaState(message) {
+    const peer = state.peers.get(message.from || message.peerId);
+    if (!peer) {
+      return;
+    }
+    if (typeof message.cam === "boolean") {
+      peer.camOn = message.cam;
+    }
+    if (typeof message.mic === "boolean") {
+      peer.micOn = message.mic;
+    }
+    if (typeof message.screen === "boolean") {
+      peer.screenOn = message.screen;
+    }
+    if (typeof message.name === "string" && cleanName(message.name) !== peer.name) {
+      peer.name = cleanName(message.name);
+    }
+    updatePeerCard(peer);
+  }
+
+  async function onDescription(message) {
+    const from = message.from;
+    const description = message.description;
+    if (!from || !description) {
+      return;
+    }
+    const peer = ensurePeer(from, message.fromName);
+    if (!peer) {
+      return;
+    }
+    try {
+      if (description.type === "offer" && peer.pc.signalingState === "have-local-offer") {
+        try {
+          await peer.pc.setLocalDescription({ type: "rollback" });
+        } catch (rollbackError) {
+          /* откат недоступен — продолжаем */
+        }
+      }
+      await peer.pc.setRemoteDescription(new RTCSessionDescription(description));
+      await flushPeerIce(peer);
+      if (description.type === "offer") {
+        const answer = await peer.pc.createAnswer();
+        await peer.pc.setLocalDescription(answer);
+        sendSignal({
+          type: "description",
+          to: peer.id,
+          description: peer.pc.localDescription,
+        });
+      }
+    } catch (error) {
+      showToast("Не удалось согласовать соединение с участником");
+    }
+  }
+
+  async function onIceCandidate(message) {
+    const from = message.from;
+    if (!from || !message.candidate) {
+      return;
+    }
+    const peer = ensurePeer(from, message.fromName);
+    if (!peer) {
+      return;
+    }
+    if (!peer.pc.remoteDescription) {
+      peer.pendingIce.push(message.candidate);
+      return;
+    }
+    try {
+      await peer.pc.addIceCandidate(new RTCIceCandidate(message.candidate));
+    } catch (error) {
+      /* устаревший кандидат — игнорируем */
+    }
+  }
+
+  async function flushPeerIce(peer) {
+    if (peer.pendingIce.length === 0) {
+      return;
+    }
+    const pending = peer.pendingIce.slice();
+    peer.pendingIce.length = 0;
+    for (const candidate of pending) {
+      try {
+        await peer.pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (error) {
+        /* устаревший кандидат — игнорируем */
+      }
+    }
+  }
+
+  function ensurePeer(id, name, avatar) {
+    const existing = state.peers.get(id);
+    const nextAvatar = normalizeAvatarChoice(avatar);
+    if (existing) {
+      let changed = false;
+      if (name) {
+        const clean = cleanName(name);
+        if (clean !== existing.name) {
+          existing.name = clean;
+          changed = true;
+        }
+      }
+      if (avatarIndexValid(nextAvatar) && nextAvatar !== existing.avatar) {
+        existing.avatar = nextAvatar;
+        changed = true;
+      }
+      if (changed) {
+        updatePeerCard(existing);
+      }
+      return existing;
+    }
+    return createPeer({ id, name, avatar }, false);
+  }
+  function createPeer(info, initiator) {
+    const id = info && info.id;
+    if (!id) {
+      return null;
+    }
+    const existing = state.peers.get(id);
+    if (existing) {
+      return existing;
+    }
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const peer = {
+      id,
+      name: cleanName(info.name),
+      // Номер аватарки, назначенный сервером комнаты (0..7) или null.
+      avatar: avatarIndexValid(normalizeAvatarChoice(info.avatar))
+        ? normalizeAvatarChoice(info.avatar)
+        : null,
+      pc,
+      initiator: Boolean(initiator),
+      status: "connecting",
+      camOn: true,
+      micOn: true,
+      screenOn: false,
+      remoteStream: null,
+      pendingIce: [],
+      card: null,
+      video: null,
+      audioEls: new Map(),
+      micSender: null,
+      screenAudioSender: null,
+      cinemaVideoSender: null,
+      cinemaAudioSender: null,
+      iceRestarts: 0,
+      speakDot: null,
+      mutedBadge: null,
+      audioBtn: null,
+    };
+    state.peers.set(id, peer);
+    createPeerCard(peer);
+
+    if (state.localStream) {
+      const screenVideo =
+        state.screenOn && state.screenStream
+          ? state.screenStream.getVideoTracks()[0] || null
+          : null;
+      state.localStream.getTracks().forEach((track) => {
+        if (track.kind === "audio") {
+          if (peer.micSender) {
+            return;
+          }
+          try {
+            peer.micSender = pc.addTrack(track, state.localStream);
+          } catch (error) {
+            /* трек уже добавлен */
+          }
+          return;
+        }
+        const outgoing =
+          screenVideo && track.kind === "video" ? screenVideo : track;
+        try {
+          pc.addTrack(
+            outgoing,
+            screenVideo && outgoing === screenVideo
+              ? state.screenStream
+              : state.localStream
+          );
+        } catch (error) {
+          /* трек уже добавлен */
+        }
+      });
+    }
+    if (
+      state.screenOn &&
+      state.screenAudioTrack &&
+      state.screenAudioTrack.readyState === "live"
+    ) {
+      // Системный звук демонстрации идёт отдельным сендером: голос остаётся
+      // в своём, поэтому мьют микрофона его не глушит.
+      try {
+        peer.screenAudioSender = pc.addTrack(
+          state.screenAudioTrack,
+          state.screenStream || new MediaStream([state.screenAudioTrack])
+        );
+      } catch (error) {
+        /* трек уже добавлен */
+      }
+    }
+    if (peer.micSender && state.micOn === false) {
+      peer.micSender.replaceTrack(null).catch(() => {});
+    }
+    applyScreenEncoding(peer);
+
+    pc.addEventListener("icecandidate", (event) => {
+      if (!event.candidate) {
+        return;
+      }
+      sendSignal({ type: "ice", to: id, candidate: event.candidate });
+    });
+
+    pc.addEventListener("track", (event) => {
+      const incoming = event.streams && event.streams[0];
+      if (!peer.remoteStream) {
+        peer.remoteStream = incoming || new MediaStream();
+      }
+      if (incoming && incoming !== peer.remoteStream) {
+        incoming.getTracks().forEach((track) => {
+          if (!peer.remoteStream.getTracks().includes(track)) {
+            peer.remoteStream.addTrack(track);
+          }
+        });
+      }
+      if (!incoming && !peer.remoteStream.getTracks().includes(event.track)) {
+        peer.remoteStream.addTrack(event.track);
+      }
+      if (event.track.kind === "audio") {
+        // Входящий звук (в том числе системный звук демонстрации) не глушим.
+        try {
+          event.track.enabled = true;
+        } catch (error) {
+          /* трек уже закрыт */
+        }
+        attachRemoteTrackAudio(peer, event.track);
+        attachRemoteAudio(peer, peer.remoteStream);
+      }
+      restartAnalyser(peer.id, peer.remoteStream);
+      updatePeerCard(peer);
+    });
+
+    pc.addEventListener("connectionstatechange", () => {
+      if (pc.connectionState === "connected") {
+        peer.status = "connected";
+        peer.iceRestarts = 0;
+        updatePeerCard(peer);
+        updateRoomStatus();
+        if (peer.remoteStream) {
+          attachRemoteAudio(peer, peer.remoteStream);
+        }
+      } else if (pc.connectionState === "failed") {
+        // Соединение могло сорваться из-за гонки offer/answer или смены сети:
+        // сначала пробуем перезапустить ICE и только потом показываем ошибку.
+        if (restartPeerIce(peer)) {
+          return;
+        }
+        peer.status = "failed";
+        updatePeerCard(peer);
+        showToast(`Связь с ${peer.name} прервалась`);
+      } else if (pc.connectionState === "disconnected") {
+        peer.status = "connecting";
+        updatePeerCard(peer);
+      }
+    });
+
+    updateGridCount();
+    return peer;
+  }
+
+  // Перезапуск ICE: до двух попыток на участника, затем показываем ошибку связи.
+  const ICE_RESTART_LIMIT = 2;
+
+  function restartPeerIce(peer) {
+    if (!peer || !peer.pc) {
+      return false;
+    }
+    const attempts = Number(peer.iceRestarts) || 0;
+    if (attempts >= ICE_RESTART_LIMIT) {
+      return false;
+    }
+    peer.iceRestarts = attempts + 1;
+    peer.status = "connecting";
+    updatePeerCard(peer);
+    try {
+      if (typeof peer.pc.restartIce === "function") {
+        peer.pc.restartIce();
+      }
+    } catch (error) {
+      /* браузер не умеет перезапуск ICE — уйдёт обычный offer */
+    }
+    sendOffer(peer);
+    return true;
+  }
+
+  async function sendOffer(peer) {
+    if (!peer || !peer.pc) {
+      return;
+    }
+    try {
+      if (peer.pc.signalingState !== "stable") {
+        return;
+      }
+      const offer = await peer.pc.createOffer();
+      if (peer.pc.signalingState !== "stable") {
+        return;
+      }
+      await peer.pc.setLocalDescription(offer);
+      sendSignal({
+        type: "description",
+        to: peer.id,
+        description: peer.pc.localDescription,
+      });
+    } catch (error) {
+      showToast(`Не удалось начать соединение с ${peer.name}`);
+    }
+  }
+
+  function dropPeer(id) {
+    const peer = state.peers.get(id);
+    if (!peer) {
+      return;
+    }
+    state.peers.delete(id);
+    stopAnalyser(id);
+    state.speakingUntil.delete(id);
+    if (state.stageId === id) {
+      closeStage();
+    }
+    detachRemoteAudio(peer);
+    if (peer.remoteStream) {
+      try {
+        peer.remoteStream.getTracks().forEach((track) => track.stop());
+      } catch (error) {
+        /* уже остановлены */
+      }
+    }
+    try {
+      peer.pc.close();
+    } catch (error) {
+      /* уже закрыт */
+    }
+    removePeerCard(peer);
+    state.mutedPeers.delete(id);
+    updateGridCount();
+  }
+
+  function closeAllPeers() {
+    peerList().forEach((peer) => dropPeer(peer.id));
+  }
+  // -------------------------- Демонстрация экрана --------------------------- //
+  function updateScreenButton() {
+    if (ui.screenBtn) {
+      ui.screenBtn.classList.toggle("is-active", state.screenOn);
+      ui.screenBtn.title = state.screenOn
+        ? "Остановить демонстрацию экрана (S)"
+        : "Демонстрация экрана (S)";
+    }
+    if (ui.screenCaption) {
+      ui.screenCaption.textContent = state.screenOn ? "Стоп экран" : "Экран";
+    }
+  }
+
+  async function toggleScreenShare() {
+    if (state.screenOn) {
+      await stopScreenShare();
+      return;
+    }
+    await startScreenShare();
+  }
+
+  function findSender(peer, kind) {
+    if (!peer || !peer.pc) {
+      return null;
+    }
+    return (
+      peer.pc
+        .getSenders()
+        .find((sender) => sender.track && sender.track.kind === kind) || null
+    );
+  }
+
+  function micTrackOfLocal() {
+    return state.localStream ? state.localStream.getAudioTracks()[0] || null : null;
+  }
+
+  // Системный звук демонстрации держим отдельным сендером: микрофон остаётся
+  // в своём, поэтому мьют микрофона не глушит звук экрана и наоборот.
+  function setScreenAudioSender(peer, screenAudioTrack, screenStream) {
+    if (!peer || !peer.pc) {
+      return null;
+    }
+    if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+      if (peer.screenAudioSender) {
+        peer.screenAudioSender
+          .replaceTrack(screenAudioTrack)
+          .catch(() => {});
+        return peer.screenAudioSender;
+      }
+      try {
+        peer.screenAudioSender = peer.pc.addTrack(
+          screenAudioTrack,
+          screenStream || new MediaStream([screenAudioTrack])
+        );
+      } catch (error) {
+        peer.screenAudioSender = null;
+      }
+      return peer.screenAudioSender;
+    }
+    const sender = peer.screenAudioSender;
+    peer.screenAudioSender = null;
+    if (sender) {
+      try {
+        peer.pc.removeTrack(sender);
+      } catch (error) {
+        /* отправитель уже удалён */
+      }
+    }
+    return null;
+  }
+
+  function renegotiatePeer(peer, attempt) {
+    const tries = typeof attempt === "number" ? attempt : 0;
+    if (!peer || !peer.pc) {
+      return;
+    }
+    if (peer.pc.signalingState === "stable") {
+      sendOffer(peer);
+      return;
+    }
+    if (tries >= 6) {
+      return;
+    }
+    window.setTimeout(() => renegotiatePeer(peer, tries + 1), 700);
+  }
+
+  function renegotiatePeers() {
+    peerList().forEach((peer) => renegotiatePeer(peer, 0));
+  }
+
+  async function applyScreenTracks(videoTrack, screenAudioTrack, screenStream) {
+    const tasks = [];
+    for (const peer of peerList()) {
+      const pc = peer.pc;
+      if (!pc || pc.signalingState === "closed") {
+        continue;
+      }
+      const videoSender = findSender(peer, "video");
+      if (videoSender) {
+        tasks.push(videoSender.replaceTrack(videoTrack).catch(() => {}));
+      } else {
+        try {
+          pc.addTrack(videoTrack, screenStream);
+        } catch (error) {
+          /* соединение уже закрыто */
+        }
+      }
+      // Системный звук — отдельный сендер, голос остаётся нетронутым.
+      if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+        const sender = setScreenAudioSender(peer, screenAudioTrack, screenStream);
+        if (sender && sender.track !== screenAudioTrack) {
+          tasks.push(sender.replaceTrack(screenAudioTrack).catch(() => {}));
+        }
+      }
+      const micSender = ensureMicSender(peer);
+      if (micSender && state.micOn === false) {
+        tasks.push(micSender.replaceTrack(null).catch(() => {}));
+      }
+    }
+    await Promise.all(tasks);
+    applyScreenEncodingAll();
+    renegotiatePeers();
+  }
+
+  // Параметры трансляции экрана: 1080p30, системный звук и битрейт под 2.5 Мбит/с.
+  const SCREEN_MAX_BITRATE = 2500000;
+  const SCREEN_MAX_FRAMERATE = 30;
+
+  function describeMediaError(error) {
+    if (!error) {
+      return "неизвестная ошибка";
+    }
+    if (error.name === "NotFoundError") {
+      return "устройство не найдено";
+    }
+    if (error.name === "NotReadableError") {
+      return "устройство занято другим приложением";
+    }
+    if (error.name === "OverconstrainedError") {
+      return "неподдерживаемое разрешение";
+    }
+    return String(error.message || error.name || error);
+  }
+
+  // Запрос экрана: сначала со звуком (включая системный), затем запасные варианты.
+  async function requestScreenStream() {
+    const video = {
+      frameRate: { ideal: 30, max: 60 },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    };
+    // Chromium/WebView2 добавляет аудиодорожку системного звука, когда в
+    // constraints есть audio (systemAudio: "include" / audio: true), а в
+    // диалоге выбора источника отмечено «Поделиться системным звуком».
+    // Legacy-форма с chromeMediaSource: 'desktop' оставлена последней: в новых
+    // движках она приводит к TypeError, но нужна старым Chromium.
+    const attempts = [
+      {
+        video,
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          systemAudio: "include",
+        },
+      },
+      { video, audio: true },
+      {
+        video,
+        audio: {
+          mandatory: {
+            chromeMediaSource: "desktop",
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        },
+      },
+      { video, audio: false },
+    ];
+    let lastError = null;
+    for (const constraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getDisplayMedia(constraints);
+      } catch (error) {
+        lastError = error;
+        const retryable =
+          !error ||
+          error.name === "TypeError" ||
+          error.name === "NotSupportedError" ||
+          error.name === "OverconstrainedError";
+        if (!retryable) {
+          throw error;
+        }
+      }
+    }
+    throw lastError || new Error("Не удалось захватить экран");
+  }
+
+  // Уровень системного звука демонстрации: пиковый RMS за короткое окно.
+  async function measureScreenAudioLevel(track, durationMs) {
+    if (!track || track.readyState !== "live") {
+      return null;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return null;
+    }
+    let ctx = null;
+    let source = null;
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
+      source = ctx.createMediaStreamSource(new MediaStream([track]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const buffer = new Float32Array(analyser.fftSize);
+      const deadline = performance.now() + Math.max(300, durationMs || 900);
+      let peak = 0;
+      while (performance.now() < deadline) {
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i += 1) {
+          sum += buffer[i] * buffer[i];
+        }
+        peak = Math.max(peak, Math.sqrt(sum / buffer.length));
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+      return Number(peak.toFixed(6));
+    } catch (error) {
+      return null;
+    } finally {
+      if (source) {
+        try {
+          source.disconnect();
+        } catch (error) {
+          /* уже отключён */
+        }
+      }
+      if (ctx) {
+        try {
+          await ctx.close();
+        } catch (error) {
+          /* уже закрыт */
+        }
+      }
+    }
+  }
+
+  // Состояние системного звука демонстрации: тишину помечает сам движок
+  // (track.muted), если звук не попал в захват.
+  function checkScreenAudioState(level) {
+    if (typeof level === "number") {
+      state.screenAudioLevel = level;
+    }
+    const track = state.screenAudioTrack;
+    if (!state.screenOn || !track) {
+      state.screenAudioSilent = false;
+      return false;
+    }
+    state.screenAudioSilent = Boolean(track.muted);
+    if (state.screenAudioSilent) {
+      showToast(
+        "Системный звук не передаётся: при выборе экрана включите «Поделиться системным звуком»"
+      );
+    }
+    return state.screenAudioSilent;
+  }
+
+  // Отчёт для диагностики и автотестов: что именно захвачено и слышно ли звук.
+  function screenAudioReport() {
+    const track = state.screenAudioTrack;
+    const video = state.screenStream
+      ? state.screenStream.getVideoTracks()[0] || null
+      : null;
+    let videoSettings = {};
+    try {
+      videoSettings = video && video.getSettings ? video.getSettings() : {};
+    } catch (error) {
+      videoSettings = {};
+    }
+    let audioSettings = {};
+    try {
+      audioSettings = track && track.getSettings ? track.getSettings() : {};
+    } catch (error) {
+      audioSettings = {};
+    }
+    return {
+      screenOn: Boolean(state.screenOn),
+      displaySurface: videoSettings.displaySurface || "",
+      width: videoSettings.width || 0,
+      height: videoSettings.height || 0,
+      systemAudio: Boolean(track),
+      audioTrack: track
+        ? {
+            id: track.id,
+            label: track.label || "",
+            readyState: track.readyState,
+            muted: Boolean(track.muted),
+            sampleRate: audioSettings.sampleRate || 0,
+            channelCount: audioSettings.channelCount || 0,
+          }
+        : null,
+      audioLevel:
+        typeof state.screenAudioLevel === "number" ? state.screenAudioLevel : null,
+      audioSilent: Boolean(state.screenAudioSilent),
+    };
+  }
+
+  // Битрейт и подсказка содержимого для видео-сендера: убирает фризы при показе экрана.
+  function applyScreenEncoding(peer) {
+    if (!peer || !peer.pc) {
+      return;
+    }
+    const sender = findSender(peer, "video");
+    if (!sender || !sender.track || sender.track.kind !== "video") {
+      return;
+    }
+    const track = sender.track;
+    const screenTrack =
+      state.screenOn && state.screenStream
+        ? state.screenStream.getVideoTracks()[0] || null
+        : null;
+    const isScreen = Boolean(screenTrack && track === screenTrack);
+    try {
+      track.contentHint = isScreen ? "detail" : "motion";
+    } catch (error) {
+      /* подсказка необязательна */
+    }
+    if (typeof sender.getParameters !== "function") {
+      return;
+    }
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || !params.encodings.length) {
+        params.encodings = [{}];
+      }
+      const encoding = params.encodings[0];
+      encoding.maxBitrate = isScreen ? SCREEN_MAX_BITRATE : 1200000;
+      if (isScreen) {
+        encoding.maxFramerate = SCREEN_MAX_FRAMERATE;
+        params.degradationPreference = "maintain-resolution";
+      } else {
+        delete encoding.maxFramerate;
+        params.degradationPreference = "balanced";
+      }
+      const applied = sender.setParameters(params);
+      if (applied && typeof applied.catch === "function") {
+        applied.catch(() => {});
+      }
+    } catch (error) {
+      /* браузер может не поддержать параметры */
+    }
+  }
+
+  function applyScreenEncodingAll() {
+    peerList().forEach(applyScreenEncoding);
+  }
+
+  async function startScreenShare() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      showToast("Демонстрация экрана недоступна в этом окне");
+      return null;
+    }
+    let stream = null;
+    try {
+      stream = await requestScreenStream();
+    } catch (error) {
+      const cancelled =
+        error && (error.name === "NotAllowedError" || error.name === "AbortError");
+      showToast(
+        cancelled
+          ? "Демонстрация экрана отменена"
+          : "Не удалось захватить экран: " + describeMediaError(error)
+      );
+      return null;
+    }
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) {
+      showToast("Не удалось захватить экран");
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch (error) {
+          /* уже остановлен */
+        }
+      });
+      return null;
+    }
+    state.cameraTrack = state.localStream
+      ? state.localStream.getVideoTracks()[0] || null
+      : null;
+    const systemAudio = stream.getAudioTracks()[0] || null;
+    state.screenStream = stream;
+    state.screenAudioTrack = systemAudio;
+    state.screenAudioLevel = null;
+    state.screenAudioSilent = Boolean(systemAudio && systemAudio.muted);
+    state.screenOn = true;
+    try {
+      videoTrack.contentHint = "detail";
+    } catch (error) {
+      /* подсказка необязательна */
+    }
+    videoTrack.addEventListener("ended", () => {
+      stopScreenShare();
+    });
+    await applyScreenTracks(videoTrack, systemAudio, stream);
+    if (ui.localVideo) {
+      ui.localVideo.srcObject = new MediaStream([videoTrack]);
+    }
+    state.camOn = false;
+    updateScreenButton();
+    updateLocalCard();
+    sendMediaState();
+    showToast(
+      systemAudio
+        ? "Демонстрация экрана со звуком запущена"
+        : "Демонстрация экрана без звука: выберите «Весь экран» и включите «Показывать системный звук»"
+    );
+    if (systemAudio) {
+      // Диалог WebView2 может отдать дорожку без реального звука (галочка
+      // «Поделиться системным звуком» не отмечена) — движок помечает её muted.
+      const onAudioStateChange = () => checkScreenAudioState();
+      systemAudio.addEventListener("mute", onAudioStateChange);
+      systemAudio.addEventListener("unmute", onAudioStateChange);
+      measureScreenAudioLevel(systemAudio, 900)
+        .then((level) => checkScreenAudioState(level))
+        .catch(() => {});
+    }
+    return videoTrack;
+  }
+
+  async function stopScreenShare() {
+    if (!state.screenOn && !state.screenStream) {
+      return false;
+    }
+    const stream = state.screenStream;
+    const camera = state.cameraTrack;
+    state.screenOn = false;
+    state.screenStream = null;
+    state.screenAudioTrack = null;
+    state.screenAudioLevel = null;
+    state.screenAudioSilent = false;
+    state.cameraTrack = null;
+    if (stream) {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch (error) {
+          /* уже остановлен */
+        }
+      });
+    }
+    const cameraTrack = camera && camera.readyState === "live" ? camera : null;
+    const tasks = [];
+    for (const peer of peerList()) {
+      const pc = peer.pc;
+      if (!pc || pc.signalingState === "closed") {
+        continue;
+      }
+      const videoSender = findSender(peer, "video");
+      if (videoSender) {
+        tasks.push(videoSender.replaceTrack(cameraTrack).catch(() => {}));
+      } else if (cameraTrack) {
+        try {
+          pc.addTrack(
+            cameraTrack,
+            state.localStream || new MediaStream([cameraTrack])
+          );
+        } catch (error) {
+          /* соединение уже закрыто */
+        }
+      }
+      // Убираем только сендер системного звука — микрофон не трогаем.
+      setScreenAudioSender(peer, null, null);
+      const micSender = ensureMicSender(peer);
+      const micTrack = micTrackOfLocal();
+      if (micSender && micTrack) {
+        const target = state.micOn === false ? null : micTrack;
+        if (micSender.track !== target) {
+          tasks.push(micSender.replaceTrack(target).catch(() => {}));
+        }
+      }
+    }
+    await Promise.all(tasks);
+    if (ui.localVideo) {
+      ui.localVideo.srcObject = state.localStream;
+    }
+    state.camOn = Boolean(cameraTrack && cameraTrack.enabled);
+    updateScreenButton();
+    updateLocalCard();
+    sendMediaState();
+    applyScreenEncodingAll();
+    renegotiatePeers();
+    showToast("Демонстрация экрана остановлена");
+    return true;
+  }
+
+  // -------------------- Полноэкранный просмотр участника --------------------- //
+  function stageTarget(target) {
+    if (target === "local") {
+      return { id: "local", video: ui.localVideo, name: state.name, mirrored: localMirrored() };
+    }
+    if (!target) {
+      return null;
+    }
+    return {
+      id: target.id,
+      video: target.video,
+      name: cleanName(target.name),
+      mirrored: false,
+    };
+  }
+
+  function openStage(target) {
+    if (!ui.stage || !ui.stageVideo) {
+      return;
+    }
+    if (state.cinemaOpen) {
+      closeCinema();
+    }
+    const info = stageTarget(target);
+    if (!info || !info.video || !info.video.srcObject) {
+      showToast("Видео этого участника пока недоступно");
+      return;
+    }
+    state.stageId = info.id;
+    // Звук сцены не дублируем: он уже играет через <audio> участника.
+    ui.stageVideo.muted = true;
+    ui.stageVideo.srcObject = info.video.srcObject;
+    ui.stage.classList.toggle("is-mirrored", Boolean(info.mirrored));
+    if (ui.stageName) {
+      ui.stageName.textContent = info.name;
+    }
+    ui.stage.classList.add("is-visible");
+    if (ui.stageClose) {
+      ui.stageClose.focus();
+    }
+    collapseChatForWorkspace();
+  }
+
+  // ------------------ Полный экран: окно Windows или браузер ----------------- //
+  function desktopFullscreenApi() {
+    const api = desktopApi();
+    if (api && typeof api.toggle_fullscreen === "function") {
+      return api;
+    }
+    return null;
+  }
+
+  function updateFullscreenButton() {
+    if (!ui.stage) {
+      return;
+    }
+    const on = Boolean(state.appFullscreen);
+    ui.stage.classList.toggle("is-fullscreen", on);
+    if (ui.stageFullscreenLabel) {
+      ui.stageFullscreenLabel.textContent = on ? "Обычный размер" : "На весь экран";
+    }
+    if (ui.stageFullscreen) {
+      ui.stageFullscreen.title = on ? "Вернуть окно (F)" : "На весь экран (F)";
+    }
+  }
+
+  async function enterAppFullscreen() {
+    if (state.appFullscreen) {
+      updateFullscreenButton();
+      return true;
+    }
+    const api = desktopFullscreenApi();
+    if (api) {
+      try {
+        const value = await api.toggle_fullscreen();
+        state.appFullscreen = Boolean(value);
+        updateFullscreenButton();
+        return state.appFullscreen;
+      } catch (error) {
+        /* ниже попробуем обычный браузерный путь */
+      }
+    }
+    if (document.fullscreenElement) {
+      state.appFullscreen = true;
+      updateFullscreenButton();
+      return true;
+    }
+    try {
+      const element = ui.stage || document.documentElement;
+      const request = element.requestFullscreen || element.webkitRequestFullscreen;
+      if (request) {
+        await request.call(element);
+        state.appFullscreen = true;
+      }
+    } catch (error) {
+      showToast("Полноэкранный режим недоступен");
+      state.appFullscreen = false;
+    }
+    updateFullscreenButton();
+    return state.appFullscreen;
+  }
+
+  async function exitAppFullscreen() {
+    if (!state.appFullscreen) {
+      updateFullscreenButton();
+      return false;
+    }
+    const api = desktopFullscreenApi();
+    if (api) {
+      try {
+        const value = await api.toggle_fullscreen();
+        state.appFullscreen = Boolean(value);
+        updateFullscreenButton();
+        return state.appFullscreen;
+      } catch (error) {
+        /* ниже обычный путь */
+      }
+    }
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch (error) {
+      /* уже вышли */
+    }
+    state.appFullscreen = false;
+    updateFullscreenButton();
+    return false;
+  }
+
+  async function toggleAppFullscreen() {
+    if (state.appFullscreen) {
+      return exitAppFullscreen();
+    }
+    return enterAppFullscreen();
+  }
+
+  function closeStage() {
+    if (!ui.stage) {
+      return;
+    }
+    ui.stage.classList.remove("is-visible");
+    if (ui.stageVideo) {
+      ui.stageVideo.srcObject = null;
+    }
+    state.stageId = null;
+    if (state.appFullscreen) {
+      exitAppFullscreen();
+    } else {
+      updateFullscreenButton();
+    }
+    restoreChatAfterWorkspace();
+  }
+
+  function toggleStage(target, withFullscreen) {
+    const id = target === "local" ? "local" : target && target.id;
+    const fullscreen = withFullscreen !== false;
+    if (state.stageId && state.stageId === id) {
+      closeStage();
+      return;
+    }
+    openStage(target);
+    if (state.stageId && fullscreen) {
+      enterAppFullscreen();
+    }
+  }
+  // -------------------------------- Кинозал --------------------------------- //
+  const CINEMA_DRIFT_LIMIT = 1.5;
+  // Интернет-поток сверяем жёстче: у зрителей нет своего управления.
+  const CINEMA_INTERNET_DRIFT_LIMIT = 0.5;
+  const CINEMA_CHECK_INTERVAL = 4000;
+  const CINEMA_HEARTBEAT_INTERVAL = 2000;
+  const CINEMA_SEEK_TIMEOUT = 15000;
+  const CINEMA_APPLY_WINDOW = 400;
+  let cinemaDriftTimer = 0;
+  let cinemaHeartbeatTimer = 0;
+  let cinemaFlashTimer = 0;
+
+  function cinemaTime(value) {
+    const total = Math.max(0, Math.floor(Number(value) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    const pad = (number) => String(number).padStart(2, "0");
+    return hours > 0
+      ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+      : `${minutes}:${pad(seconds)}`;
+  }
+
+  function cinemaNameFromUrl(url) {
+    try {
+      const parsed = new URL(url);
+      const tail = decodeURIComponent(
+        parsed.pathname.split("/").filter(Boolean).pop() || ""
+      );
+      return (tail || parsed.hostname || "Видео").slice(0, 80);
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function detectCinemaSource(raw) {
+    const url = String(raw || "").trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      return null;
+    }
+    // Любая ссылка — интернет-источник: сервер разберёт её через yt-dlp и
+    // отдаст прямой поток, который одинаково играет у всех участников.
+    let title = cinemaNameFromUrl(url) || "Видео по ссылке";
+    if (/youtu\.?be/i.test(url)) {
+      title = "YouTube";
+    } else if (/rutube\.ru/i.test(url)) {
+      title = "Rutube";
+    } else if (/vk(?:video)?\.(?:com|ru)\//i.test(url)) {
+      title = "VK Видео";
+    }
+    return {
+      kind: /\.m3u8(?:[?#]|$)/i.test(url) ? "hls" : "video",
+      provider: "internet",
+      url,
+      link: url,
+      title,
+    };
+  }
+
+  function isSameOriginUrl(url) {
+    try {
+      return new URL(url, window.location.href).origin === window.location.origin;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function cinemaPlayableUrl(url) {
+    const value = String(url || "").trim();
+    if (!value) {
+      return "";
+    }
+    // Всё, что живёт на другом адресе, идёт через сервер этой страницы:
+    // http-ссылки ломает mixed content, а самоподписанный сертификат
+    // участника браузер не принимает. Прокси пробрасывает Range (перемотку).
+    if (!isSameOriginUrl(value)) {
+      return `/api/media/proxy?src=${encodeURIComponent(value)}`;
+    }
+    return value;
+  }
+
+  function setCinemaStatus(text) {
+    if (ui.cinemaStatus) {
+      ui.cinemaStatus.textContent = text || "";
+    }
+  }
+
+  // Браузер (WebView2/Chrome) не декодирует MKV, HEVC и AVI: это не сетевая
+  // ошибка, поэтому подсказываем про MP4 (H.264), а не «проверьте ссылку».
+  function cinemaErrorText(video) {
+    const code = Number((video && video.error && video.error.code) || 0);
+    const title = String((state.cinemaSource && state.cinemaSource.title) || "");
+    if (code === 4 || /\.(mkv|avi|wmv|flv|ts|mov)$/i.test(title)) {
+      return (
+        "Браузер не воспроизводит этот формат (MKV/HEVC/AVI): " +
+        "выберите файл MP4 (H.264)."
+      );
+    }
+    if (code === 2) {
+      return "Файл не читается: возможно, он повреждён или ещё копируется.";
+    }
+    if (code === 3) {
+      return "Ошибка декодирования видео: нужен MP4 (H.264).";
+    }
+    return "Не удалось загрузить видео: проверьте прямую ссылку и доступность потока.";
+  }
+
+  // Строка из окна программы в журнал сервера: без неё причина «чёрного
+  // экрана» (код ошибки <video>, адрес потока) не видна в garnyds.log.
+  function clientLog(message) {
+    const text = String(message || "").trim();
+    if (!text) {
+      return;
+    }
+    try {
+      fetch("/api/client-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text.slice(0, 500) }),
+      }).catch(() => null);
+    } catch (error) {
+      /* журнал недоступен — просмотру это не мешает */
+    }
+  }
+
+  function describeCinemaVideo(video) {
+    const source = state.cinemaSource || {};
+    const error = (video && video.error) || {};
+    const playUrl = source.url ? cinemaStreamUrl(source) : "";
+    return [
+      `title=${source.title || "—"}`,
+      `url=${source.url || "—"}`,
+      `play=${playUrl || "—"}`,
+      `code=${Number(error.code) || 0}`,
+      `ready=${Number(video && video.readyState) || 0}`,
+      `network=${Number(video && video.networkState) || 0}`,
+    ].join(" ");
+  }
+
+  function updateCinemaNow() {
+    if (!ui.cinemaNow) {
+      return;
+    }
+    const source = state.cinemaSource || {};
+    ui.cinemaNow.textContent =
+      source.url && source.title ? source.title : "Источник не выбран";
+    ui.cinemaNow.title = source.url || "";
+  }
+
+  function flashCinema(text) {
+    if (!ui.cinemaFlash || !text) {
+      return;
+    }
+    ui.cinemaFlash.textContent = text;
+    ui.cinemaFlash.classList.add("is-visible");
+    window.clearTimeout(cinemaFlashTimer);
+    cinemaFlashTimer = window.setTimeout(() => {
+      ui.cinemaFlash.classList.remove("is-visible");
+    }, 2800);
+  }
+
+  function cinemaAuthor(message) {
+    return cleanName((message && (message.fromName || message.name)) || "Участник");
+  }
+
+  function describeCinemaAction(message) {
+    const author = cinemaAuthor(message);
+    const action = String((message && message.action) || "");
+    const time = cinemaTime(message && message.time);
+    if (action === "pause") {
+      return `[${author}] поставил на паузу на ${time}`;
+    }
+    if (action === "play") {
+      return `[${author}] запустил с ${time}`;
+    }
+    if (action === "seek") {
+      return `[${author}] перемотал на ${time}`;
+    }
+    return `[${author}] управляет просмотром`;
+  }
+  function cinemaSetClock(time, playing) {
+    state.cinemaClock = {
+      time: Math.max(0, Number(time) || 0),
+      at: Date.now(),
+      playing: Boolean(playing),
+    };
+  }
+
+  function cinemaExpectedTime() {
+    const clock = state.cinemaClock;
+    if (!clock) {
+      return null;
+    }
+    return clock.time + (clock.playing ? (Date.now() - clock.at) / 1000 : 0);
+  }
+
+  function sendCinemaMessage(payload) {
+    if (!state.inCall) {
+      return false;
+    }
+    const message = Object.assign(
+      { fromName: state.name, from: state.peerId, fromId: state.peerId },
+      payload
+    );
+    return sendSignal(message);
+  }
+
+  function destroyCinemaHls() {
+    if (state.cinemaHls) {
+      try {
+        state.cinemaHls.destroy();
+      } catch (error) {
+        /* плеер уже уничтожен */
+      }
+      state.cinemaHls = null;
+    }
+  }
+
+  // hls.js весит 415 КБ и нужен только для HLS-потоков: раньше он грузился
+  // вместе со страницей на каждом запуске. Адрес взят из <meta name="hls-src">,
+  // подгрузка — при первом HLS-фильме, дальше библиотека живёт в памяти.
+  const HLS_SOURCE = (() => {
+    const meta = document.querySelector('meta[name="hls-src"]');
+    const value = meta ? String(meta.getAttribute("content") || "") : "";
+    return value.trim();
+  })();
+  let hlsLibraryPromise = null;
+
+  function ensureHlsLibrary() {
+    if (window.Hls) {
+      return Promise.resolve(window.Hls);
+    }
+    if (hlsLibraryPromise) {
+      return hlsLibraryPromise;
+    }
+    hlsLibraryPromise = new Promise((resolve, reject) => {
+      if (!HLS_SOURCE) {
+        reject(new Error("адрес hls.js не задан"));
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = HLS_SOURCE;
+      script.async = true;
+      script.onload = () => {
+        if (window.Hls) {
+          resolve(window.Hls);
+        } else {
+          reject(new Error("hls.js не инициализировался"));
+        }
+      };
+      script.onerror = () => {
+        reject(new Error("hls.js не загрузился"));
+      };
+      document.head.appendChild(script);
+    }).catch((error) => {
+      // Неудачную загрузку не кэшируем: следующая попытка начнёт заново.
+      hlsLibraryPromise = null;
+      throw error;
+    });
+    return hlsLibraryPromise;
+  }
+
+  // Интернет-поток: сервер комнаты сам раздаёт его всем участникам.
+  function cinemaIsInternetSource(source) {
+    return Boolean(
+      source && source.url && String(source.provider || "") === "internet"
+    );
+  }
+
+  function cinemaIsLeader() {
+    return Boolean(
+      state.cinemaLeaderId &&
+        state.peerId &&
+        state.cinemaLeaderId === state.peerId
+    );
+  }
+
+  // Зритель интернет-потока не управляет просмотром: команды ведущего главнее.
+  function cinemaIsLockedViewer() {
+    return cinemaIsInternetSource(state.cinemaSource) && !cinemaIsLeader();
+  }
+
+  // Защита от эха: удалённое действие не должно рассылаться обратно как своё.
+  function cinemaMarkRemoteApply(windowMs) {
+    state.cinemaApplyUntil = Date.now() + (Number(windowMs) || CINEMA_APPLY_WINDOW);
+  }
+
+  function cinemaRemoteWindowOpen() {
+    return Date.now() < (state.cinemaApplyUntil || 0);
+  }
+
+  function updateCinemaRoleUi() {
+    const locked = cinemaIsLockedViewer();
+    // Гость, открывший комнату в браузере, фильмом не управляет: у него остаются
+    // только просмотр, «На весь экран» и сворачивание кинозала.
+    const guestViewer = !roomHost();
+    if (ui.cinemaSourceWrap) {
+      ui.cinemaSourceWrap.hidden = guestViewer;
+    }
+    if (ui.cinemaNow) {
+      ui.cinemaNow.hidden = guestViewer;
+    }
+    if (ui.cinemaEmpty) {
+      ui.cinemaEmpty.textContent = guestViewer
+        ? "Хост ещё не включил фильм — ждите начала показа."
+        : state.androidShell
+          ? "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
+          : "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм.";
+    }
+    const video = ui.cinemaVideo;
+    if (video) {
+      // У зрителя интернет-потока и у гостя из браузера нет своих паузы и перемотки.
+      video.controls = !locked && !guestViewer;
+      video.classList.toggle("is-viewer", locked || guestViewer);
+    }
+    if (ui.cinemaUrlInput) {
+      ui.cinemaUrlInput.disabled = locked || guestViewer;
+    }
+    if (ui.cinemaLoadBtn) {
+      ui.cinemaLoadBtn.hidden = locked || guestViewer;
+    }
+    if (ui.cinemaFileBtn) {
+      // Файл с диска выбирается только на компьютере: на телефоне кинозал
+      // работает по ссылке, а в браузерном гостевом виде кнопки нет вовсе.
+      ui.cinemaFileBtn.hidden = locked || guestViewer || state.mobile;
+    }
+    if (ui.cinemaVolumeWrap) {
+      ui.cinemaVolumeWrap.hidden = !state.cinemaSource.url;
+    }
+    if (ui.cinemaStopBtn) {
+      // Кнопка «Завершить просмотр» нужна, когда фильм уже включён.
+      ui.cinemaStopBtn.hidden = !state.cinemaSource.url || guestViewer;
+      ui.cinemaStopBtn.title = cinemaIsLeader()
+        ? "Остановить фильм у всех участников комнаты"
+        : "Выйти из просмотра (фильм останется у остальных)";
+      const label = ui.cinemaStopBtn.querySelector("span");
+      if (label) {
+        label.textContent = cinemaIsLeader() ? "Завершить для всех" : "Выйти из просмотра";
+      }
+    }
+  }
+
+  // Все участники играют один и тот же поток через сервер комнаты:
+  // так работают подписанные CDN-ссылки и CORS у HLS-сегментов.
+  function cinemaStreamUrl(source) {
+    const url = String((source && source.url) || "");
+    if (!url) {
+      return "";
+    }
+    if (cinemaIsInternetSource(source)) {
+      return `/api/cinema/proxy?url=${encodeURIComponent(url)}`;
+    }
+    const fileId = String((source && source.fileId) || "");
+    if (String((source && source.provider) || "") === "room" && fileId) {
+      // Свой файл играем прямо со своего сервера: у ведущего не будет ни
+      // петли NAT, ни прокси через самоподписанный сертификат.
+      const localUrl = String((source && source.localUrl) || "");
+      if (localUrl && isSameOriginUrl(localUrl)) {
+        return localUrl;
+      }
+      // Фильм с компьютера участника: адрес раздатчика знает сервер комнаты.
+      return cinemaPlayableUrl(fileUrl(fileId, "stream"));
+    }
+    // Совместимость со старыми сборками (до 3.2.1): они присылали localUrl.
+    return cinemaPlayableUrl(roomUrl((source && source.localUrl) || url));
+  }
+
+  // Ссылка на страницу превращается в прямой поток на сервере (yt-dlp).
+  async function resolveCinemaStream(source) {
+    if (!source || !source.url) {
+      return null;
+    }
+    if (!cinemaIsInternetSource(source)) {
+      return source;
+    }
+    setCinemaStatus("Готовлю поток по ссылке…");
+    let payload = null;
+    try {
+      const response = await fetch("/api/cinema/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: source.link || source.url }),
+      });
+      payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
+      }
+    } catch (error) {
+      setCinemaStatus("");
+      showToast(
+        `Не удалось открыть ссылку: ${(error && error.message) || "ошибка"}`
+      );
+      return null;
+    }
+    if (!payload || !payload.url) {
+      setCinemaStatus("");
+      showToast("Площадка не отдала прямой поток видео");
+      return null;
+    }
+    return {
+      kind: payload.kind || "video",
+      provider: "internet",
+      url: String(payload.url),
+      link: source.link || source.url,
+      title: payload.title || source.title || "Видео по ссылке",
+    };
+  }
+
+  // Ждём готовности медиа вместо фиксированной паузы: HLS отдаёт метаданные
+  // позже 700 мс, из-за чего зритель раньше начинал фильм с нуля.
+  function seekWhenReady(video, time, onReady) {
+    const target = Math.max(0, Number(time) || 0);
+    let done = false;
+    const finish = () => {
+      if (done) {
+        return;
+      }
+      done = true;
+      window.clearTimeout(timer);
+      video.removeEventListener("loadedmetadata", finish);
+      video.removeEventListener("canplay", finish);
+      if (target > 0) {
+        try {
+          video.currentTime = target;
+        } catch (error) {
+          /* метаданные ещё не готовы */
+        }
+      }
+      if (typeof onReady === "function") {
+        onReady();
+      }
+    };
+    const timer = window.setTimeout(finish, CINEMA_SEEK_TIMEOUT);
+    video.addEventListener("loadedmetadata", finish);
+    video.addEventListener("canplay", finish);
+    if (video.readyState >= 1) {
+      window.setTimeout(finish, 0);
+    }
+  }
+
+  function clearCinemaSource(options) {
+    const opts = options || {};
+    destroyCinemaHls();
+    cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+    const video = ui.cinemaVideo;
+    if (video) {
+      try {
+        video.pause();
+      } catch (error) {
+        /* видео ещё не загружено */
+      }
+      video.removeAttribute("src");
+      video.srcObject = null;
+      try {
+        video.load();
+      } catch (error) {
+        /* пустой источник */
+      }
+      video.hidden = true;
+      video.playbackRate = 1;
+      video.muted = false;
+    }
+    if (ui.cinemaEmpty) {
+      ui.cinemaEmpty.hidden = false;
+    }
+    if (ui.cinemaWaiting) {
+      ui.cinemaWaiting.hidden = true;
+    }
+    state.cinemaSource = { kind: "", provider: "", url: "", link: "", title: "" };
+    state.cinemaClock = null;
+    state.cinemaWaiting = false;
+    state.cinemaLeaderId = null;
+    state.cinemaLeaderName = "";
+    updateCinemaRoleUi();
+    updateCinemaNow();
+    if (!opts.silent) {
+      setCinemaStatus("Источник не выбран. Вставьте ссылку или выберите файл с ПК.");
+    }
+  }
+
+  // Источник применяется и у ведущего, и у зрителей: играет один и тот же поток.
+  function applyCinemaSource(source, options) {
+    const opts = options || {};
+    const video = ui.cinemaVideo;
+    if (!video || !source || !source.url) {
+      return false;
+    }
+    destroyCinemaHls();
+    cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+    try {
+      video.pause();
+    } catch (error) {
+      /* видео ещё не загружено */
+    }
+    video.removeAttribute("src");
+    video.srcObject = null;
+    try {
+      video.load();
+    } catch (error) {
+      /* пустой источник */
+    }
+    if (ui.cinemaEmpty) {
+      ui.cinemaEmpty.hidden = true;
+    }
+    if (ui.cinemaWaiting) {
+      ui.cinemaWaiting.hidden = true;
+    }
+    state.cinemaWaiting = false;
+    state.cinemaSource = {
+      kind: source.kind || "video",
+      provider: source.provider || "",
+      fileId: source.fileId || "",
+      url: source.url,
+      link: source.link || (source.provider === "room" ? "" : source.url),
+      localUrl: source.localUrl || "",
+      title: source.title || "Видео",
+    };
+    updateCinemaNow();
+    updateCinemaRoleUi();
+    if (ui.cinemaUrlInput) {
+      ui.cinemaUrlInput.value = state.cinemaSource.link;
+    }
+    video.hidden = false;
+    video.playbackRate = 1;
+    video.muted = false;
+    const url = cinemaStreamUrl(state.cinemaSource);
+    const startAt = Math.max(0, Number(opts.time) || 0);
+    const start = () => {
+      if (opts.autoplay) {
+        tryPlayRemote(video);
+      }
+    };
+    if (state.cinemaSource.kind === "hls") {
+      let HlsClass = window.Hls;
+      if (!HlsClass) {
+        // Первый HLS-поток: подгружаем hls.js и повторяем применение источника.
+        setCinemaStatus("Загружаю HLS-плеер…");
+        ensureHlsLibrary()
+          .then(() => {
+            if (
+              state.cinemaSource.kind === "hls" &&
+              state.cinemaSource.url === source.url &&
+              ui.cinemaVideo &&
+              !ui.cinemaVideo.src
+            ) {
+              applyCinemaSource(source, opts);
+            }
+          })
+          .catch((error) => {
+            setCinemaStatus(
+              "HLS-плеер не загрузился: " +
+                String((error && error.message) || error || "ошибка")
+            );
+            clientLog("hls.js: " + String((error && error.message) || error || ""));
+          });
+        return true;
+      }
+      HlsClass = window.Hls;
+      if (typeof HlsClass.isSupported === "function" && HlsClass.isSupported()) {
+        const hls = new HlsClass({ enableWorker: true, lowLatencyMode: false });
+        state.cinemaHls = hls;
+        setCinemaStatus("Загружаю HLS-поток…");
+        hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
+          seekWhenReady(video, startAt, start);
+        });
+        hls.on(HlsClass.Events.ERROR, (event, data) => {
+          if (!data || !data.fatal) {
+            return;
+          }
+          destroyCinemaHls();
+          setCinemaStatus(
+            "HLS-поток не открылся: проверьте ссылку и доступность канала."
+          );
+        });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        return true;
+      }
+    }
+    video.src = url;
+    video.load();
+    seekWhenReady(video, startAt, start);
+    return true;
+  }
+
+  // Автозапуск браузер часто запрещает: тогда включаем беззвучно и просим
+  // нажать кнопку звука, вместо того чтобы показывать чёрный экран.
+  function tryPlayRemote(video, options) {
+    const opts = options || {};
+    const attempt = video.play();
+    if (!attempt || typeof attempt.then !== "function") {
+      return;
+    }
+    attempt.then(
+      () => {
+        if (opts.onOk) {
+          opts.onOk();
+        }
+      },
+      (error) => {
+        if (error && error.name === "NotAllowedError") {
+          video.muted = true;
+          state.cinemaVolume = 0;
+          if (ui.cinemaVolume) {
+            ui.cinemaVolume.value = "0";
+          }
+          const muted = video.play();
+          if (muted && typeof muted.catch === "function") {
+            muted.catch(() => {});
+          }
+          if (ui.cinemaVolumeWrap) {
+            ui.cinemaVolumeWrap.hidden = false;
+          }
+          setCinemaStatus("Звук выключен браузером — поднимите громкость на панели.");
+          flashCinema("🔊 Поднимите громкость на панели кинозала");
+          return;
+        }
+        setCinemaStatus("Нажмите Play, чтобы присоединиться к просмотру.");
+      }
+    );
+  }
+
+  // Ведущий включает фильм: сервер разбирает ссылку, всем уходит один поток.
+  async function loadCinemaSource(raw, options) {
+    const opts = options || {};
+    if (!state.inCall) {
+      showToast("Кинозал доступен внутри звонка");
+      return false;
+    }
+    // Источник может прийти готовым объектом (файл с ПК): detectCinemaSource
+    // понимает только ссылку и от объекта вернул бы null — фильм не включался.
+    const base =
+      opts.source || (raw && typeof raw === "object" ? raw : detectCinemaSource(raw));
+    if (!base) {
+      showToast("Нужна ссылка вида https://… или файл с ПК");
+      return false;
+    }
+    const source = await resolveCinemaStream(base);
+    if (!source) {
+      return false;
+    }
+    const time = Math.max(0, Number(opts.time) || 0);
+    const paused = Boolean(opts.paused);
+    state.cinemaLeaderId = state.peerId || state.cinemaLeaderId;
+    state.cinemaLeaderName = state.name;
+    if (!state.cinemaOpen) {
+      openCinema();
+    }
+    applyCinemaSource(source, { time, autoplay: !paused });
+    cinemaSetClock(time, !paused);
+    sendCinemaMessage({
+      type: "cinema_load",
+      source: {
+        kind: source.kind,
+        provider: source.provider,
+        fileId: source.fileId || "",
+        url: source.url,
+        link: source.link,
+        title: source.title,
+      },
+      time,
+      paused,
+    });
+    startCinemaHeartbeat();
+    setCinemaStatus(
+      `Смотрят все: «${source.title}». Пауза и перемотка синхронны у участников.`
+    );
+    flashCinema(`[${state.name}] включил «${source.title}»`);
+    return true;
+  }
+
+  function onCinemaStop(message) {
+    const author = cinemaAuthor(message);
+    stopCinemaHeartbeat();
+    clearCinemaSource({ silent: true });
+    setCinemaStatus("Просмотр остановлен. Вставьте новую ссылку или выберите файл.");
+    if (message && message.fromName) {
+      flashCinema(`[${author}] остановил просмотр`);
+    }
+  }
+
+  // Ведущий каждые 2 с присылает точное время: зрители не расходятся.
+  function startCinemaHeartbeat() {
+    stopCinemaHeartbeat();
+    cinemaHeartbeatTimer = window.setInterval(() => {
+      const video = ui.cinemaVideo;
+      if (!state.inCall || !video || !state.cinemaSource.url || !cinemaIsLeader()) {
+        return;
+      }
+      if (!state.cinemaOpen) {
+        return;
+      }
+      sendCinemaMessage({
+        type: "cinema_sync",
+        action: "heartbeat",
+        time: Math.max(0, video.currentTime || 0),
+        paused: Boolean(video.paused),
+      });
+    }, CINEMA_HEARTBEAT_INTERVAL);
+  }
+
+  function stopCinemaHeartbeat() {
+    if (cinemaHeartbeatTimer) {
+      window.clearInterval(cinemaHeartbeatTimer);
+      cinemaHeartbeatTimer = 0;
+    }
+  }
+
+  // Управление доступно ведущему; попытка зрителя вернуть время вызывает сверку.
+  function broadcastCinemaAction(action) {
+    const video = ui.cinemaVideo;
+    if (!state.inCall || !video || !state.cinemaSource.url) {
+      return;
+    }
+    if (cinemaRemoteWindowOpen()) {
+      return;
+    }
+    if (!cinemaIsLeader()) {
+      const expected = cinemaExpectedTime();
+      if (expected !== null && Math.abs((video.currentTime || 0) - expected) > 0.4) {
+        try {
+          video.currentTime = Math.max(0, expected);
+        } catch (error) {
+          /* метаданные ещё не готовы */
+        }
+        flashCinema("Управляет ведущий: пауза и перемотка синхронны у всех");
+      }
+      return;
+    }
+    const paused =
+      action === "pause" ? true : action === "play" ? false : video.paused;
+    cinemaSetClock(video.currentTime || 0, !paused);
+    sendCinemaMessage({
+      type: "cinema_sync",
+      action,
+      time: Math.max(0, video.currentTime || 0),
+      paused,
+    });
+  }
+
+  function onCinemaLoad(message) {
+    const source = message && message.source;
+    if (!source || !source.url) {
+      return;
+    }
+    const time = Math.max(0, Number(message.time) || 0);
+    const paused = Boolean(message.paused);
+    const author = cinemaAuthor(message);
+    const leaderId = (message && message.from) || null;
+    if (leaderId) {
+      state.cinemaLeaderId = leaderId;
+    }
+    state.cinemaLeaderName = author;
+    cinemaSetClock(time, !paused);
+    if (!state.cinemaOpen) {
+      state.cinemaPending = {
+        type: "cinema_load",
+        source,
+        time,
+        paused,
+        fromName: author,
+        from: leaderId,
+      };
+      showToast(
+        `[${author}] включил «${source.title || "видео"}» — откройте «Кинозал», чтобы смотреть`
+      );
+      return;
+    }
+    applyCinemaSource(source, { time, autoplay: !paused });
+    setCinemaStatus(
+      `Смотрит [${author}]: «${source.title || "видео"}». Управляет ведущий.`
+    );
+    flashCinema(`[${author}] включил «${source.title || "видео"}»`);
+  }
+
+  function onCinemaSync(message) {
+    if (!message) {
+      return;
+    }
+    const action = String(message.action || "");
+    if (
+      action !== "play" &&
+      action !== "pause" &&
+      action !== "seek" &&
+      action !== "heartbeat"
+    ) {
+      return;
+    }
+    const from = (message && message.from) || "";
+    if (from && state.peerId && from === state.peerId) {
+      // Собственный отзвук: своё время уже применено локально.
+      return;
+    }
+    if (from && state.cinemaLeaderId && from !== state.cinemaLeaderId) {
+      // Слушаем только того, кто включил фильм.
+      return;
+    }
+    const time = Math.max(0, Number(message.time) || 0);
+    const paused =
+      action === "pause" ? true : action === "play" ? false : Boolean(message.paused);
+    cinemaSetClock(time, !paused);
+    if (!state.cinemaSource.url) {
+      // Фильм ещё не открыт: держим ожидающий источник в актуальном состоянии.
+      if (state.cinemaPending && state.cinemaPending.source) {
+        state.cinemaPending.time = time;
+        state.cinemaPending.paused = paused;
+      }
+      return;
+    }
+    if (!state.cinemaOpen || cinemaRemoteWindowOpen()) {
+      return;
+    }
+    const video = ui.cinemaVideo;
+    if (!video) {
+      return;
+    }
+    if (video.readyState < 1) {
+      seekWhenReady(video, time, () => {
+        if (!paused) {
+          tryPlayRemote(video);
+        }
+      });
+    } else {
+      if (Math.abs((video.currentTime || 0) - time) > 0.4) {
+        try {
+          video.currentTime = time;
+        } catch (error) {
+          /* метаданные ещё не готовы */
+        }
+      }
+      if (paused) {
+        if (!video.paused) {
+          try {
+            video.pause();
+          } catch (error) {
+            /* видео ещё не загружено */
+          }
+        }
+      } else if (video.paused) {
+        tryPlayRemote(video);
+      }
+    }
+    if (action !== "heartbeat") {
+      flashCinema(describeCinemaAction(message));
+    }
+  }
+
+  // Ведущий завершает просмотр для всех, зритель просто выходит локально.
+  async function finishCinemaViewing() {
+    if (!state.cinemaSource.url) {
+      setCinemaStatus("Просмотр ещё не начат.");
+      return false;
+    }
+    if (cinemaIsLeader()) {
+      stopCinemaHeartbeat();
+      sendCinemaMessage({ type: "cinema_stop" });
+      clearCinemaSource({ silent: true });
+      setCinemaStatus("Просмотр завершён. Вставьте новую ссылку или выберите файл.");
+      flashCinema("Вы завершили просмотр для всех участников");
+      return true;
+    }
+    clearCinemaSource({ silent: true });
+    setCinemaStatus("Вы вышли из просмотра. Кинозал вернулся в исходное состояние.");
+    flashCinema("Вы вышли из просмотра");
+    return true;
+  }
+
+  // Догоняем общие часы: рывок при большом расхождении, плавно при малом.
+  function cinemaResyncToClock(limit) {
+    const video = ui.cinemaVideo;
+    const clock = state.cinemaClock;
+    const expected = cinemaExpectedTime();
+    if (!video || !clock || expected === null || video.readyState < 2) {
+      return;
+    }
+    const drift = (video.currentTime || 0) - expected;
+    if (Math.abs(drift) > Math.max(limit, 3)) {
+      try {
+        video.currentTime = Math.max(0, expected);
+      } catch (error) {
+        /* метаданные ещё не готовы */
+      }
+      video.playbackRate = 1;
+    } else if (Math.abs(drift) > limit) {
+      video.playbackRate = drift < 0 ? 1.08 : 0.94;
+      window.setTimeout(() => {
+        if (ui.cinemaVideo) {
+          ui.cinemaVideo.playbackRate = 1;
+        }
+      }, 4000);
+    }
+    if (clock.playing && video.paused) {
+      tryPlayRemote(video);
+    } else if (!clock.playing && !video.paused) {
+      try {
+        video.pause();
+      } catch (error) {
+        /* видео ещё не загружено */
+      }
+    }
+  }
+
+  function cinemaDriftTick() {
+    if (!state.cinemaOpen || !state.cinemaSource.url || !state.cinemaClock) {
+      return;
+    }
+    if (state.cinemaWaiting || cinemaRemoteWindowOpen()) {
+      return;
+    }
+    if (cinemaIsInternetSource(state.cinemaSource)) {
+      if (cinemaIsLeader()) {
+        // Время ведущего — эталон, догонять некого.
+        return;
+      }
+      cinemaResyncToClock(CINEMA_INTERNET_DRIFT_LIMIT);
+      return;
+    }
+    cinemaResyncToClock(CINEMA_DRIFT_LIMIT);
+  }
+
+  function openCinema() {
+    if (!state.inCall) {
+      showToast("Кинозал доступен внутри звонка");
+      return;
+    }
+    if (!state.cinemaOpen) {
+      closeStage();
+      state.cinemaOpen = true;
+      if (ui.callMain) {
+        ui.callMain.classList.add("is-cinema");
+      }
+      if (ui.cinemaPanel) {
+        ui.cinemaPanel.classList.add("is-open");
+        ui.cinemaPanel.setAttribute("aria-hidden", "false");
+      }
+      if (ui.cinemaToggleBtn) {
+        ui.cinemaToggleBtn.classList.add("is-active");
+      }
+      window.clearInterval(cinemaDriftTimer);
+      cinemaDriftTimer = window.setInterval(cinemaDriftTick, CINEMA_CHECK_INTERVAL);
+      const pending = state.cinemaPending;
+      state.cinemaPending = null;
+      if (pending) {
+        window.setTimeout(() => onCinemaLoad(pending), 120);
+      }
+      if (cinemaIsLeader() && state.cinemaSource.url) {
+        startCinemaHeartbeat();
+      }
+    }
+    if (ui.cinemaUrlInput && !ui.cinemaUrlInput.value && state.cinemaSource.link) {
+      ui.cinemaUrlInput.value = state.cinemaSource.link;
+    }
+    updateCinemaRoleUi();
+    collapseChatForWorkspace();
+  }
+
+  function closeCinema() {
+    state.cinemaOpen = false;
+    window.clearInterval(cinemaDriftTimer);
+    cinemaDriftTimer = 0;
+    if (ui.callMain) {
+      ui.callMain.classList.remove("is-cinema");
+    }
+    if (ui.cinemaPanel) {
+      ui.cinemaPanel.classList.remove("is-open");
+      ui.cinemaPanel.setAttribute("aria-hidden", "true");
+    }
+    if (ui.cinemaToggleBtn) {
+      ui.cinemaToggleBtn.classList.remove("is-active");
+    }
+    const video = ui.cinemaVideo;
+    if (video && !video.paused) {
+      // Пауза при сворачивании не должна рассылаться как команда всем.
+      cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+      video.pause();
+    }
+    if (state.cinemaFullscreen) {
+      exitCinemaFullscreen();
+    }
+    restoreChatAfterWorkspace();
+  }
+
+  function toggleCinema() {
+    if (state.cinemaOpen) {
+      closeCinema();
+    } else {
+      openCinema();
+    }
+  }
+  function updateCinemaFullscreenButton() {
+    const on = Boolean(state.cinemaFullscreen);
+    if (ui.cinemaPanel) {
+      ui.cinemaPanel.classList.toggle("is-fullscreen", on);
+    }
+    if (document.body) {
+      document.body.classList.toggle("is-cinema-fullscreen", on);
+    }
+    if (ui.cinemaFullscreenLabel) {
+      ui.cinemaFullscreenLabel.textContent = on ? "Обычный размер" : "На весь экран";
+    }
+    if (ui.cinemaFullscreenBtn) {
+      ui.cinemaFullscreenBtn.title = on ? "Вернуть окно (F)" : "На весь экран (F)";
+    }
+  }
+
+  // Нативный полноэкранный режим окна Windows через pywebview.
+  async function desktopSetFullscreen(on) {
+    const api = desktopFullscreenApi();
+    if (!api) {
+      return null;
+    }
+    try {
+      let value = null;
+      if (typeof api.set_fullscreen === "function") {
+        value = await api.set_fullscreen(Boolean(on));
+      } else {
+        value = await api.toggle_fullscreen();
+      }
+      state.appFullscreen = Boolean(value);
+      updateFullscreenButton();
+      return state.appFullscreen;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  async function enterCinemaFullscreen() {
+    if (!state.inCall) {
+      showToast("Кинозал доступен внутри звонка");
+      return false;
+    }
+    if (!state.cinemaOpen) {
+      openCinema();
+    }
+    if (state.cinemaFullscreen) {
+      updateCinemaFullscreenButton();
+      return true;
+    }
+    state.cinemaFullscreen = true;
+    updateCinemaFullscreenButton();
+    // Нативное окно Windows: убираем рамку и панель задач.
+    const native = await desktopSetFullscreen(true);
+    if (native !== null) {
+      return true;
+    }
+    // Браузер: разворачиваем сам контейнер кинозала на весь монитор.
+    const element = ui.cinemaPanel || document.documentElement;
+    const request =
+      element.requestFullscreen ||
+      element.webkitRequestFullscreen ||
+      element.msRequestFullscreen;
+    if (request) {
+      try {
+        await request.call(element);
+        return true;
+      } catch (error) {
+        /* попробуем развернуть сам видеоплеер */
+      }
+    }
+    const video = ui.cinemaVideo;
+    if (video && typeof video.webkitEnterFullscreen === "function") {
+      try {
+        video.webkitEnterFullscreen();
+        return true;
+      } catch (error) {
+        /* iPhone не разрешил полноэкранный режим */
+      }
+    }
+    showToast("Полноэкранный режим недоступен — кинозал развёрнут внутри окна");
+    return state.cinemaFullscreen;
+  }
+
+  async function exitCinemaFullscreen() {
+    if (!state.cinemaFullscreen) {
+      updateCinemaFullscreenButton();
+      return false;
+    }
+    state.cinemaFullscreen = false;
+    updateCinemaFullscreenButton();
+    const native = await desktopSetFullscreen(false);
+    if (native !== null) {
+      return false;
+    }
+    try {
+      if (document.fullscreenElement) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          document.webkitExitFullscreen();
+        }
+      }
+    } catch (error) {
+      /* уже вышли */
+    }
+    return false;
+  }
+
+  function toggleCinemaFullscreen() {
+    return state.cinemaFullscreen ? exitCinemaFullscreen() : enterCinemaFullscreen();
+  }
+
+  function buildMediaUrl(fileId) {
+    const url = fileUrl(fileId, "stream");
+    if (url) {
+      return url;
+    }
+    // Устаревший путь: мини-раздатчик 8001 на компьютере отправителя.
+    const host = shareHost();
+    if (!host || !state.sharePort || !fileId) {
+      return "";
+    }
+    // IPv6-адрес в ссылке — в квадратных скобках, IPv4 остаётся как есть.
+    return `https://${hostForUrl(host)}:${state.sharePort}/media/${encodeURIComponent(fileId)}`;
+  }
+
+  async function registerCinemaFile(path, name) {
+    setCinemaStatus("Готовлю файл к раздаче…");
+    let payload = null;
+    try {
+      const response = await fetch("/api/files/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, name: name || "" }),
+      });
+      payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
+      }
+    } catch (error) {
+      setCinemaStatus("");
+      showToast(`Не удалось открыть файл: ${(error && error.message) || "ошибка"}`);
+      return false;
+    }
+    state.sharePort = Number(payload && payload.sharePort) || state.sharePort;
+    state.roomPort = Number(payload && payload.roomPort) || state.roomPort;
+    announceCinemaFile(payload);
+    const url = buildMediaUrl(payload.fileId);
+    if (!url) {
+      setCinemaStatus("");
+      showToast("Сервер комнаты не выдал ссылку на видео");
+      return false;
+    }
+    const source = {
+      kind: "video",
+      provider: "room",
+      fileId: payload.fileId,
+      url,
+      localUrl: `/api/files/${encodeURIComponent(payload.fileId)}/stream`,
+      title: payload.name || name || "Локальный файл",
+    };
+    return loadCinemaSource(source, { source });
+  }
+
+  async function uploadCinemaFile(file) {
+    if (!file) {
+      return false;
+    }
+    setCinemaStatus("Готовлю файл к раздаче…");
+    let payload = null;
+    try {
+      const query = `name=${encodeURIComponent(file.name || "video")}`;
+      const response = await fetch(`/api/files/upload?${query}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
+      }
+    } catch (error) {
+      setCinemaStatus("");
+      showToast(`Не удалось загрузить видео: ${(error && error.message) || "ошибка"}`);
+      return false;
+    }
+    state.sharePort = Number(payload && payload.sharePort) || state.sharePort;
+    state.roomPort = Number(payload && payload.roomPort) || state.roomPort;
+    announceCinemaFile(payload);
+    const url = buildMediaUrl(payload.fileId);
+    if (!url) {
+      setCinemaStatus("");
+      showToast("Сервер комнаты не выдал ссылку на видео");
+      return false;
+    }
+    const source = {
+      kind: "video",
+      provider: "room",
+      fileId: payload.fileId,
+      url,
+      localUrl: `/api/files/${encodeURIComponent(payload.fileId)}/stream`,
+      title: payload.name || file.name || "Локальный файл",
+    };
+    return loadCinemaSource(source, { source });
+  }
+  async function pickCinemaFile() {
+    if (!state.inCall) {
+      showToast("Кинозал доступен внутри звонка");
+      return;
+    }
+    const api = desktopApi();
+    if (api && typeof api.pick_file === "function") {
+      let picked = null;
+      try {
+        picked = await api.pick_file();
+      } catch (error) {
+        picked = null;
+      }
+      const path = normalizePickedPath(picked);
+      if (!path) {
+        return;
+      }
+      await registerCinemaFile(path, "");
+      return;
+    }
+    if (ui.cinemaFileInput) {
+      ui.cinemaFileInput.click();
+    } else {
+      showToast("Выбор файлов недоступен в этом окне");
+    }
+  }
+
+  async function loadCinemaFromInput() {
+    if (!state.inCall) {
+      showToast("Кинозал доступен внутри звонка");
+      return;
+    }
+    if (cinemaIsLockedViewer()) {
+      showToast(
+        `Фильм включил ${state.cinemaLeaderName || "ведущий"} — смотреть можно, менять нельзя`
+      );
+      return;
+    }
+    const raw = ui.cinemaUrlInput ? ui.cinemaUrlInput.value.trim() : "";
+    if (!raw) {
+      showToast("Вставьте ссылку на видео");
+      if (ui.cinemaUrlInput) {
+        ui.cinemaUrlInput.focus();
+      }
+      return;
+    }
+    if (ui.cinemaWaiting) {
+      ui.cinemaWaiting.hidden = false;
+    }
+    const opened = await loadCinemaSource(raw, {});
+    if (ui.cinemaWaiting) {
+      ui.cinemaWaiting.hidden = true;
+    }
+    if (opened) {
+      showToast("Фильм включён для всех участников комнаты");
+    }
+  }
+
+  function setupCinema() {
+    if (ui.cinemaToggleBtn) {
+      ui.cinemaToggleBtn.addEventListener("click", toggleCinema);
+    }
+    if (ui.cinemaCloseBtn) {
+      ui.cinemaCloseBtn.addEventListener("click", closeCinema);
+    }
+    if (ui.cinemaLoadBtn) {
+      ui.cinemaLoadBtn.addEventListener("click", loadCinemaFromInput);
+    }
+    if (ui.cinemaUrlInput) {
+      ui.cinemaUrlInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          loadCinemaFromInput();
+        }
+      });
+    }
+    if (ui.cinemaFileBtn) {
+      ui.cinemaFileBtn.addEventListener("click", pickCinemaFile);
+    }
+    if (ui.cinemaFileInput) {
+      ui.cinemaFileInput.addEventListener("change", async () => {
+        const file = ui.cinemaFileInput.files && ui.cinemaFileInput.files[0];
+        ui.cinemaFileInput.value = "";
+        if (file) {
+          await uploadCinemaFile(file);
+        }
+      });
+    }
+    if (ui.cinemaFullscreenBtn) {
+      ui.cinemaFullscreenBtn.addEventListener("click", toggleCinemaFullscreen);
+    }
+    if (ui.cinemaStopBtn) {
+      ui.cinemaStopBtn.addEventListener("click", () => {
+        finishCinemaViewing();
+      });
+    }
+    if (ui.cinemaVolume) {
+      let stored = 1;
+      try {
+        const raw = window.localStorage.getItem("garnyds.cinema.volume");
+        if (raw !== null && raw !== "") {
+          stored = Number(raw);
+        }
+      } catch (error) {
+        stored = 1;
+      }
+      state.cinemaVolume = Math.max(0, Math.min(1, Number.isFinite(stored) ? stored : 1));
+      ui.cinemaVolume.value = String(state.cinemaVolume);
+      if (ui.cinemaVideo) {
+        ui.cinemaVideo.volume = state.cinemaVolume;
+      }
+      ui.cinemaVolume.addEventListener("input", () => {
+        state.cinemaVolume = Math.max(
+          0,
+          Math.min(1, Number(ui.cinemaVolume.value) || 0)
+        );
+        if (ui.cinemaVideo) {
+          ui.cinemaVideo.muted = false;
+          ui.cinemaVideo.volume = state.cinemaVolume;
+        }
+        try {
+          window.localStorage.setItem(
+            "garnyds.cinema.volume",
+            String(state.cinemaVolume)
+          );
+        } catch (error) {
+          /* приватный режим браузера может запрещать localStorage */
+        }
+      });
+    }
+    updateCinemaRoleUi();
+    const video = ui.cinemaVideo;
+    if (video) {
+      video.addEventListener("play", () => broadcastCinemaAction("play"));
+      video.addEventListener("pause", () => broadcastCinemaAction("pause"));
+      video.addEventListener("seeked", () => broadcastCinemaAction("seek"));
+      video.addEventListener("volumechange", () => {
+        state.cinemaVolume = video.muted ? 0 : video.volume;
+        if (ui.cinemaVolume) {
+          ui.cinemaVolume.value = String(state.cinemaVolume);
+        }
+      });
+      video.addEventListener("dblclick", () => toggleCinemaFullscreen());
+      video.addEventListener("error", () => {
+        if (!state.cinemaSource.url) {
+          return;
+        }
+        setCinemaStatus(cinemaErrorText(video));
+        clientLog(`кинозал: ошибка воспроизведения (${describeCinemaVideo(video)})`);
+      });
+      // Долгая пауза в загрузке — обычно недоступный источник или петля NAT:
+      // строка в журнале сразу показывает адрес потока и состояние сети.
+      video.addEventListener("stalled", () => {
+        clientLog(`кинозал: поток не идёт (${describeCinemaVideo(video)})`);
+      });
+    }
+    document.addEventListener("fullscreenchange", () => {
+      if (!state.cinemaFullscreen || desktopFullscreenApi()) {
+        return;
+      }
+      if (!document.fullscreenElement) {
+        state.cinemaFullscreen = false;
+        updateCinemaFullscreenButton();
+      }
+    });
+  }
+
+  // ------------------------------ Чат и файлы ------------------------------- //
+  const CHAT_TEXT_LIMIT = 2000;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  function desktopApi() {
+    return (window.pywebview && window.pywebview.api) || null;
+  }
+
+  function chatTimestamp(ts) {
+    const date = ts ? new Date(ts) : new Date();
+    return date.toLocaleTimeString("ru-RU", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function setChatStatus(text) {
+    if (ui.chatStatus) {
+      ui.chatStatus.textContent = text || "";
+    }
+  }
+
+  function iconNode(href) {
+    const icon = document.createElementNS(SVG_NS, "svg");
+    icon.setAttribute("class", "icon");
+    const use = document.createElementNS(SVG_NS, "use");
+    use.setAttribute("href", href);
+    icon.appendChild(use);
+    return icon;
+  }
+
+  // Кнопка «Через сервер»: хост копирует чужой файл к себе на диск, после чего
+  // ссылка отдаёт копию с сервера комнаты — быстро и без зависимости от того,
+  // доступен ли компьютер отправителя по сети. Каждый файл скачивается один раз.
+  async function pushFileToServer(file) {
+    if (!file || !file.fileId) {
+      return false;
+    }
+    if (!desktopApi()) {
+      showToast("Копия на сервере — только в окне программы GarnyDS");
+      return false;
+    }
+    setChatStatus(`Готовлю копию ${file.name || "файла"} на сервере…`);
+    try {
+      const response = await fetch("/api/files/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileId: file.fileId }),
+      });
+      let data = {};
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = {};
+      }
+      setChatStatus("");
+      if (!response.ok) {
+        const detail = String((data && data.detail) || `HTTP ${response.status}`);
+        showToast(`Копия не создана: ${detail}`);
+        return false;
+      }
+      showToast(`Копия готова: ${file.name || "файл"} раздаётся с сервера комнаты`);
+      refreshShareInfo().catch(() => {
+        /* список файлов обновится сам */
+      });
+      return true;
+    } catch (error) {
+      setChatStatus("");
+      showToast("Не удалось подготовить копию на сервере");
+      return false;
+    }
+  }
+
+  // --------------------- Прогресс передачи файлов в чате -------------------- //
+  // Карточка файла показывает реальный прогресс: сколько байт уже прошло из
+  // известного размера. Реестр живёт по fileId (скачивание) и по имени — до
+  // получения fileId (отправка), чтобы полоса обновлялась сразу.
+  const chatFileTransfers = new Map();
+
+  function chatFileKey(file) {
+    if (!file) {
+      return "";
+    }
+    const id = String(file.fileId || "").trim();
+    if (id) {
+      return "id:" + id;
+    }
+    const name = String(file.name || "").trim();
+    const size = Number(file.size) || 0;
+    return name ? "name:" + name + ":" + size : "";
+  }
+
+  function registerChatFileProgress(file, info) {
+    const key = chatFileKey(file);
+    if (!key) {
+      return null;
+    }
+    // Карточка после отправки приходит уже с fileId: если прогресс рисовался
+    // по имени файла, переиспользуем его — полоса не обнуляется.
+    const legacyName = String((info && info.name) || file.name || "").trim();
+    const legacySize = Number((info && info.size) || file.size) || 0;
+    const legacyKey = legacyName ? "name:" + legacyName + ":" + legacySize : "";
+    if (legacyKey && legacyKey !== key) {
+      const legacy = chatFileTransfers.get(legacyKey);
+      if (legacy) {
+        chatFileTransfers.delete(legacyKey);
+        chatFileTransfers.set(key, legacy);
+        return legacy.box;
+      }
+    }
+    const box = document.createElement("div");
+    box.className = "chat-file-progress";
+    box.hidden = true;
+    const track = document.createElement("div");
+    track.className = "chat-file-progress-track";
+    const fill = document.createElement("i");
+    track.appendChild(fill);
+    const text = document.createElement("span");
+    text.className = "chat-file-progress-text";
+    box.appendChild(track);
+    box.appendChild(text);
+    chatFileTransfers.set(key, {
+      name: (info && info.name) || "",
+      size: Number((info && info.size) || 0) || 0,
+      box: box,
+      fill: fill,
+      text: text,
+    });
+    return box;
+  }
+
+  function updateChatFileProgress(file, done, total, stage) {
+    const key = typeof file === "string" ? file : chatFileKey(file);
+    const entry = key ? chatFileTransfers.get(key) : null;
+    if (!entry) {
+      return;
+    }
+    const size = Number(total) || entry.size || 0;
+    const passed = Math.max(0, Number(done) || 0);
+    const percent = size ? Math.min(100, Math.floor((passed / size) * 100)) : 0;
+    entry.box.hidden = false;
+    entry.fill.style.width = (size ? percent : 0) + "%";
+    if (stage === "done") {
+      entry.box.classList.add("is-done");
+      entry.box.classList.remove("is-error");
+      entry.text.textContent = size ? humanSize(size) + " — передано" : "Передано";
+      return;
+    }
+    if (stage === "error") {
+      entry.box.classList.add("is-error");
+      entry.box.classList.remove("is-done");
+      entry.text.textContent = "Передача прервана";
+      return;
+    }
+    entry.box.classList.remove("is-done", "is-error");
+    entry.text.textContent = size
+      ? humanSize(passed) + " / " + humanSize(size) + " (" + percent + "%)"
+      : humanSize(passed) + " передано";
+  }
+
+  function clearChatFileProgress(file) {
+    const key = typeof file === "string" ? file : chatFileKey(file);
+    if (key) {
+      chatFileTransfers.delete(key);
+    }
+  }
+
+  function buildChatFileElement(file, own) {
+    const wrap = document.createElement("div");
+    wrap.className = "chat-file";
+    wrap.appendChild(iconNode("#i-files"));
+
+    const info = document.createElement("div");
+    info.className = "chat-file-info";
+    const name = document.createElement("span");
+    name.className = "chat-file-name";
+    name.textContent = file.name || "файл";
+    name.title = file.name || "файл";
+    const size = document.createElement("span");
+    size.className = "chat-file-size";
+    size.textContent = humanSize(file.size);
+    info.appendChild(name);
+    info.appendChild(size);
+    // Полоса прогресса: видна только когда файл реально передаётся.
+    const progress = registerChatFileProgress(file, {
+      name: file.name || "",
+      size: Number(file.size) || 0,
+    });
+    if (progress) {
+      info.appendChild(progress);
+    }
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-download";
+    button.title = own ? "Открыть папку загрузок" : "Скачать файл";
+    button.appendChild(iconNode("#i-download"));
+    const label = document.createElement("span");
+    label.textContent = own ? "Папка" : "Скачать";
+    button.appendChild(label);
+    button.addEventListener("click", () => downloadSharedFile(file, own));
+
+    wrap.appendChild(info);
+    wrap.appendChild(button);
+
+    // «Через сервер»: файл один раз копируется на этот компьютер, дальше
+    // скачивание идёт с сервера комнаты (выручает при закрытых портах).
+    if (!own && file.fileId) {
+      const relay = document.createElement("button");
+      relay.type = "button";
+      relay.className = "chat-download chat-relay";
+      relay.title =
+        "Скопировать файл на сервер комнаты: скачивание пойдёт с сервера";
+      relay.appendChild(iconNode("#i-files"));
+      const relayLabel = document.createElement("span");
+      relayLabel.textContent = "Через сервер";
+      relay.appendChild(relayLabel);
+      relay.addEventListener("click", () => {
+        pushFileToServer(file);
+      });
+      wrap.appendChild(relay);
+    }
+    return wrap;
+  }
+  function appendChatLine(options) {
+    if (!ui.chatLog) {
+      return null;
+    }
+    const opts = options || {};
+    const line = document.createElement("div");
+    line.className = "chat-line";
+    if (opts.own) {
+      line.classList.add("is-own");
+    }
+    if (opts.file) {
+      line.classList.add("is-file");
+    }
+    line.dataset.kind = opts.file ? "file" : "text";
+    if (opts.file) {
+      line.__chatFile = opts.file;
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    const author = document.createElement("span");
+    author.className = "chat-author";
+    author.textContent = cleanName(opts.author || (opts.own ? state.name : ""));
+    const time = document.createElement("span");
+    time.className = "chat-time";
+    time.textContent = chatTimestamp(opts.ts);
+    meta.appendChild(author);
+    meta.appendChild(time);
+    line.appendChild(meta);
+
+    if (opts.file) {
+      line.appendChild(buildChatFileElement(opts.file, Boolean(opts.own)));
+    } else {
+      const text = document.createElement("div");
+      text.className = "chat-text";
+      text.textContent = opts.text || "";
+      line.appendChild(text);
+    }
+
+    if (ui.chatEmpty) {
+      ui.chatEmpty.hidden = true;
+    }
+    ui.chatLog.appendChild(line);
+    // Список сообщений не растёт бесконечно: длинный чат держит в памяти
+    // сотни узлов и карточек файлов, а прокрутить дальше сотни сообщений
+    // назад всё равно никто не станет.
+    while (ui.chatLog.children.length > PERF_CHAT_LIMIT) {
+      const first = ui.chatLog.firstElementChild;
+      if (!first || first === ui.chatEmpty) {
+        break;
+      }
+      first.remove();
+    }
+    ui.chatLog.scrollTop = ui.chatLog.scrollHeight;
+    if (!state.chatOpen && !opts.own) {
+      state.chatUnread += 1;
+      updateChatBadge();
+      playChatSound();
+    }
+    return line;
+  }
+
+  function certificateError(text) {
+    const value = String(text || "").toLowerCase();
+    return (
+      value.includes("certificate") ||
+      value.includes("ssl") ||
+      value.includes("сертификат")
+    );
+  }
+
+  // Скачивание с прогрессом: fetch отдаёт поток байтов, поэтому в карточке
+  // файла видно, сколько уже прошло. Для огромных файлов (больше 2 ГБ) и для
+  // браузеров без ReadableStream остаётся обычное скачивание по ссылке.
+  const DOWNLOAD_STREAM_LIMIT = 2 * 1024 * 1024 * 1024;
+
+  async function downloadWithProgress(file) {
+    const url = String((file && file.url) || "");
+    if (!url) {
+      return false;
+    }
+    if (typeof window.fetch !== "function" || !window.ReadableStream) {
+      return false;
+    }
+    const known = Number(file && file.size) || 0;
+    if (known > DOWNLOAD_STREAM_LIMIT) {
+      return false;
+    }
+    let response = null;
+    try {
+      response = await fetch(url, { cache: "no-store" });
+    } catch (error) {
+      // CORS или сеть — открываем ссылку как раньше.
+      return false;
+    }
+    if (!response || !response.ok || !response.body) {
+      return false;
+    }
+    if (typeof response.body.getReader !== "function") {
+      return false;
+    }
+    const header = Number(response.headers.get("content-length") || 0) || 0;
+    const total = header || known;
+    if (total > DOWNLOAD_STREAM_LIMIT) {
+      return false;
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let done = 0;
+    updateChatFileProgress(file, 0, total, "start");
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) {
+          break;
+        }
+        if (part.value) {
+          chunks.push(part.value);
+          done += part.value.length;
+          updateChatFileProgress(file, done, total, "run");
+        }
+      }
+    } catch (error) {
+      updateChatFileProgress(file, done, total, "error");
+      return false;
+    }
+    const blob = new Blob(chunks, { type: "application/octet-stream" });
+    const link = document.createElement("a");
+    const objectUrl = URL.createObjectURL(blob);
+    link.href = objectUrl;
+    link.download = String((file && file.name) || "файл");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+    updateChatFileProgress(file, done, total || done, "done");
+    return true;
+  }
+
+  // Мост приложения для смартфона: WebView не сохраняет файлы сам (blob-ссылки
+  // и <a download> в нём не работают), поэтому загрузку выполняет системный
+  // DownloadManager через ShellBridge.saveFile.
+  function androidShellBridge() {
+    const bridge = window.GarnyShell;
+    if (!bridge || typeof bridge.saveFile !== "function") {
+      return null;
+    }
+    return bridge;
+  }
+
+  // Абсолютная ссылка на файл своего сервера. Мост принимает только адреса
+  // 127.0.0.1/localhost и путь /api/files/, поэтому адрес собирается заново из
+  // fileId, а не берётся из объявления.
+  function localFileContentUrl(fileId) {
+    const id = String(fileId || "").trim();
+    const origin = String((window.location && window.location.origin) || "");
+    if (!id || !/^https?:\/\//i.test(origin)) {
+      return "";
+    }
+    return `${origin}/api/files/${encodeURIComponent(id)}/content`;
+  }
+
+  async function downloadSharedFile(file, own) {
+    if (!file) {
+      return;
+    }
+    const api = desktopApi();
+    const bridge = androidShellBridge();
+    if (own) {
+      if (api && typeof api.open_downloads === "function") {
+        try {
+          await api.open_downloads();
+          return;
+        } catch (error) {
+          /* папка недоступна */
+        }
+      }
+      showToast(
+        state.androidShell
+          ? "Этот файл уже лежит в памяти телефона"
+          : "Этот файл уже лежит на вашем компьютере"
+      );
+      return;
+    }
+    if (!file.url) {
+      showToast("Ссылка на файл недоступна");
+      return;
+    }
+    // Смартфон: отдаём загрузку приложению. Локальная ссылка идёт первой —
+    // сервер телефона сам возьмёт файл у владельца; если он ещё не знает
+    // файл, используется ссылка сервера комнаты из объявления.
+    if (bridge) {
+      const target = localFileContentUrl(file.fileId) || String(file.url || "");
+      const total = Number(file.size) || 0;
+      setChatStatus(`Сохраняю ${file.name || "файл"}…`);
+      updateChatFileProgress(file, 0, total, "start");
+      let started = false;
+      try {
+        started = Boolean(bridge.saveFile(target, String(file.name || "")));
+      } catch (error) {
+        started = false;
+      }
+      setChatStatus("");
+      if (started) {
+        updateChatFileProgress(file, total, total, "done");
+        showToast(`Сохраняю в «Загрузки»: ${file.name || "файл"}`);
+        return;
+      }
+      updateChatFileProgress(file, 0, total, "error");
+      showToast("Не удалось сохранить файл на телефон");
+      return;
+    }
+    if (api && typeof api.download_file === "function") {
+      setChatStatus(`Скачиваю ${file.name || "файл"}…`);
+      // pywebview не сообщает о ходе загрузки: карточка показывает этап.
+      updateChatFileProgress(file, 0, Number(file.size) || 0, "start");
+      try {
+        const result = await api.download_file(file.url, file.name || "");
+        setChatStatus("");
+        if (result && result.ok) {
+          const saved = Number(result.size) || Number(file.size) || 0;
+          updateChatFileProgress(file, saved, saved, "done");
+          showToast(
+            `Сохранено: ${result.path || file.name} (${humanSize(result.size)})`
+          );
+        } else if (result && result.cancelled) {
+          showToast("Скачивание отменено");
+        } else {
+          const message = String((result && result.error) || "ошибка");
+          if (
+            certificateError(message) &&
+            typeof api.open_external === "function"
+          ) {
+            showToast("Сертификат участника отклонён — открываю ссылку в браузере");
+            try {
+              await api.open_external(file.url);
+              return;
+            } catch (error) {
+              /* браузер недоступен */
+            }
+          }
+          // 502/503 — компьютер отправителя закрыт снаружи. Сервер сам
+          // переключается на поток через комнату, поэтому подсказываем, что
+          // делать, если и он не помог.
+          const blocked = /50[23]|недоступ|не отвечает/i.test(message);
+          showToast(
+            blocked
+              ? "Отправитель недоступен: нажмите «Через сервер» на файле"
+              : `Не удалось скачать: ${message}`
+          );
+        }
+      } catch (error) {
+        setChatStatus("");
+        showToast("Не удалось скачать файл");
+      }
+      return;
+    }
+    if (await downloadWithProgress(file)) {
+      showToast(`Сохранено: ${file.name || "файл"}`);
+      return;
+    }
+    window.open(file.url, "_blank", "noopener");
+  }
+
+  // --------------------------- E2EE текстового чата ------------------------ //
+  // Ключ AES-GCM 256 выводится из пароля комнаты через PBKDF2-SHA256 с
+  // фиксированной солью комнаты. Сервер видит только шифртекст ("gds1...."),
+  // поэтому прочитать сообщения может лишь тот, кто знает пароль.
+  const chatKeyCache = new Map();
+
+  function chatCryptoAvailable() {
+    return Boolean(
+      window.crypto &&
+        window.crypto.subtle &&
+        typeof window.crypto.subtle.deriveKey === "function" &&
+        typeof TextEncoder === "function"
+    );
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 1) {
+      binary += String.fromCharCode(bytes[index]);
+    }
+    return window.btoa(binary);
+  }
+
+  function base64ToBytes(text) {
+    const binary = window.atob(String(text || ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  }
+
+  async function deriveChatKey(password) {
+    const secret = String(password || "");
+    if (!secret || !chatCryptoAvailable()) {
+      return null;
+    }
+    if (chatKeyCache.has(secret)) {
+      return chatKeyCache.get(secret);
+    }
+    const encoder = new TextEncoder();
+    const base = await window.crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    const key = await window.crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: encoder.encode(E2EE_SALT),
+        iterations: E2EE_ITERATIONS,
+        hash: "SHA-256",
+      },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    chatKeyCache.set(secret, key);
+    return key;
+  }
+
+  async function prepareChatCrypto(password) {
+    state.e2eePassword = String(password || "").trim().slice(0, MAX_ROOM_PASSWORD);
+    state.e2eeKey = null;
+    state.e2eeReady = false;
+    if (!state.e2eePassword) {
+      return false;
+    }
+    try {
+      state.e2eeKey = await deriveChatKey(state.e2eePassword);
+    } catch (error) {
+      state.e2eeKey = null;
+    }
+    state.e2eeReady = Boolean(state.e2eeKey);
+    return state.e2eeReady;
+  }
+
+  async function encryptChatText(text) {
+    const key = state.e2eeKey;
+    if (!key) {
+      return String(text || "");
+    }
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const data = new TextEncoder().encode(String(text || ""));
+    const cipher = await window.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      data
+    );
+    return (
+      E2EE_PREFIX +
+      bytesToBase64(iv) +
+      "." +
+      bytesToBase64(new Uint8Array(cipher))
+    );
+  }
+
+  async function decryptChatText(text) {
+    const raw = String(text || "");
+    if (raw.indexOf(E2EE_PREFIX) !== 0) {
+      return raw;
+    }
+    const key = state.e2eeKey;
+    if (!key) {
+      return null;
+    }
+    const payload = raw.slice(E2EE_PREFIX.length);
+    const dot = payload.indexOf(".");
+    if (dot <= 0) {
+      return null;
+    }
+    try {
+      const iv = base64ToBytes(payload.slice(0, dot));
+      const data = base64ToBytes(payload.slice(dot + 1));
+      const plain = await window.crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
+      return new TextDecoder().decode(plain);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function sendChat(rawText) {
+    const limit = state.e2eeKey ? E2EE_TEXT_LIMIT : CHAT_TEXT_LIMIT;
+    const text = String(rawText || "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\n{4,}/g, "\n\n\n")
+      .trim()
+      .slice(0, limit);
+    if (!text) {
+      return false;
+    }
+    if (!state.inCall) {
+      showToast("Чат доступен внутри звонка");
+      return false;
+    }
+    const online = Boolean(state.ws && state.ws.readyState === WebSocket.OPEN);
+    appendChatLine({ own: true, author: state.name, text, ts: Date.now() });
+    if (!online) {
+      setChatStatus("Нет связи с комнатой — сообщение осталось локально");
+      return false;
+    }
+    setChatStatus("");
+    // Шифруем перед отправкой: сервер пересылает только шифртекст.
+    encryptChatText(text)
+      .then((payload) => {
+        if (!sendSignal({ type: "chat", text: payload })) {
+          setChatStatus("Нет связи с комнатой — сообщение осталось локально");
+        }
+      })
+      .catch(() => {
+        setChatStatus("Не удалось зашифровать сообщение — оно не отправлено");
+      });
+    return true;
+  }
+  async function onChatMessage(message) {
+    const raw = String(message.text || "").trim();
+    if (!raw) {
+      return;
+    }
+    let text = await decryptChatText(raw);
+    if (text === null) {
+      text = "🔒 Зашифрованное сообщение — введите пароль комнаты, чтобы прочитать";
+    } else {
+      text = String(text).trim();
+      if (!text) {
+        return;
+      }
+    }
+    const peer = state.peers.get(message.from);
+    if (peer && message.fromName) {
+      const clean = cleanName(message.fromName);
+      if (clean !== peer.name) {
+        peer.name = clean;
+        updatePeerCard(peer);
+        updateRoomStatus();
+      }
+    }
+    const author = cleanName(peer ? peer.name : message.name || message.fromName);
+    appendChatLine({ author, text, ts: Date.now() });
+  }
+
+  function onFileMessage(message) {
+    const fileId = String(message.fileId || "");
+    // Файл кинозала объявляется ради сервера: в чате он не показывается.
+    if (String(message.kind || "chat") === "cinema") {
+      return;
+    }
+    // Ссылку собирает сервер комнаты: адрес отправителя в сообщении не нужен.
+    const url = fileUrl(fileId, "content") || String(message.url || "");
+    if (!url) {
+      return;
+    }
+    const peer = state.peers.get(message.from);
+    if (peer && message.fromName) {
+      const clean = cleanName(message.fromName);
+      if (clean !== peer.name) {
+        peer.name = clean;
+        updatePeerCard(peer);
+        updateRoomStatus();
+      }
+    }
+    const author = cleanName(peer ? peer.name : message.fromName);
+    appendChatLine({
+      author,
+      ts: Date.now(),
+      file: {
+        fileId,
+        name: String(message.name || "файл"),
+        size: Number(message.size) || 0,
+        url,
+        kind: String(message.kind || "chat"),
+      },
+    });
+  }
+
+  function updateChatBadge() {
+    const visible = state.chatUnread > 0 && !state.chatOpen;
+    if (ui.chatBadge) {
+      ui.chatBadge.textContent = String(state.chatUnread);
+      ui.chatBadge.hidden = !visible;
+    }
+    // Счётчик дублируется на кнопке панели управления: чат можно свернуть,
+    // но о новых сообщениях должно быть видно всегда.
+    if (ui.chatToggleBadge) {
+      ui.chatToggleBadge.textContent =
+        state.chatUnread > 99 ? "99+" : String(state.chatUnread);
+      ui.chatToggleBadge.hidden = !visible;
+    }
+    if (ui.chatToggleBtn) {
+      ui.chatToggleBtn.classList.toggle("is-unread", visible);
+    }
+  }
+
+  function autoGrowChatInput() {
+    if (!ui.chatInput) {
+      return;
+    }
+    ui.chatInput.style.height = "auto";
+    ui.chatInput.style.height = `${Math.min(120, ui.chatInput.scrollHeight || 40)}px`;
+  }
+
+  function setChatOpen(open, focusInput) {
+    state.chatOpen = Boolean(open);
+    if (ui.call) {
+      ui.call.classList.toggle("chat-closed", !state.chatOpen);
+    }
+    if (ui.chatToggleBtn) {
+      ui.chatToggleBtn.classList.toggle("is-active", state.chatOpen);
+      ui.chatToggleBtn.title = state.chatOpen
+        ? "Скрыть чат (C)"
+        : "Показать чат (C)";
+    }
+    if (state.chatOpen) {
+      state.chatUnread = 0;
+      if (focusInput && ui.chatInput) {
+        window.setTimeout(() => ui.chatInput.focus(), 30);
+      }
+    }
+    updateChatBadge();
+  }
+
+  function toggleChatPanel() {
+    setChatOpen(!state.chatOpen, !state.chatOpen);
+  }
+
+  // Узкое окно ПК: игры, кинозал и демонстрация экрана занимают почти всю
+  // ширину, поэтому чат на время сворачивается. После закрытия панели он
+  // возвращается — состояние запоминается в state.chatAutoCollapsed.
+  function chatAutoCollapseActive() {
+    if (!ui.call || state.mobile) {
+      return false;
+    }
+    return window.innerWidth > 0 && window.innerWidth <= 1280;
+  }
+
+  function collapseChatForWorkspace() {
+    if (!chatAutoCollapseActive() || !state.chatOpen) {
+      return;
+    }
+    state.chatAutoCollapsed = true;
+    setChatOpen(false);
+  }
+
+  function restoreChatAfterWorkspace() {
+    if (!state.chatAutoCollapsed) {
+      return;
+    }
+    state.chatAutoCollapsed = false;
+    setChatOpen(true);
+  }
+
+  // Адаптив: на узких/сенсорных экранах чат — выдвижная панель,
+  // а демонстрация экрана недоступна (браузеры телефонов не умеют getDisplayMedia).
+  function updateResponsiveChrome() {
+    const mobile = isMobileLayout();
+    if (mobile !== state.mobile) {
+      state.mobile = mobile;
+      if (document.body) {
+        document.body.classList.toggle("is-mobile", mobile);
+      }
+      if (mobile && state.chatOpen) {
+        setChatOpen(false);
+      }
+    }
+    if (ui.screenBtn) {
+      const hide = mobile || !canShareScreen() || !roomHost();
+      ui.screenBtn.hidden = hide;
+      ui.screenBtn.setAttribute("aria-hidden", hide ? "true" : "false");
+    }
+    if (ui.lanBtn) {
+      // Виртуальная LAN собрана под Windows: на телефоне тумблер не нужен,
+      // а гостю в браузере недоступна сеть хоста.
+      const hide = mobile || !roomHost();
+      ui.lanBtn.hidden = hide;
+      ui.lanBtn.setAttribute("aria-hidden", hide ? "true" : "false");
+    }
+  }
+
+  function submitChatInput() {
+    if (!ui.chatInput) {
+      return;
+    }
+    const sent = sendChat(ui.chatInput.value);
+    if (sent) {
+      ui.chatInput.value = "";
+      autoGrowChatInput();
+    }
+    ui.chatInput.focus();
+  }
+  // ------------------- Контекстное меню и копирование ---------------------- //
+  const CHAT_COPY_LIMIT = 4000;
+
+  function chatLineData(line) {
+    if (!line) {
+      return null;
+    }
+    const textEl = line.querySelector(".chat-text");
+    const authorEl = line.querySelector(".chat-author");
+    const timeEl = line.querySelector(".chat-time");
+    const file = line.__chatFile || null;
+    return {
+      own: line.classList.contains("is-own"),
+      author: authorEl ? authorEl.textContent.trim() : "",
+      time: timeEl ? timeEl.textContent.trim() : "",
+      text: textEl ? textEl.textContent : "",
+      hasText: Boolean(textEl),
+      file,
+    };
+  }
+
+  function closeChatMenu() {
+    if (!ui.chatMenu) {
+      return;
+    }
+    ui.chatMenu.classList.remove("is-visible");
+    ui.chatMenu.hidden = true;
+  }
+
+  async function handleChatMenuAction(action, data) {
+    if (!data) {
+      return;
+    }
+    if (action === "copy" || action === "copy-author") {
+      const text = String(data.text || "").slice(0, CHAT_COPY_LIMIT);
+      const value = action === "copy-author" && data.author ? `${data.author}: ${text}` : text;
+      const ok = await copyText(value);
+      showToast(ok ? "Сообщение скопировано" : "Не удалось скопировать сообщение");
+      return;
+    }
+    if (!data.file) {
+      return;
+    }
+    if (action === "copy-name") {
+      const ok = await copyText(data.file.name || "файл");
+      showToast(ok ? "Название файла скопировано" : "Не удалось скопировать название");
+      return;
+    }
+    if (action === "copy-link") {
+      const ok = await copyText(data.file.url || "");
+      showToast(ok ? "Ссылка на файл скопирована" : "Ссылка недоступна");
+      return;
+    }
+    if (action === "download") {
+      downloadSharedFile(data.file, Boolean(data.own));
+    }
+  }
+
+  function chatMenuButton(action, label, hint, data) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-menu-item";
+    button.dataset.action = action;
+    button.setAttribute("role", "menuitem");
+    const title = document.createElement("span");
+    title.className = "chat-menu-label";
+    title.textContent = label;
+    button.appendChild(title);
+    if (hint) {
+      const note = document.createElement("span");
+      note.className = "chat-menu-hint";
+      note.textContent = hint;
+      button.appendChild(note);
+    }
+    button.addEventListener("click", () => {
+      closeChatMenu();
+      handleChatMenuAction(action, data).catch(() => {});
+    });
+    return button;
+  }
+
+  function openChatMenu(event, line) {
+    if (!ui.chatMenu || !line) {
+      return false;
+    }
+    const data = chatLineData(line);
+    if (!data || (!data.hasText && !data.file)) {
+      return false;
+    }
+    ui.chatMenu.textContent = "";
+    if (data.hasText) {
+      ui.chatMenu.appendChild(
+        chatMenuButton("copy", "Копировать текст", data.time || "", data)
+      );
+      if (data.author) {
+        ui.chatMenu.appendChild(
+          chatMenuButton("copy-author", "Копировать с автором", data.author, data)
+        );
+      }
+    }
+    if (data.file) {
+      ui.chatMenu.appendChild(
+        chatMenuButton("copy-name", "Копировать название", data.file.name || "", data)
+      );
+      ui.chatMenu.appendChild(
+        chatMenuButton("copy-link", "Копировать ссылку", "", data)
+      );
+      ui.chatMenu.appendChild(
+        chatMenuButton(
+          "download",
+          data.own ? "Открыть папку загрузок" : "Скачать файл",
+          humanSize(data.file.size),
+          data
+        )
+      );
+    }
+    ui.chatMenu.style.left = `${Math.max(8, event.clientX)}px`;
+    ui.chatMenu.style.top = `${Math.max(8, event.clientY)}px`;
+    ui.chatMenu.hidden = false;
+    ui.chatMenu.classList.add("is-visible");
+    const rect = ui.chatMenu.getBoundingClientRect();
+    const left = Math.min(Math.max(8, event.clientX), window.innerWidth - rect.width - 8);
+    const top = Math.min(Math.max(8, event.clientY), window.innerHeight - rect.height - 8);
+    ui.chatMenu.style.left = `${Math.max(8, left)}px`;
+    ui.chatMenu.style.top = `${Math.max(8, top)}px`;
+    return true;
+  }
+
+  function setupChatMenu() {
+    if (ui.chatLog) {
+      ui.chatLog.addEventListener("contextmenu", (event) => {
+        if (!state.inCall) {
+          return;
+        }
+        const target = event.target;
+        const line =
+          target && target.closest ? target.closest(".chat-line") : null;
+        if (!line) {
+          return;
+        }
+        if (openChatMenu(event, line)) {
+          event.preventDefault();
+        }
+      });
+      ui.chatLog.addEventListener("scroll", closeChatMenu);
+    }
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (!ui.chatMenu || !ui.chatMenu.classList.contains("is-visible")) {
+          return;
+        }
+        if (ui.chatMenu.contains(event.target)) {
+          return;
+        }
+        closeChatMenu();
+      },
+      true
+    );
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        closeChatMenu();
+      }
+    });
+    window.addEventListener("blur", closeChatMenu);
+    window.addEventListener("resize", closeChatMenu);
+  }
+  // ------------------ Меню правого клика в полях ввода --------------------- //
+  // В окне программы (WebView2) нативное меню «Вставить» появлялось не всегда:
+  // pywebview выключал выделение текста. Теперь выделение разрешено, а это меню
+  // даёт одинаковые пункты в окне и в браузере и не мешает полям ввода.
+  const INPUT_MENU_SELECTOR = [
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="range"])',
+    'input:not([type="file"]):not([type="color"]):not([type="submit"]):not([type="button"])',
+    "textarea",
+    '[contenteditable=""]',
+    '[contenteditable="true"]',
+  ].join(", ");
+
+  let inputMenuField = null;
+
+  function inputMenuFieldOf(node) {
+    if (!node || typeof node.closest !== "function") {
+      return null;
+    }
+    const field = node.closest(INPUT_MENU_SELECTOR);
+    if (!field || field.disabled) {
+      return null;
+    }
+    return field;
+  }
+
+  function inputMenuLocked(field) {
+    if (!field) {
+      return true;
+    }
+    return Boolean(field.readOnly) || field.getAttribute("aria-readonly") === "true";
+  }
+
+  function inputMenuSelection(field) {
+    if (!field) {
+      return { start: 0, end: 0, text: "" };
+    }
+    const value = String(field.value == null ? "" : field.value);
+    let start = value.length;
+    let end = value.length;
+    if (typeof field.selectionStart === "number") {
+      start = field.selectionStart;
+      end = typeof field.selectionEnd === "number" ? field.selectionEnd : start;
+    }
+    if (end < start) {
+      end = start;
+    }
+    return { start: start, end: end, text: value.slice(start, end) };
+  }
+
+  function inputMenuFieldText(field) {
+    if (!field) {
+      return "";
+    }
+    if (typeof field.value === "string") {
+      return field.value;
+    }
+    return String(field.textContent || "");
+  }
+
+  function inputMenuInsert(field, text) {
+    const insert = String(text == null ? "" : text);
+    if (!field || !insert) {
+      return;
+    }
+    if (field.isContentEditable) {
+      field.focus();
+      try {
+        document.execCommand("insertText", false, insert);
+      } catch (error) {
+        field.textContent = inputMenuFieldText(field) + insert;
+      }
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const value = String(field.value == null ? "" : field.value);
+    const range = inputMenuSelection(field);
+    field.value = value.slice(0, range.start) + insert + value.slice(range.end);
+    const caret = range.start + insert.length;
+    field.focus();
+    try {
+      field.setSelectionRange(caret, caret);
+    } catch (error) {
+      /* поле без курсора (например, type=email) — позиция не важна */
+    }
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function inputMenuClear(field) {
+    if (!field || inputMenuLocked(field)) {
+      return;
+    }
+    if (field.isContentEditable) {
+      field.textContent = "";
+    } else {
+      field.value = "";
+    }
+    field.focus();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function inputMenuRemoveSelection(field) {
+    if (!field || field.isContentEditable) {
+      return;
+    }
+    const value = String(field.value == null ? "" : field.value);
+    const range = inputMenuSelection(field);
+    field.value = value.slice(0, range.start) + value.slice(range.end);
+    field.focus();
+    try {
+      field.setSelectionRange(range.start, range.start);
+    } catch (error) {
+      /* см. inputMenuInsert */
+    }
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function inputMenuButton(label, action, hint) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-menu-item";
+    button.dataset.inputAction = action;
+    button.setAttribute("role", "menuitem");
+    const title = document.createElement("span");
+    title.className = "chat-menu-label";
+    title.textContent = label;
+    button.appendChild(title);
+    if (hint) {
+      const note = document.createElement("span");
+      note.className = "chat-menu-hint";
+      note.textContent = hint;
+      button.appendChild(note);
+    }
+    return button;
+  }
+
+  function closeInputMenu() {
+    inputMenuField = null;
+    if (!ui.inputMenu) {
+      return;
+    }
+    ui.inputMenu.classList.remove("is-visible");
+    ui.inputMenu.hidden = true;
+    ui.inputMenu.textContent = "";
+  }
+
+  function openInputMenu(event, field) {
+    if (!ui.inputMenu || !field) {
+      return false;
+    }
+    const locked = inputMenuLocked(field);
+    const selected = inputMenuSelection(field).text;
+    const filled = Boolean(inputMenuFieldText(field).trim());
+    inputMenuField = field;
+    ui.inputMenu.textContent = "";
+    if (!locked) {
+      ui.inputMenu.appendChild(inputMenuButton("Вставить", "paste", "Ctrl+V"));
+    }
+    if (selected) {
+      ui.inputMenu.appendChild(inputMenuButton("Копировать", "copy", "Ctrl+C"));
+      if (!locked) {
+        ui.inputMenu.appendChild(inputMenuButton("Вырезать", "cut", "Ctrl+X"));
+      }
+    }
+    if (filled && !locked) {
+      ui.inputMenu.appendChild(inputMenuButton("Очистить", "clear"));
+    }
+    if (!ui.inputMenu.childNodes.length) {
+      inputMenuField = null;
+      return false;
+    }
+    ui.inputMenu.style.left = Math.max(8, event.clientX) + "px";
+    ui.inputMenu.style.top = Math.max(8, event.clientY) + "px";
+    ui.inputMenu.hidden = false;
+    ui.inputMenu.classList.add("is-visible");
+    const rect = ui.inputMenu.getBoundingClientRect();
+    const left = Math.min(Math.max(8, event.clientX), window.innerWidth - rect.width - 8);
+    const top = Math.min(Math.max(8, event.clientY), window.innerHeight - rect.height - 8);
+    ui.inputMenu.style.left = Math.max(8, left) + "px";
+    ui.inputMenu.style.top = Math.max(8, top) + "px";
+    return true;
+  }
+
+  async function inputMenuReadClipboard() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        return await navigator.clipboard.readText();
+      }
+    } catch (error) {
+      return null;
+    }
+    return null;
+  }
+
+  async function runInputMenuAction(action) {
+    const field = inputMenuField;
+    if (!field) {
+      return;
+    }
+    const range = inputMenuSelection(field);
+    if (action === "paste") {
+      const text = await inputMenuReadClipboard();
+      if (text == null) {
+        showToast("Не удалось прочитать буфер обмена — нажмите Ctrl+V");
+        return;
+      }
+      inputMenuInsert(field, text);
+      return;
+    }
+    if (action === "copy") {
+      const ok = await copyText(range.text);
+      showToast(ok ? "Скопировано" : "Нечего копировать");
+      return;
+    }
+    if (action === "cut") {
+      const ok = await copyText(range.text);
+      if (ok) {
+        inputMenuRemoveSelection(field);
+      }
+      showToast(ok ? "Вырезано" : "Нечего вырезать");
+      return;
+    }
+    if (action === "clear") {
+      inputMenuClear(field);
+    }
+  }
+
+  function setupInputMenu() {
+    if (!ui.inputMenu) {
+      return;
+    }
+    document.addEventListener(
+      "contextmenu",
+      (event) => {
+        const field = inputMenuFieldOf(event.target);
+        if (!field) {
+          return;
+        }
+        if (openInputMenu(event, field)) {
+          event.preventDefault();
+        }
+      },
+      true
+    );
+    // Клик по пункту не должен снимать выделение в поле раньше времени.
+    ui.inputMenu.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+    });
+    ui.inputMenu.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-input-action]");
+      if (!button) {
+        return;
+      }
+      const action = button.dataset.inputAction;
+      runInputMenuAction(action)
+        .catch(() => {})
+        .then(() => {
+          closeInputMenu();
+        });
+    });
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (!ui.inputMenu || !ui.inputMenu.classList.contains("is-visible")) {
+          return;
+        }
+        if (ui.inputMenu.contains(event.target)) {
+          return;
+        }
+        closeInputMenu();
+      },
+      true
+    );
+    document.addEventListener("scroll", closeInputMenu, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        closeInputMenu();
+      }
+    });
+    window.addEventListener("blur", closeInputMenu);
+    window.addEventListener("resize", closeInputMenu);
+  }
+
+  // --------------------- Перетаскивание файлов в чат ----------------------- //
+  const DROP_FILES_MAX = 5;
+  // Перетащенные файлы копируются в папку загрузок сервера, поэтому предел
+  //  512 МБ: такой файл ещё помещается на диск хоста, а многогигабайтные
+  // перетаскивания надолго занимали диск и рвали отправку. Ограничение
+  // проверяет и сервер (/api/files/upload → 413) — подсказка появляется сразу.
+  // Скрепка в чате лимита не имеет: файл раздаётся с диска участника.
+  const DROP_FILE_LIMIT = 512 * 1024 * 1024;
+  const DROP_FILE_HINT =
+    "Перетаскивание файлов больше 512 МБ запрещено — выберите файл через кнопку скрепки в чате";
+
+  function draggingFiles(event) {
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return false;
+    }
+    const types = Array.from(dt.types || []);
+    return types.indexOf("Files") >= 0;
+  }
+
+  function dragFileList(event) {
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return [];
+    }
+    const files = Array.from(dt.files || []);
+    if (files.length) {
+      return files;
+    }
+    const picked = [];
+    const items = Array.from(dt.items || []);
+    for (const item of items) {
+      if (item.kind !== "file") {
+        continue;
+      }
+      const file = item.getAsFile ? item.getAsFile() : null;
+      if (file) {
+        picked.push(file);
+      }
+    }
+    return picked;
+  }
+
+  function setDropActive(active) {
+    if (!ui.chatDrop) {
+      return;
+    }
+    const visible = Boolean(active) && state.inCall;
+    ui.chatDrop.classList.toggle("is-visible", visible);
+    ui.chatDrop.setAttribute("aria-hidden", visible ? "false" : "true");
+  }
+
+  async function sendDroppedFiles(files) {
+    const list = (files || []).filter(Boolean);
+    if (!list.length) {
+      return;
+    }
+    if (!state.inCall) {
+      showToast("Файлами можно делиться внутри звонка");
+      return;
+    }
+    const accepted = list.slice(0, DROP_FILES_MAX);
+    if (list.length > DROP_FILES_MAX) {
+      showToast(`За один раз можно отправить не больше ${DROP_FILES_MAX} файлов`);
+    }
+    if (!state.chatOpen) {
+      setChatOpen(true, false);
+    }
+    const counter = () =>
+      ui.chatLog ? ui.chatLog.querySelectorAll(".chat-line.is-file").length : 0;
+    const before = counter();
+    // Файлы больше лимита не отправляются вовсе: копия на диск хоста
+    // заняла бы место, а сервер всё равно ответил бы 413.
+    const allowed = [];
+    for (const file of accepted) {
+      const size = Number(file.size) || 0;
+      if (size > DROP_FILE_LIMIT) {
+        showToast(DROP_FILE_HINT);
+        continue;
+      }
+      allowed.push(file);
+    }
+    if (!allowed.length) {
+      return;
+    }
+    for (const file of allowed) {
+      await shareBrowserFile(file);
+    }
+    const added = Math.max(0, counter() - before);
+    if (added > 0) {
+      showToast(added === 1 ? "Файл отправлен в чат" : `Отправлено файлов: ${added}`);
+    }
+  }
+
+  function setupChatDrop() {
+    let depth = 0;
+    const reset = () => {
+      depth = 0;
+      setDropActive(false);
+    };
+    document.addEventListener("dragenter", (event) => {
+      if (!draggingFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      depth += 1;
+      setDropActive(true);
+    });
+    document.addEventListener("dragover", (event) => {
+      if (!draggingFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+      setDropActive(true);
+    });
+    document.addEventListener("dragleave", (event) => {
+      if (!depth) {
+        return;
+      }
+      depth = Math.max(0, depth - 1);
+      if (!depth) {
+        setDropActive(false);
+      }
+    });
+    document.addEventListener("drop", (event) => {
+      if (!draggingFiles(event) && !depth) {
+        return;
+      }
+      // Окно не должно открывать перетащенный файл само (default браузера).
+      event.preventDefault();
+      event.stopPropagation();
+      const files = dragFileList(event);
+      reset();
+      if (!files.length) {
+        // WebView2 иногда не отдаёт dataTransfer.files (например, файл
+        // перетащен из окна проводника с другими правами): без подсказки это
+        // выглядело как «программа отказывается принимать файлы».
+        showToast(
+          "Не удалось прочитать перетащенный файл — выберите его через скрепку в чате"
+        );
+        return;
+      }
+      // Файл больше лимита даже не начинает загружаться: иначе пользователь
+      // ждёт передачу, которой не будет (сервер всё равно ответит 413).
+      const tooBig = files.some(
+        (file) => (Number(file && file.size) || 0) > DROP_FILE_LIMIT
+      );
+      if (tooBig) {
+        showToast(DROP_FILE_HINT);
+        const small = files.filter(
+          (file) => (Number(file && file.size) || 0) <= DROP_FILE_LIMIT
+        );
+        if (!small.length) {
+          return;
+        }
+        sendDroppedFiles(small).catch((error) => {
+          showToast(
+            `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
+          );
+        });
+        return;
+      }
+      sendDroppedFiles(files).catch((error) => {
+        showToast(
+          `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
+        );
+      });
+    });
+    document.addEventListener("dragend", reset);
+    window.addEventListener("blur", reset);
+  }
+  // -------------------------- Раздача файлов с диска ------------------------ //
+  function normalizePickedPath(value) {
+    if (!value) {
+      return "";
+    }
+    if (typeof value === "string") {
+      return value.trim();
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = normalizePickedPath(item);
+        if (found) {
+          return found;
+        }
+      }
+      return "";
+    }
+    if (typeof value === "object") {
+      for (const key of ["path", "Path", "filename", "file"]) {
+        if (typeof value[key] === "string" && value[key]) {
+          return value[key].trim();
+        }
+      }
+    }
+    return "";
+  }
+
+  // Адрес сервера комнаты из WebSocket-подключения. Раньше ссылки на файлы
+  // собирались «по адресу приглашения» (UPnP, IPv6, LAN) и указывали на чужую
+  // машину или порт — отсюда HTTP 404 при скачивании.
+  function baseFromWsUrl(url) {
+    const match = /^(wss?):\/\/([^/?#]+)/i.exec(String(url || "").trim());
+    if (!match) {
+      return String(window.location.origin || "");
+    }
+    return `${match[1].toLowerCase() === "wss" ? "https" : "http"}://${match[2]}`;
+  }
+
+  function roomBase() {
+    return String(state.roomBase || window.location.origin || "").replace(/\/+$/, "");
+  }
+
+  // Любой путь файла превращается в абсолютный адрес сервера комнаты.
+  function roomUrl(path) {
+    const value = String(path || "").trim();
+    if (!value) {
+      return "";
+    }
+    if (/^https?:\/\//i.test(value)) {
+      return value;
+    }
+    return roomBase() + (value.startsWith("/") ? value : `/${value}`);
+  }
+
+  // Ссылка на файл комнаты: content — скачивание, stream — просмотр в кинозале.
+  function fileUrl(fileId, mode) {
+    const id = String(fileId || "").trim();
+    if (!id) {
+      return "";
+    }
+    const kind = mode === "stream" ? "stream" : "content";
+    return roomUrl(`/api/files/${encodeURIComponent(id)}/${kind}`);
+  }
+
+  function shareHost() {
+    const upnp = state.upnp || {};
+    if (upnpActive(upnp)) {
+      return String(upnp.publicIp || "").trim();
+    }
+    // Адрес ссылки на файлы совпадает с адресом приглашения: при «сером»
+    // IPv4 это IPv6 (раздатчик тоже слушает [::]).
+    const address = String(inviteAddress() || "");
+    if (!address) {
+      return "";
+    }
+    const cut = address.lastIndexOf(":");
+    return hostFromUrl(cut > 0 ? address.slice(0, cut) : address);
+  }
+
+  async function refreshShareInfo() {
+    try {
+      const response = await fetch("/api/files", { cache: "no-store" });
+      if (!response.ok) {
+        return null;
+      }
+      const data = await response.json();
+      state.sharePort = Number(data && data.sharePort) || 0;
+      state.roomPort = Number(data && data.roomPort) || state.roomPort;
+      state.sharedFiles = Array.isArray(data && data.files) ? data.files : [];
+      return data;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function buildShareUrl(fileId) {
+    const url = fileUrl(fileId, "content");
+    if (url) {
+      return url;
+    }
+    // Устаревший путь: мини-раздатчик 8001 (только если сервер комнаты
+    // почему-то ещё не ответил адресом).
+    const host = shareHost();
+    if (!host || !state.sharePort || !fileId) {
+      return "";
+    }
+    return `https://${hostForUrl(host)}:${state.sharePort}/download/${encodeURIComponent(fileId)}`;
+  }
+
+  // Локальные адреса этого компьютера. Сервер комнаты использует их, когда
+  // внешний IP участника совпал с адресом роутера хоста: запрос по такому
+  // адресу вернулся бы на тот же сервер, и файл «висел» бы до таймаута.
+  function localShareHosts() {
+    const network = state.network || {};
+    const ips = Array.isArray(network.ips) ? network.ips : [];
+    const tunnel = tunnelProxyIps();
+    const hosts = [];
+    ips.forEach((raw) => {
+      const value = String(raw || "").trim();
+      if (!value || hosts.includes(value)) {
+        return;
+      }
+      if (tunnel.includes(value)) {
+        return;
+      }
+      hosts.push(value);
+    });
+    return hosts;
+  }
+
+  // Сообщаем комнате свои адреса (hello): сервер запоминает их для файлов.
+  function announceOwnHosts() {
+    if (!state.inCall) {
+      return false;
+    }
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    const hosts = localShareHosts();
+    if (!hosts.length) {
+      return false;
+    }
+    return sendSignal({ type: "hello", name: state.name, hosts, avatar: avatarWireValue() });
+  }
+
+  // Порт своего сервера комнаты. Окно программы берёт его из /api/files, а
+  // гость, открывший страницу в браузере, не объявляет ничего: этот адрес —
+  // сервер хоста, и называть его своим нельзя.
+  function ownRoomPort() {
+    if (!desktopApi()) {
+      // Приложение для смартфона держит собственный сервер (его порт виден в
+      // адресе страницы): файлы оттуда забирают через /api/files/<id>/content
+      // по этому порту. Отдельного раздатчика файлов в APK нет, поэтому порт
+      // прежнего мини-сервера остаётся нулевым.
+      if (!state.androidShell) {
+        return 0;
+      }
+      const fromLocation = Number(window.location && window.location.port) || 0;
+      if (fromLocation > 0 && fromLocation < 65536) {
+        return fromLocation;
+      }
+      return window.location && window.location.protocol === "https:" ? 443 : 80;
+    }
+    const known = Number(state.roomPort) || 0;
+    if (known) {
+      return known;
+    }
+    const fromLocation = Number(window.location && window.location.port) || 0;
+    if (fromLocation) {
+      return fromLocation;
+    }
+    return window.location && window.location.protocol === "https:" ? 443 : 80;
+  }
+
+  // Протокол своего сервера комнаты. Окно программы работает по https с
+  // самоподписанным сертификатом, у приложения для смартфона сертификата нет:
+  // его сервер слушает обычный http. Схема уходит в объявление файла, иначе
+  // участники стучались бы к телефону по https и получали отказ TLS.
+  function ownFileScheme() {
+    return state.androidShell ? "http" : "https";
+  }
+
+  // Файл кинозала объявляется комнате так же, как файл чата: сервер
+  // запоминает владельца и порт его сервера, иначе зрители получают 404
+  // на /api/files/<id>/stream — фильм с локального диска не открывался.
+  function announceCinemaFile(entry) {
+    const fileId = String((entry && entry.fileId) || "").trim();
+    if (!fileId) {
+      return false;
+    }
+    return sendSignal({
+      type: "file",
+      fileId,
+      name: String((entry && entry.name) || "video"),
+      size: Number((entry && entry.size) || 0),
+      kind: "cinema",
+      port: Number(state.sharePort) || 0,
+      roomPort: ownRoomPort(),
+      scheme: ownFileScheme(),
+      hosts: localShareHosts(),
+      // Резерв для закрытых портов: файл можно забрать через WS комнаты.
+      tunnel: true,
+    });
+  }
+
+  function broadcastFile(file) {
+    if (!state.inCall) {
+      showToast("Файлами можно делиться внутри звонка");
+      return false;
+    }
+    // Отдельный раздатчик файлов есть только в окне программы. В приложении
+    // для смартфона его нет (sharePort = 0), но файл всё равно заберут через
+    // сервер комнаты — поэтому достаточно собственного порта комнаты.
+    if (!Number(state.sharePort) && !ownRoomPort()) {
+      showToast("Файловый сервер ещё не готов — повторите через секунду");
+      return false;
+    }
+    // Сервер комнаты сам собирает ссылку (/api/files/<id>/content), поэтому
+    // адрес отправителя в сообщение не попадает: порт и LAN-адреса нужны
+    // только ему, чтобы забрать файл у владельца без петли NAT.
+    const sent = sendSignal({
+      type: "file",
+      fileId: file.fileId,
+      name: file.name,
+      size: file.size,
+      kind: file.kind || "chat",
+      port: Number(state.sharePort) || 0,
+      roomPort: ownRoomPort(),
+      scheme: ownFileScheme(),
+      hosts: localShareHosts(),
+      // Резерв для закрытых портов: файл можно забрать через WS комнаты.
+      tunnel: true,
+    });
+    appendChatLine({ own: true, author: state.name, file, ts: Date.now() });
+    setChatStatus(sent ? "" : "Файл зарегистрирован, но связь с комнатой отсутствует");
+    return sent;
+  }
+
+  async function shareFileFromDisk(path, name) {
+    if (!path) {
+      return false;
+    }
+    setChatStatus("Регистрирую файл…");
+    let payload = null;
+    try {
+      const response = await fetch("/api/files/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, name: name || "" }),
+      });
+      payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
+      }
+    } catch (error) {
+      setChatStatus("");
+      showToast(
+        `Не удалось поделиться файлом: ${(error && error.message) || "ошибка"}`
+      );
+      return false;
+    }
+    setChatStatus("");
+    state.sharePort = Number(payload && payload.sharePort) || state.sharePort;
+    state.roomPort = Number(payload && payload.roomPort) || state.roomPort;
+    const url = buildShareUrl(payload.fileId);
+    if (!url) {
+      showToast("Сервер комнаты не выдал ссылку на файл");
+      return false;
+    }
+    return broadcastFile({
+      fileId: payload.fileId,
+      name: payload.name,
+      size: payload.size,
+      kind: "chat",
+      url,
+    });
+  }
+  async function pickAndShareFile() {
+    if (!state.inCall) {
+      showToast("Файлами можно делиться внутри звонка");
+      return;
+    }
+    const api = desktopApi();
+    if (api && typeof api.pick_file === "function") {
+      let picked = null;
+      try {
+        picked = await api.pick_file();
+      } catch (error) {
+        picked = null;
+      }
+      const path = normalizePickedPath(picked);
+      if (!path) {
+        return;
+      }
+      await shareFileFromDisk(path, "");
+      return;
+    }
+    if (ui.fileInput) {
+      ui.fileInput.click();
+    } else {
+      showToast("Выбор файлов недоступен в этом окне");
+    }
+  }
+
+  // Загрузка с прогрессом: fetch не сообщает о ходе отправки, поэтому нужен
+  // XMLHttpRequest с upload.onprogress. Карточка в чате создаётся только после
+  // ответа сервера, поэтому прогресс пишется в запись по имени файла.
+  function uploadWithProgress(file, query, total) {
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", "/api/files/upload?" + query, true);
+      request.setRequestHeader("Content-Type", "application/octet-stream");
+      request.upload.onprogress = (event) => {
+        if (event && event.lengthComputable) {
+          updateChatFileProgress(file, event.loaded, total || event.total, "run");
+        }
+      };
+      request.onload = () => {
+        let data = null;
+        try {
+          data = JSON.parse(request.responseText || "null");
+        } catch (error) {
+          data = null;
+        }
+        if (request.status >= 200 && request.status < 300) {
+          resolve(data || {});
+          return;
+        }
+        reject(new Error(String((data && data.detail) || "HTTP " + request.status)));
+      };
+      request.onerror = () => reject(new Error("нет связи с сервером"));
+      request.onabort = () => reject(new Error("загрузка отменена"));
+      request.send(file);
+    });
+  }
+
+  // Резервная загрузка без прогресса: путь через fetch практически не
+  // обрывается там, где XHR в WebView2 теряет соединение.
+  async function uploadWithoutProgress(file, query) {
+    const response = await fetch("/api/files/upload?" + query, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = null;
+    }
+    if (!response.ok) {
+      throw new Error((data && data.detail) || "HTTP " + response.status);
+    }
+    return data || {};
+  }
+
+  async function shareBrowserFile(file) {
+    if (!file) {
+      return false;
+    }
+    const total = Number(file.size) || 0;
+    const query = `name=${encodeURIComponent(file.name || "file")}`;
+    setChatStatus(`Загружаю ${file.name || "файл"}…`);
+    // Прогресс пишется по имени: fileId появится только после ответа сервера.
+    registerChatFileProgress(file, { name: file.name || "", size: total });
+    let payload = null;
+    let failure = null;
+    try {
+      payload = await uploadWithProgress(file, query, total);
+    } catch (error) {
+      failure = error;
+    }
+    if (!payload || !payload.fileId) {
+      // Перетаскивание в окно программы раньше «молчало»: ошибка XHR
+      // проглатывалась. Один автоматический повтор через fetch, затем
+      // честное сообщение с причиной.
+      try {
+        payload = await uploadWithoutProgress(file, query);
+        failure = null;
+      } catch (error) {
+        failure = error || failure;
+      }
+    }
+    if (!payload || !payload.fileId) {
+      updateChatFileProgress(file, 0, total, "error");
+      setChatStatus("");
+      showToast(
+        `Не удалось загрузить файл: ${(failure && failure.message) || "ошибка"}`
+      );
+      return false;
+    }
+    updateChatFileProgress(file, total, total, "done");
+    setChatStatus("");
+    state.sharePort = Number(payload && payload.sharePort) || state.sharePort;
+    state.roomPort = Number(payload && payload.roomPort) || state.roomPort;
+    const url = buildShareUrl(payload.fileId);
+    if (!url) {
+      showToast("Сервер комнаты не выдал ссылку на файл");
+      return false;
+    }
+    return broadcastFile({
+      fileId: payload.fileId,
+      name: payload.name,
+      size: payload.size,
+      kind: "chat",
+      url,
+    });
+  }
+  // -------------------------------- Баны ------------------------------------ //
+  // Список банов видит только хост комнаты (сервер отдаёт его лишь локальному
+  // клиенту). Гость после разбана может подключиться снова сразу же.
+  function updateHostBadges() {
+    if (ui.localHostBadge) {
+      // Свой бейдж — только у настоящего создателя комнаты (hostId с сервера).
+      ui.localHostBadge.hidden = !(
+        state.isHost && (!state.hostId || state.hostId === state.peerId)
+      );
+    }
+    state.peers.forEach((peer) => {
+      const isHostPeer = Boolean(state.hostId) && state.hostId === peer.id;
+      if (peer.card) {
+        peer.card.classList.toggle("is-host", isHostPeer);
+      }
+      if (peer.hostBadge) {
+        peer.hostBadge.hidden = !isHostPeer;
+      }
+    });
+  }
+
+  function updateBansUi() {
+    const canSee = Boolean(state.isHost && state.inCall);
+    if (ui.bansBtn) {
+      ui.bansBtn.hidden = !canSee;
+    }
+    if (ui.bansCount) {
+      const count = state.bans.length;
+      ui.bansCount.hidden = !count;
+      ui.bansCount.textContent = String(count);
+    }
+    if (!canSee) {
+      closeBansModal();
+    }
+  }
+
+  async function refreshBans(silent) {
+    if (!state.isHost || !state.inCall) {
+      state.bans = [];
+      updateBansUi();
+      return;
+    }
+    try {
+      const response = await fetch("/api/bans", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error("HTTP " + response.status);
+      }
+      const data = await response.json();
+      state.bans = Array.isArray(data && data.banned) ? data.banned : [];
+      updateBansUi();
+      renderBans();
+    } catch (error) {
+      if (!silent) {
+        showToast("Не удалось получить список банов");
+      }
+    }
+  }
+
+  function banTimeLeft(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (total >= 3600) {
+      return `${Math.floor(total / 3600)} ч ${Math.round((total % 3600) / 60)} мин`;
+    }
+    if (total >= 60) {
+      return `${Math.ceil(total / 60)} мин`;
+    }
+    return `${total} с`;
+  }
+
+  function renderBans() {
+    if (!ui.bansList) {
+      return;
+    }
+    ui.bansList.innerHTML = "";
+    const items = Array.isArray(state.bans) ? state.bans : [];
+    if (ui.bansEmpty) {
+      ui.bansEmpty.hidden = items.length > 0;
+    }
+    items.forEach((item) => {
+      const row = document.createElement("li");
+      row.className = "bans-item";
+      row.dataset.ip = String(item.ip || "");
+
+      const who = document.createElement("div");
+      who.className = "bans-who";
+      const name = document.createElement("span");
+      name.className = "bans-name";
+      name.textContent = cleanName(item.name) || "Участник";
+      const ip = document.createElement("code");
+      ip.className = "bans-ip";
+      ip.textContent = String(item.ip || "—");
+      who.appendChild(name);
+      who.appendChild(ip);
+
+      const left = document.createElement("span");
+      left.className = "bans-left";
+      left.textContent = banTimeLeft(item.seconds);
+
+      const button = document.createElement("button");
+      button.className = "btn ghost tiny bans-unban";
+      button.type = "button";
+      button.textContent = "Разбанить";
+      button.addEventListener("click", () => {
+        unbanIp(String(item.ip || ""), button);
+      });
+
+      row.appendChild(who);
+      row.appendChild(left);
+      row.appendChild(button);
+      ui.bansList.appendChild(row);
+    });
+  }
+
+  async function unbanIp(ip, button) {
+    if (!ip) {
+      return;
+    }
+    if (button) {
+      button.disabled = true;
+    }
+    try {
+      const response = await fetch("/api/bans/unban", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip }),
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error((data && data.detail) || "HTTP " + response.status);
+      }
+      state.bans = Array.isArray(data && data.banned) ? data.banned : [];
+      updateBansUi();
+      renderBans();
+      showToast(`IP ${ip} разбанен — участник может вернуться`);
+    } catch (error) {
+      showToast(error.message || "Не удалось разбанить IP");
+    } finally {
+      if (button) {
+        button.disabled = false;
+      }
+    }
+  }
+
+  function openBansModal() {
+    if (!state.isHost || !state.inCall) {
+      return;
+    }
+    state.bansOpen = true;
+    renderBans();
+    if (ui.bansModal) {
+      ui.bansModal.hidden = false;
+      ui.bansModal.classList.add("is-visible");
+    }
+    refreshBans(false);
+  }
+
+  function closeBansModal() {
+    state.bansOpen = false;
+    if (!ui.bansModal) {
+      return;
+    }
+    ui.bansModal.classList.remove("is-visible");
+    ui.bansModal.hidden = true;
+  }
+
+  // ------------------------- Блок «Сетевые серверы (STUN)» ----------------- //
+  function setupStun() {
+    if (!(state.stunServers || []).length) {
+      // Список из localStorage доступен сразу: iceServers заполняется ещё до
+      // ответа сервера, поэтому RTCPeerConnection создаётся с пулом STUN.
+      const stored = readStoredStunServers();
+      state.stunServers = stored.length ? stored : [...DEFAULT_STUN_SERVERS];
+    }
+    applyIceServers();
+    if (ui.stunAddBtn) {
+      ui.stunAddBtn.addEventListener("click", addStunServer);
+    }
+    if (ui.stunResetBtn) {
+      ui.stunResetBtn.addEventListener("click", resetStunServers);
+    }
+    if (ui.stunInput) {
+      ui.stunInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addStunServer();
+        }
+      });
+    }
+    renderStunServers();
+  }
+
+  function setupBans() {
+    if (ui.bansBtn) {
+      ui.bansBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (state.bansOpen) {
+          closeBansModal();
+        } else {
+          openBansModal();
+        }
+      });
+    }
+    if (ui.bansCloseBtn) {
+      ui.bansCloseBtn.addEventListener("click", closeBansModal);
+    }
+    if (ui.bansModal) {
+      ui.bansModal.addEventListener("click", (event) => {
+        if (event.target === ui.bansModal) {
+          closeBansModal();
+        }
+      });
+    }
+  }
+
+  // --------------------------- Виртуальная LAN ------------------------------ //
+  // wireguard.exe ищется автоматически (ручной путь, lan_modules, PATH, реестр,
+  // Program Files). Если клиент WireGuard не найден, модалка предлагает указать
+  // файл вручную. Хост поднимает сервер WireGuard 10.10.0.1 и выдаёт участникам
+  // готовые конфиги с адресами 10.10.0.2, 10.10.0.3 и т.д. Отдельный wintun.dll
+  // не нужен: официальный клиент разворачивает драйвер адаптера сам.
+  const LAN_HINT =
+    "Для работы виртуальной локальной сети установите официальный клиент " +
+    "WireGuard для Windows (или укажите путь к wireguard.exe вручную), " +
+    "после чего нажмите переключатель заново.";
+
+  async function lanApi(path, method, body) {
+    const options = { method: method || "GET", cache: "no-store" };
+    if (body !== undefined && body !== null) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch("/api/lan" + path, options);
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = null;
+    }
+    if (!response.ok) {
+      const detail =
+        data && typeof data.detail === "string"
+          ? data.detail
+          : "HTTP " + response.status;
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  function lanStatusOf(data) {
+    if (data && data.status && typeof data.status === "object") {
+      return data.status;
+    }
+    return data || {};
+  }
+
+  function mergeLanInfo(data) {
+    // Статус этого компьютера (/api/lan/status) не содержит состояния комнаты:
+    // room приходит только от хоста (welcome и lan_state) и его нельзя затирать,
+    // иначе участник видит «хост не включил LAN», хотя сеть включена.
+    const next = Object.assign({}, state.lanInfo || {}, data || {});
+    const room = data && data.room !== undefined
+      ? data.room
+      : state.lanInfo && state.lanInfo.room;
+    if (room !== undefined) {
+      next.room = room;
+    }
+    state.lanInfo = next;
+    return next;
+  }
+
+  function renderLanExe(exe) {
+    if (!ui.lanExePath) {
+      return;
+    }
+    const path = String((exe && exe.path) || "");
+    const source = String((exe && exe.source) || "").trim();
+    ui.lanExePath.textContent = path ? (source ? path + " (" + source + ")" : path) : "не найден";
+    ui.lanExePath.title = path || "";
+  }
+
+  function showLanError(text) {
+    if (!ui.lanError) {
+      return;
+    }
+    ui.lanError.textContent = text || LAN_HINT;
+    ui.lanError.hidden = false;
+  }
+
+  function hideLanError() {
+    if (!ui.lanError) {
+      return;
+    }
+    ui.lanError.hidden = true;
+    ui.lanError.textContent = "";
+  }
+
+  // Диагностика UDP-моста: без этих счётчиков нельзя понять, хост не отправил
+  // анонс лобби или участник не смог впрыснуть его в свою сеть.
+  function renderLanRelay(relay) {
+    if (!ui.lanRelay) {
+      return;
+    }
+    const data = relay && typeof relay === "object" ? relay : {};
+    const mode = String(data.mode || "").trim();
+    if (!mode) {
+      ui.lanRelay.textContent = "не запущен";
+      ui.lanRelay.title = data.error ? String(data.error) : "";
+      return;
+    }
+    const peers = Array.isArray(data.peers) ? data.peers.map(String) : [];
+    const targets = Array.isArray(data.broadcastTargets)
+      ? data.broadcastTargets.map(String)
+      : [];
+    const parts = [
+      mode,
+      "поймано " + (Number(data.captured) || 0),
+      "отправлено " + (Number(data.forwarded) || 0),
+      "принято " + (Number(data.received) || 0),
+      "впрыснуто " + (Number(data.injected) || 0),
+      "транзит " + (Number(data.transited) || 0),
+      "ошибок " + (Number(data.errors) || 0),
+    ];
+    if (Number(data.noPeers) > 0) {
+      parts.push("без адресов " + Number(data.noPeers));
+    }
+    if (data.reinject) {
+      parts.push("дубль-broadcast");
+    }
+    if (peers.length) {
+      parts.push("цели: " + peers.join(", "));
+    } else {
+      parts.push("цели: нет");
+    }
+    if (targets.length) {
+      parts.push("broadcast: " + targets.join(", "));
+    }
+    ui.lanRelay.textContent = parts.join(" · ");
+    ui.lanRelay.title = [
+      "режим: " + mode,
+      "портов: " + (Number(data.ports) || 0),
+      data.error ? "ошибка: " + String(data.error) : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
+  }
+
+  function openLanModal(data) {
+    const status = lanStatusOf(data);
+    mergeLanInfo(status);
+    const modules =
+      (data && data.modules) || (status && status.modules) || { files: [] };
+    renderLanExe((data && data.exe) || modules.exe || status.exe);
+    renderLanRelay(status && status.relay);
+    hideLanError();
+    if (ui.lanModal) {
+      ui.lanModal.hidden = false;
+      ui.lanModal.classList.add("is-visible");
+    }
+  }
+
+  function closeLanModal() {
+    if (!ui.lanModal) {
+      return;
+    }
+    ui.lanModal.classList.remove("is-visible");
+    ui.lanModal.hidden = true;
+  }
+
+  function updatePeerLan(peer) {
+    if (!peer || !peer.lanBtn) {
+      return;
+    }
+    const ip = state.lanIps[peer.id] || "";
+    peer.lanBtn.hidden = !ip;
+    if (ip) {
+      peer.lanBtn.textContent = "LAN " + ip;
+      peer.lanBtn.title = "Скопировать " + ip;
+    }
+  }
+
+  function updateLocalLanIp() {
+    if (!ui.localLanIp) {
+      return;
+    }
+    const ip = state.lanSelfIp;
+    ui.localLanIp.hidden = !ip;
+    if (ip) {
+      ui.localLanIp.textContent = "LAN " + ip;
+      ui.localLanIp.title = "Скопировать " + ip;
+    }
+  }
+
+  function lanChannelLabel() {
+    // Канал связи виртуальной сети (нейтрально, без брендов), локальная сеть
+    // или внешний адрес, открытый через UPnP.
+    const room = (state.lanInfo && state.lanInfo.room) || {};
+    const endpoint = String(room.hostEndpoint || "");
+    if (!endpoint) {
+      return "";
+    }
+    const ip = endpoint.split(":")[0];
+    if (
+      ip.indexOf("26.") === 0 ||
+      ip.indexOf("25.") === 0 ||
+      ip.indexOf("10.147.") === 0 ||
+      ip.indexOf("10.242.") === 0 ||
+      ip.indexOf("100.64.") === 0
+    ) {
+      return "виртуальная сеть " + endpoint;
+    }
+    if (
+      ip.indexOf("192.168.") === 0 ||
+      ip.indexOf("172.") === 0 ||
+      ip.indexOf("10.") === 0
+    ) {
+      return "локальная сеть " + endpoint;
+    }
+    return "внешний адрес " + endpoint;
+  }
+
+  function updateLanUi() {
+    if (ui.lanBtn) {
+      const channel = lanChannelLabel();
+      // Пока WireGuard поднимает туннель, повторный клик запускает вторую
+      // попытку установки службы — кнопка ждёт завершения запроса.
+      ui.lanBtn.disabled = Boolean(state.lanBusy || state.lanPending);
+      ui.lanBtn.classList.toggle("is-busy", Boolean(state.lanBusy || state.lanPending));
+      ui.lanBtn.classList.toggle("is-smart", state.lanEnabled || state.lanPending);
+      ui.lanBtn.title = state.lanEnabled
+        ? "Виртуальная LAN включена" +
+          (channel ? " (" + channel + ")" : "") +
+          " — нажмите, чтобы выключить"
+        : "Виртуальная LAN (для игр по сети)";
+    }
+    if (ui.lanPill) {
+      const show = state.inCall && (state.lanEnabled || state.lanPending);
+      ui.lanPill.hidden = !show;
+      ui.lanPill.classList.toggle("is-on", state.lanEnabled);
+      ui.lanPill.title = lanChannelLabel();
+      if (ui.lanPillText) {
+        if (state.lanEnabled) {
+          ui.lanPillText.textContent = "LAN: " + (state.lanSelfIp || "вкл.");
+        } else {
+          // Плашка честно называет этап: туннель поднимается несколько
+          // секунд, и без подписи ожидание выглядит как зависание.
+          ui.lanPillText.textContent = "LAN: ожидание WireGuard…";
+        }
+      }
+    }
+    updateLocalLanIp();
+  }
+
+  function onLanIp(message) {
+    const id = message && message.peerId;
+    if (!id) {
+      return;
+    }
+    const ip = String((message && message.ip) || "");
+    if (ip) {
+      state.lanIps[id] = ip;
+    } else {
+      delete state.lanIps[id];
+    }
+    const peer = state.peers.get(id);
+    if (peer) {
+      updatePeerCard(peer);
+    }
+  }
+
+  function applyLanIps(map) {
+    if (!map || typeof map !== "object") {
+      return;
+    }
+    Object.keys(map).forEach((id) => {
+      const ip = String(map[id] || "");
+      if (ip) {
+        state.lanIps[id] = ip;
+      }
+    });
+    state.peers.forEach((peer) => updatePeerLan(peer));
+  }
+
+  function onLanState(message) {
+    const lan = (message && message.lan) || {};
+    mergeLanInfo({ room: lan });
+    applyLanIps(message && message.ips);
+    if (!state.isHost && state.lanEnabled && lan.enabled === false) {
+      disableLan(true);
+      showToast("Хост выключил виртуальную LAN");
+      return;
+    }
+    updateLanUi();
+  }
+
+  function applyLanStatus(status) {
+    const data = status || {};
+    mergeLanInfo(data);
+    state.lanEnabled = Boolean(data.enabled);
+    state.lanSelfIp = String(data.virtualIp || "");
+    renderLanRelay(data.relay);
+    if (!state.lanEnabled) {
+      state.lanPending = false;
+    }
+    updateLanUi();
+  }
+
+  function stopLanPoll() {
+    if (state.lanPoll) {
+      window.clearInterval(state.lanPoll);
+      state.lanPoll = 0;
+    }
+  }
+
+  function resetLanState() {
+    stopLanPoll();
+    state.lanEnabled = false;
+    state.lanPending = false;
+    state.lanSelfIp = "";
+    state.lanIps = {};
+    state.lanBusy = false;
+    state.lanPicking = false;
+    state.peers.forEach((peer) => updatePeerLan(peer));
+    updateLanUi();
+  }
+
+  function startLanPoll() {
+    stopLanPoll();
+    state.lanPoll = window.setInterval(async () => {
+      if (!state.inCall || !state.lanEnabled) {
+        stopLanPoll();
+        return;
+      }
+      try {
+        const status = await lanApi("/status");
+        if (!status || !status.enabled) {
+          resetLanState();
+          showToast("Виртуальная LAN отключена");
+          return;
+        }
+        if (status.virtualIp && status.virtualIp !== state.lanSelfIp) {
+          reportLanIp(status.virtualIp);
+        }
+        // Счётчики моста обновляем на каждом шаге: по ним видно, доходят ли
+        // анонсы игр до участников.
+        renderLanRelay(status.relay);
+        updateLanUi();
+      } catch (error) {
+        /* сервер занят — повторим на следующем шаге */
+      }
+    }, 4000);
+  }
+
+  function reportLanIp(ip) {
+    const value = String(ip || "");
+    if (!value) {
+      return;
+    }
+    state.lanSelfIp = value;
+    updateLanUi();
+    sendSignal({ type: "lan_ip", ip: value });
+  }
+
+  function afterLanEnabled(status) {
+    applyLanStatus(status);
+    state.lanPending = false;
+    updateLanUi();
+    reportLanIp(state.lanSelfIp);
+    startLanPoll();
+    closeLanModal();
+    const channel = lanChannelLabel();
+    if (!state.isHost && channel) {
+      // Участнику важно знать, через какой канал он подключился к хосту.
+      showToast(
+        "Виртуальная LAN включена: " +
+          (state.lanSelfIp || "подключено") +
+          " — " +
+          channel
+      );
+      return;
+    }
+    showToast(
+      state.lanSelfIp
+        ? "Виртуальная LAN включена: " + state.lanSelfIp
+        : "Виртуальная LAN включена"
+    );
+  }
+
+  async function disableLan(silent) {
+    stopLanPoll();
+    try {
+      await lanApi("/toggle", "POST", { enabled: false });
+    } catch (error) {
+      /* сеть уже выключена или сервер закрыт */
+    }
+    if (state.lanSelfIp) {
+      // Сообщаем комнате, что наш адрес больше не действует.
+      sendSignal({ type: "lan_ip", ip: "" });
+    }
+    resetLanState();
+    if (!silent) {
+      showToast("Виртуальная LAN выключена");
+    }
+  }
+
+  async function enableLanRequest(payload) {
+    try {
+      const data = await lanApi(
+        "/toggle",
+        "POST",
+        Object.assign({ enabled: true }, payload || {})
+      );
+      if (data && data.ok) {
+        applyLanStatus(data.status || data);
+        return data;
+      }
+      if (data && data.needsFiles) {
+        openLanModal(data);
+        return data;
+      }
+      if (data && data.error) {
+        showToast(data.error);
+      }
+      return data;
+    } catch (error) {
+      showToast(error.message || "Не удалось включить виртуальную LAN");
+      return null;
+    }
+  }
+
+  async function onLanToggle() {
+    if (state.lanBusy) {
+      return;
+    }
+    if (!state.inCall) {
+      showToast("Виртуальная LAN включается во время звонка");
+      return;
+    }
+    if (state.lanEnabled) {
+      await disableLan(false);
+      return;
+    }
+    state.lanBusy = true;
+    try {
+      const status = await lanApi("/status");
+      mergeLanInfo(status || {});
+      if (!status || status.available === false) {
+        showToast((status && status.error) || "Виртуальная LAN недоступна");
+        return;
+      }
+      const modules = status.modules || {};
+      if (!modules.ready) {
+        // Клиент WireGuard не найден — показываем модалку ручного выбора.
+        openLanModal(status);
+        return;
+      }
+      if (state.isHost) {
+        showToast("Подключение виртуальной сети (ожидание WireGuard)…");
+        state.lanPending = true;
+        updateLanUi();
+        const data = await enableLanRequest({});
+        if (data && data.ok) {
+          afterLanEnabled(data.status || data);
+        } else {
+          state.lanPending = false;
+          updateLanUi();
+        }
+        return;
+      }
+      const roomLan = (state.lanInfo && state.lanInfo.room) || {};
+      if (roomLan.enabled === false) {
+        // Хост явно выключил сеть: просить конфиг бессмысленно.
+        showToast("Сначала включите виртуальную LAN на компьютере хоста");
+        return;
+      }
+      state.lanPending = true;
+      updateLanUi();
+      if (!sendSignal({ type: "lan_request" })) {
+        state.lanPending = false;
+        updateLanUi();
+        showToast("Нет связи с комнатой — повторите позже");
+      }
+    } catch (error) {
+      state.lanPending = false;
+      updateLanUi();
+      showToast(error.message || "Ошибка виртуальной LAN");
+    } finally {
+      state.lanBusy = false;
+      // Кнопка разблокируется только после ответа сервера: иначе она
+      // осталась бы disabled до следующей перерисовки статуса LAN.
+      updateLanUi();
+    }
+  }
+
+  async function onLanConnect(message) {
+    state.lanPending = false;
+    const config = String((message && message.config) || "");
+    if (!config) {
+      updateLanUi();
+      showToast((message && message.error) || "Хост не выдал конфиг виртуальной LAN");
+      return;
+    }
+    state.lanPending = true;
+    updateLanUi();
+    showToast("Подключение виртуальной сети (ожидание WireGuard)…");
+    const data = await enableLanRequest({ config });
+    state.lanPending = false;
+    if (data && data.ok) {
+      afterLanEnabled(data.status || data);
+    } else {
+      updateLanUi();
+    }
+  }
+
+  async function pickLanExe() {
+    if (state.lanPicking) {
+      return;
+    }
+    state.lanPicking = true;
+    if (ui.lanPickBtn) {
+      ui.lanPickBtn.disabled = true;
+    }
+    hideLanError();
+    try {
+      const data = await lanApi("/pick-exe", "POST");
+      if (!data) {
+        return;
+      }
+      renderLanExe(data.exe);
+      if (!data.ok) {
+        if (!data.cancelled) {
+          showLanError(LAN_HINT);
+        }
+        return;
+      }
+      closeLanModal();
+      showToast("wireguard.exe выбран — включаю виртуальную LAN");
+      await onLanToggle();
+    } catch (error) {
+      showLanError(error.message || LAN_HINT);
+    } finally {
+      state.lanPicking = false;
+      if (ui.lanPickBtn) {
+        ui.lanPickBtn.disabled = false;
+      }
+    }
+  }
+
+  function setupLan() {
+    if (ui.lanBtn) {
+      ui.lanBtn.addEventListener("click", onLanToggle);
+    }
+    if (ui.lanCancelBtn) {
+      ui.lanCancelBtn.addEventListener("click", closeLanModal);
+    }
+    if (ui.lanModal) {
+      ui.lanModal.addEventListener("click", (event) => {
+        if (event.target === ui.lanModal) {
+          closeLanModal();
+        }
+      });
+    }
+    if (ui.lanPickBtn) {
+      // Диалог выбора wireguard.exe открывает бэкенд (pywebview/tkinter).
+      ui.lanPickBtn.addEventListener("click", pickLanExe);
+    }
+    if (ui.localLanIp) {
+      ui.localLanIp.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const ip = state.lanSelfIp;
+        if (!ip) {
+          return;
+        }
+        copyText(ip)
+          .then((ok) => showToast(ok ? `IP ${ip} скопирован` : "Не удалось скопировать IP"))
+          .catch(() => showToast("Не удалось скопировать IP"));
+      });
+    }
+  }
+
+
+
+
+
+  // --------------------------- Старт и финиш звонка ------------------------- //
+  function showScreen(name) {
+    const inCall = name === "call";
+    if (ui.home) {
+      ui.home.classList.toggle("is-active", !inCall);
+    }
+    if (ui.call) {
+      ui.call.classList.toggle("is-active", inCall);
+    }
+  }
+
+  function ownTarget() {
+    const port = normalizePort(
+      window.location.port,
+      normalizePort(config.port, DEFAULT_PORT)
+    );
+    // location.hostname у IPv6-ссылки приходит в скобках: [2a02::1].
+    return { ip: hostFromUrl(window.location.hostname) || "127.0.0.1", port };
+  }
+
+  // Адрес гостя берётся только из кода комнаты или ссылки приглашения.
+  function guestTarget() {
+    const pending = state.pendingJoin;
+    if (!pending || !pending.ip) {
+      return null;
+    }
+    return { ip: pending.ip, port: normalizePort(pending.port, DEFAULT_PORT) };
+  }
+
+  function ownAddressList() {
+    const network = state.network || {};
+    const ips = Array.isArray(network.ips) ? network.ips : [];
+    const list = ips.map((ip) => String(ip || "").trim()).filter(Boolean);
+    // Свои глобальные IPv6 тоже свои: иначе гость по IPv6-коду подключится
+    // к самому себе.
+    const ipv6 = Array.isArray(network.ipv6Addresses) ? network.ipv6Addresses : [];
+    ipv6.forEach((ip) => {
+      const text = String(ip || "").trim();
+      if (text) {
+        list.push(text);
+      }
+    });
+    if (network.ipv6) {
+      list.push(String(network.ipv6));
+    }
+    return list;
+  }
+
+  function isOwnAddress(ip) {
+    const text = hostFromUrl(ip).toLowerCase();
+    if (!text) {
+      return false;
+    }
+    if (["127.0.0.1", "localhost", "::1", "0.0.0.0"].indexOf(text) >= 0) {
+      return true;
+    }
+    if (ownAddressList().some((item) => item.toLowerCase() === text)) {
+      return true;
+    }
+    const host = hostFromUrl(window.location.hostname).toLowerCase();
+    return Boolean(host) && host === text;
+  }
+
+  function setJoinHint(text, warn) {
+    if (!ui.joinHint) {
+      return;
+    }
+    ui.joinHint.textContent = text;
+    ui.joinHint.classList.toggle("is-warn", Boolean(warn));
+  }
+
+  function showOwnAddressWarning() {
+    setJoinHint(
+      "Это адрес вашего компьютера — подключиться к самому себе нельзя. Проверьте код комнаты.",
+      true
+    );
+    showToast("Нельзя подключиться к собственному адресу");
+    if (ui.roomCodeInput) {
+      ui.roomCodeInput.focus();
+    }
+  }
+
+  // Пароль комнаты хранится на сервере хоста в памяти (пусто — вход свободный).
+  async function applyRoomPassword(password) {
+    const secret = String(password || "").trim().slice(0, MAX_ROOM_PASSWORD);
+    try {
+      const response = await fetch("/api/room/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: secret }),
+      });
+      if (response.ok) {
+        return true;
+      }
+      let detail = "";
+      try {
+        const data = await response.json();
+        detail = data && data.detail ? String(data.detail) : "";
+      } catch (error) {
+        detail = "";
+      }
+      showToast(detail || `Не удалось задать пароль комнаты (HTTP ${response.status})`);
+      return false;
+    } catch (error) {
+      showToast("Сервер комнаты недоступен: пароль не сохранён");
+      return false;
+    }
+  }
+
+  // ------------------------ Фон звонка: не засыпаем ------------------------- //
+  // Windows гасит экран, а браузер приостанавливает звук, когда вкладка ушла в
+  // фон. Пока идёт звонок держим MediaSession, Wake Lock и тихий аудиопоток,
+  // чтобы собеседники оставались на связи.
+  function setupMediaSession() {
+    const session = navigator.mediaSession;
+    if (!session || typeof window.MediaMetadata !== "function") {
+      return;
+    }
+    try {
+      session.metadata = new window.MediaMetadata({
+        title: "GarnyDS — Голосовой звонок",
+        artist: "В комнате",
+        album: "GarnyDS",
+      });
+      session.playbackState = "playing";
+      const noop = () => {};
+      // Системные «пауза/стоп» не должны обрывать звонок: возвращаем статус.
+      const keepPlaying = () => {
+        try {
+          session.playbackState = "playing";
+        } catch (error) {
+          /* статус недоступен */
+        }
+        if (state.keepAliveContext && state.keepAliveContext.state !== "running") {
+          state.keepAliveContext.resume().catch(() => {});
+        }
+        startKeepAliveAudio();
+      };
+      ["pause", "play", "stop"].forEach((action) => {
+        try {
+          session.setActionHandler(action, keepPlaying);
+        } catch (error) {
+          /* действие не поддерживается браузером */
+        }
+      });
+      ["seekbackward", "seekforward", "nexttrack", "previoustrack"].forEach(
+        (action) => {
+          try {
+            session.setActionHandler(action, noop);
+          } catch (error) {
+            /* действие не поддерживается браузером */
+          }
+        }
+      );
+    } catch (error) {
+      /* метаданные недоступны */
+    }
+  }
+
+  // Тихая WAV-дорожка (1 секунда, 8 кГц, 8 бит, моно). Телефон считает вкладку
+  // «играющей» и не выгружает её вместе с микрофоном, когда экран гаснет.
+  function silentWavDataUri() {
+    if (state.silentWav) {
+      return state.silentWav;
+    }
+    const sampleRate = 8000;
+    const dataSize = sampleRate;
+    const buffer = new Uint8Array(44 + dataSize);
+    const writeText = (offset, text) => {
+      for (let index = 0; index < text.length; index += 1) {
+        buffer[offset + index] = text.charCodeAt(index);
+      }
+    };
+    const writeU32 = (offset, value) => {
+      buffer[offset] = value & 0xff;
+      buffer[offset + 1] = (value >> 8) & 0xff;
+      buffer[offset + 2] = (value >> 16) & 0xff;
+      buffer[offset + 3] = (value >> 24) & 0xff;
+    };
+    const writeU16 = (offset, value) => {
+      buffer[offset] = value & 0xff;
+      buffer[offset + 1] = (value >> 8) & 0xff;
+    };
+    writeText(0, "RIFF");
+    writeU32(4, 36 + dataSize);
+    writeText(8, "WAVE");
+    writeText(12, "fmt ");
+    writeU32(16, 16);
+    writeU16(20, 1);
+    writeU16(22, 1);
+    writeU32(24, sampleRate);
+    writeU32(28, sampleRate);
+    writeU16(32, 1);
+    writeU16(34, 8);
+    writeText(36, "data");
+    writeU32(40, dataSize);
+    // В 8-битном PCM тишина — это 128, а не 0.
+    buffer.fill(128, 44);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let index = 0; index < buffer.length; index += chunk) {
+      binary += String.fromCharCode.apply(null, buffer.subarray(index, index + chunk));
+    }
+    state.silentWav = `data:audio/wav;base64,${window.btoa(binary)}`;
+    return state.silentWav;
+  }
+
+  function keepAliveAudioEl() {
+    if (ui.keepAliveAudio) {
+      return ui.keepAliveAudio;
+    }
+    const el = document.createElement("audio");
+    el.id = "keep-alive-audio";
+    el.className = "keep-alive-audio";
+    el.loop = true;
+    el.setAttribute("playsinline", "");
+    el.setAttribute("preload", "auto");
+    el.setAttribute("aria-hidden", "true");
+    document.body.appendChild(el);
+    ui.keepAliveAudio = el;
+    return el;
+  }
+
+  function startKeepAliveAudio() {
+    const el = keepAliveAudioEl();
+    if (!el) {
+      return;
+    }
+    if (!el.getAttribute("src") || el.src.indexOf("data:audio/wav") !== 0) {
+      el.src = silentWavDataUri();
+    }
+    el.loop = true;
+    el.muted = false;
+    // Громкость почти нулевая: дорожка нужна ради статуса «играет».
+    el.volume = 0.0001;
+    state.keepAliveAudioOn = true;
+    const played = el.play();
+    if (played && typeof played.catch === "function") {
+      played.catch(() => {
+        state.keepAliveAudioOn = false;
+      });
+    }
+  }
+
+  function stopKeepAliveAudio() {
+    state.keepAliveAudioOn = false;
+    const el = ui.keepAliveAudio;
+    if (!el) {
+      return;
+    }
+    try {
+      el.pause();
+    } catch (error) {
+      /* уже остановлено */
+    }
+    el.removeAttribute("src");
+    try {
+      el.load();
+    } catch (error) {
+      /* источник уже пуст */
+    }
+  }
+
+
+  async function requestWakeLock() {
+    if (!navigator.wakeLock || state.wakeLock) {
+      return;
+    }
+    try {
+      state.wakeLock = await navigator.wakeLock.request("screen");
+      state.wakeLock.addEventListener("release", () => {
+        state.wakeLock = null;
+      });
+    } catch (error) {
+      state.wakeLock = null;
+    }
+  }
+
+  function releaseWakeLock() {
+    const lock = state.wakeLock;
+    state.wakeLock = null;
+    if (lock && typeof lock.release === "function") {
+      try {
+        lock.release();
+      } catch (error) {
+        /* уже отпущен */
+      }
+    }
+  }
+
+  function startKeepAlive() {
+    // Тихая дорожка живёт отдельно от аудиоконтекста: телефоны уважают именно
+    // играющий <audio>, даже если WebAudio усыплён.
+    startKeepAliveAudio();
+    if (state.keepAliveContext) {
+      if (state.keepAliveContext.state !== "running") {
+        state.keepAliveContext.resume().catch(() => {});
+      }
+      return;
+    }
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) {
+      return;
+    }
+    try {
+      const ctx = new Ctor();
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      // Неслышимый тон держит аудиосессию активной, пока вкладка в фоне.
+      gain.gain.value = 0.0001;
+      oscillator.frequency.value = 40;
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      oscillator.start();
+      state.keepAliveContext = ctx;
+      state.keepAliveNodes = { oscillator, gain };
+    } catch (error) {
+      state.keepAliveContext = null;
+      state.keepAliveNodes = null;
+    }
+  }
+
+  function stopKeepAlive() {
+    const nodes = state.keepAliveNodes;
+    const ctx = state.keepAliveContext;
+    state.keepAliveContext = null;
+    state.keepAliveNodes = null;
+    if (nodes && nodes.oscillator) {
+      try {
+        nodes.oscillator.stop();
+      } catch (error) {
+        /* уже остановлен */
+      }
+    }
+    if (ctx && typeof ctx.close === "function") {
+      try {
+        ctx.close();
+      } catch (error) {
+        /* уже закрыт */
+      }
+    }
+    stopKeepAliveAudio();
+    releaseWakeLock();
+  }
+
+  // Телефон в фоне иногда обрывает микрофон: трек становится ended, и голос
+  // пропадает. Тогда заново берём звук и переставляем его во все соединения.
+  async function checkMicAlive() {
+    if (!state.inCall || state.micOn === false || !state.localStream) {
+      return true;
+    }
+    const tracks = state.localStream.getAudioTracks();
+    if (tracks.length > 0 && tracks.some((track) => track.readyState === "live")) {
+      return true;
+    }
+    if (state.micRestoring) {
+      return false;
+    }
+    state.micRestoring = true;
+    let restored = false;
+    try {
+      await setNoiseMode(state.noiseMode, { silent: true });
+      const fresh = state.localStream ? state.localStream.getAudioTracks() : [];
+      restored = fresh.some((track) => track.readyState === "live");
+    } catch (error) {
+      restored = false;
+    } finally {
+      state.micRestoring = false;
+    }
+    if (restored) {
+      startKeepAlive();
+      showToast("Микрофон восстановлен после сворачивания");
+      return true;
+    }
+    showToast("Микрофон отключился — включите его заново");
+    return false;
+  }
+
+  function startMicWatch() {
+    stopMicWatch();
+    // Сторож работает и в фоне: браузер режет таймеры, но 4 секунды он держит.
+    state.micWatchTimer = window.setInterval(() => {
+      checkMicAlive();
+    }, 4000);
+  }
+
+  function stopMicWatch() {
+    if (state.micWatchTimer) {
+      window.clearInterval(state.micWatchTimer);
+      state.micWatchTimer = null;
+    }
+  }
+
+  // Возврат из фона: возобновляем звук, проверяем микрофон и снова просим Wake Lock.
+  function handleVisibilityChange() {
+    if (!state.inCall) {
+      return;
+    }
+    if (state.keepAliveContext && state.keepAliveContext.state !== "running") {
+      state.keepAliveContext.resume().catch(() => {});
+    }
+    if (state.audioContext && state.audioContext.state === "suspended") {
+      state.audioContext.resume().catch(() => {});
+    }
+    // Дорожку перезапускаем и при уходе в фон, и при возврате.
+    startKeepAliveAudio();
+    const session = navigator.mediaSession;
+    if (session) {
+      try {
+        session.playbackState = "playing";
+      } catch (error) {
+        /* статус недоступен */
+      }
+    }
+    if (document.visibilityState !== "visible") {
+      return;
+    }
+    window.setTimeout(() => {
+      checkMicAlive();
+    }, 600);
+    requestWakeLock();
+  }
+
+  async function startCall(options) {
+    if (state.inCall) {
+      return;
+    }
+    const opts = options || {};
+    const mode = opts.mode === "guest" ? "guest" : "host";
+    let target = ownTarget();
+    let password = "";
+
+    if (mode === "guest") {
+      // Гость может вставить код комнаты вместо адреса: разворачиваем его.
+      const codeResult = await resolveJoinTarget();
+      if (codeResult.handled && !codeResult.ok) {
+        return;
+      }
+      const parsed = guestTarget();
+      if (!parsed) {
+        showToast("Введите код комнаты");
+        setJoinHint("Введите код комнаты (15 символов) от хоста.", true);
+        if (ui.roomCodeInput) {
+          ui.roomCodeInput.focus();
+        }
+        return;
+      }
+      if (!state.allowSelf && isOwnAddress(parsed.ip)) {
+        showOwnAddressWarning();
+        return;
+      }
+      setJoinHint(JOIN_HINT_TEXT, false);
+      target = parsed;
+      password = ui.joinPasswordInput
+        ? ui.joinPasswordInput.value.trim().slice(0, MAX_ROOM_PASSWORD)
+        : "";
+      saveConfigNow({ room_password: password });
+    } else {
+      password = ui.hostPasswordInput
+        ? ui.hostPasswordInput.value.trim().slice(0, MAX_ROOM_PASSWORD)
+        : "";
+      saveConfigNow({ room_password: password });
+      const applied = await applyRoomPassword(password);
+      if (!applied) {
+        return;
+      }
+    }
+
+    state.name = readNameFromInput();
+    applyOwnIdentity(state.name);
+    saveConfigNow({ last_name: state.name });
+
+    state.mode = mode;
+    state.inCall = true;
+    state.leaving = false;
+    state.isHost = mode === "host";
+    // Звонок начался: показываем кнопку экономии и включаем слежение за играми.
+    perfRender();
+    if (state.perf.auto && perfCanDetect()) {
+      startPerfPoll();
+      perfTick().catch(() => {});
+    }
+    // Телефонная кнопка «Назад» должна закрывать панели комнаты, а не страницу.
+    pushRoomHistoryEntry();
+    // E2EE: ключ чата из пароля комнаты (пусто — только TLS-канал).
+    await prepareChatCrypto(password);
+    state.peerId = null;
+    state.welcomed = false;
+    state.pendingSignals.length = 0;
+    state.roomAddress = `${target.ip}:${target.port}`;
+    state.joinIp = target.ip;
+    state.joinPort = target.port;
+    state.joinPassword = password;
+    state.reconnectAttempts = 0;
+
+    showScreen("call");
+    setStatus("Подключение к комнате…", "pending");
+    if (mode === "host") {
+      // «Создать комнату»: автоматический проброс портов на роутере (UPnP).
+      if (!(state.upnp && state.upnp.ok)) {
+        state.upnp = null;
+        updateUpnpUi();
+        openUpnp();
+      }
+    }
+    updateGridCount();
+    updateLocalCard();
+    updateNoiseButton();
+    updateScreenButton();
+    // На смартфоне чат не раскрывается сам: панель закрывает весь экран звонка.
+    setChatOpen(!state.mobile);
+    refreshShareInfo();
+
+    await ensureAudioContext();
+    setupMediaSession();
+    startKeepAlive();
+    startMicWatch();
+    startPingLoop();
+    requestWakeLock();
+
+    const mediaOk = await ensureMedia();
+    if (mediaOk) {
+      await refreshCameras();
+      await refreshMicrophones();
+    }
+
+    // Адреса нужны до подключения: сервер комнаты получит их в hello и
+    // сможет забрать файлы участника даже за NAT этого же роутера.
+    await refreshNetwork();
+
+    try {
+      await connectSignaling(target, password);
+    } catch (error) {
+      const message =
+        error && error.message ? error.message : "Не удалось подключиться";
+      showToast(message);
+      if (mode === "guest" && message.indexOf("парол") >= 0) {
+        setJoinHint(
+          "Неверный пароль комнаты — уточните его у хоста и попробуйте снова.",
+          true
+        );
+        if (ui.joinPasswordInput) {
+          ui.joinPasswordInput.focus();
+          ui.joinPasswordInput.select();
+        }
+      }
+      endCall({ silent: true });
+      return;
+    }
+
+    if (state.inCall) {
+      setStatus("Ожидание участников…", "pending");
+    }
+    updateGridCount();
+    updateRoomStatus();
+  }
+
+  function syncLocalTracksToPeers() {
+    if (!state.localStream) {
+      return;
+    }
+    const screenVideo = state.screenStream
+      ? state.screenStream.getVideoTracks()[0] || null
+      : null;
+    const tracks = state.localStream.getTracks().slice();
+    for (const peer of peerList()) {
+      let changed = false;
+      for (const source of tracks) {
+        const track =
+          state.screenOn && source.kind === "video" && screenVideo
+            ? screenVideo
+            : source;
+        if (track.kind === "audio") {
+          // Микрофон всегда идёт через свой сендер, чтобы не перепутать его
+          // с сендером системного звука демонстрации.
+          let micSender = ensureMicSender(peer);
+          if (!micSender) {
+            try {
+              peer.micSender = peer.pc.addTrack(track, state.localStream);
+              micSender = peer.micSender;
+              changed = true;
+            } catch (error) {
+              /* соединение уже закрыто */
+            }
+            continue;
+          }
+          const target = state.micOn === false ? null : track;
+          if (micSender.track !== target) {
+            micSender.replaceTrack(target).catch(() => {});
+          }
+          continue;
+        }
+        const sender = peer.pc
+          .getSenders()
+          .find((item) => item.track && item.track.kind === track.kind);
+        if (!sender) {
+          try {
+            peer.pc.addTrack(track, state.localStream);
+            changed = true;
+          } catch (error) {
+            /* соединение уже закрыто */
+          }
+          continue;
+        }
+        if (sender.track !== track) {
+          sender.replaceTrack(track).catch(() => {});
+        }
+      }
+      if (
+        state.screenOn &&
+        state.screenAudioTrack &&
+        state.screenAudioTrack.readyState === "live"
+      ) {
+        setScreenAudioSender(peer, state.screenAudioTrack, state.screenStream);
+      }
+      if (changed) {
+        sendOffer(peer);
+      }
+    }
+  }
+
+  function endCall(options) {
+    const opts = options || {};
+    state.leaving = true;
+
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      try {
+        state.ws.send(JSON.stringify({ type: "leave" }));
+      } catch (error) {
+        /* соединение уже закрыто */
+      }
+    }
+    if (state.ws) {
+      try {
+        state.ws.close();
+      } catch (error) {
+        /* соединение уже закрыто */
+      }
+    }
+    state.ws = null;
+    state.welcomed = false;
+    state.pendingSignals.length = 0;
+
+    closeAllPeers();
+    stopCinemaHeartbeat();
+    state.screenAudioTrack = null;
+    state.screenAudioLevel = null;
+    state.screenAudioSilent = false;
+    state.mutedPeers.clear();
+    if (state.screenStream) {
+      state.screenStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch (error) {
+          /* уже остановлен */
+        }
+      });
+    }
+    state.screenStream = null;
+    state.screenOn = false;
+    state.cameraTrack = null;
+    closeStage();
+    closeCinema();
+    clearCinemaSource({ silent: true });
+    state.cinemaPending = null;
+    hideInviteModal();
+    if (state.lanEnabled || state.lanPending) {
+      // Клиент виртуальной сети выключается вместе со звонком (хост тоже).
+      disableLan(true);
+    } else {
+      resetLanState();
+    }
+    state.chatUnread = 0;
+    setChatStatus("");
+    updateChatBadge();
+    updateScreenButton();
+    stopAnalyser("local");
+    state.speakingUntil.clear();
+    if (state.denoise) {
+      teardownDenoise(state.denoise);
+      state.denoise = null;
+    }
+    if (state.localStream) {
+      try {
+        state.localStream.getTracks().forEach((track) => track.stop());
+      } catch (error) {
+        /* уже остановлены */
+      }
+    }
+    state.localStream = null;
+    if (ui.localVideo) {
+      ui.localVideo.srcObject = null;
+      // После выхода кадр не должен оставаться в теге: следующий вход начнётся
+      // с аватарки, даже если камеру ещё не включали.
+      ui.localVideo.classList.add("is-video-off");
+    }
+    if (ui.localCard) {
+      ui.localCard.classList.remove("is-speaking");
+      ui.localCard.classList.remove("cam-off");
+    }
+    if (ui.localSpeak) {
+      ui.localSpeak.classList.remove("is-on");
+    }
+
+    state.inCall = false;
+    state.peerId = null;
+    state.hostId = "";
+    state.bans = [];
+    // Звонок закончился: слежение за играми и авто-экономия больше не нужны.
+    stopPerfPoll();
+    if (state.perf.active && !state.perf.manual) {
+      resetPerfMode({ silent: true });
+    }
+    perfRender();
+    closeBansModal();
+    updateHostBadges();
+    updateBansUi();
+    state.roomAddress = "";
+    if (state.isHost) {
+      // Комната закрыта: встроенный STUN хоста останавливается, UDP-порт
+      // освобождается (TCP-правила UPnP Python удалит при выходе).
+      stopHostStun();
+    }
+    // Правила UPnP остаются до выхода из приложения (их удаляет Python),
+    // чтобы внешний IP не пропадал из списка адресов после закрытия комнаты.
+    showScreen("home");
+    hideDeviceProblem();
+    updateGridCount();
+    updateLocalCard();
+    updateLanUi();
+    stopKeepAlive();
+    stopMicWatch();
+    stopPingLoop();
+    if (!opts.silent) {
+      showToast("Звонок завершён");
+    }
+  }
+  // --------------------------- Главный экран -------------------------------- //
+  function updateOwnPreview() {
+    const display = cleanName(state.name);
+    if (ui.localName) {
+      ui.localName.textContent = display;
+    }
+    if (ui.localAvatar) {
+      applyOwnAvatar();
+    }
+  }
+
+  function setupHome() {
+    if (ui.nameInput) {
+      ui.nameInput.value = state.name || "";
+      ui.nameInput.addEventListener("input", () => {
+        const raw = ui.nameInput.value.replace(/\s+/g, " ").slice(0, MAX_NAME_LENGTH);
+        state.name = raw;
+        updateOwnPreview();
+        saveConfig({ last_name: raw });
+      });
+      ui.nameInput.addEventListener("blur", () => {
+        const clean = cleanName(ui.nameInput.value);
+        state.name = clean;
+        ui.nameInput.value = clean === DEFAULT_NAME && !ui.nameInput.value.trim() ? "" : clean;
+        updateOwnPreview();
+        saveConfig({ last_name: state.name });
+      });
+      ui.nameInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (ui.startHostBtn) {
+            ui.startHostBtn.focus();
+          }
+        }
+      });
+    }
+
+    if (ui.roomCodeInput) {
+      ui.roomCodeInput.value = state.lastCode || "";
+      ui.roomCodeInput.addEventListener("input", () => {
+        const clean = ui.roomCodeInput.value
+          .replace(/[^0-9A-Za-z]/g, "")
+          .slice(0, ROOM_CODE_LENGTH_MAX);
+        if (clean !== ui.roomCodeInput.value) {
+          ui.roomCodeInput.value = clean;
+        }
+        state.pendingJoin = null;
+        if (ui.joinHint && ui.joinHint.classList.contains("is-warn")) {
+          setJoinHint(JOIN_HINT_TEXT, false);
+        }
+      });
+      ui.roomCodeInput.addEventListener("blur", () => {
+        const code = ui.roomCodeInput.value.trim();
+        if (isRoomCode(code) && code !== state.lastCode) {
+          state.lastCode = code;
+          saveConfig({ last_code: code });
+        }
+      });
+      ui.roomCodeInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          startCall({ mode: "guest" });
+        }
+      });
+    }
+
+    if (ui.hostPasswordInput) {
+      ui.hostPasswordInput.value = String(config.room_password || "");
+      ui.hostPasswordInput.addEventListener("input", () => {
+        saveConfig({
+          room_password: ui.hostPasswordInput.value.trim().slice(0, MAX_ROOM_PASSWORD),
+        });
+      });
+      ui.hostPasswordInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          startCall({ mode: "host" });
+        }
+      });
+    }
+
+    if (ui.joinPasswordInput) {
+      ui.joinPasswordInput.value = String(config.room_password || "");
+      ui.joinPasswordInput.addEventListener("input", () => {
+        saveConfig({
+          room_password: ui.joinPasswordInput.value.trim().slice(0, MAX_ROOM_PASSWORD),
+        });
+      });
+      ui.joinPasswordInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          startCall({ mode: "guest" });
+        }
+      });
+    }
+
+    if (ui.ipSelect) {
+      ui.ipSelect.addEventListener("change", () => {
+        state.addressPinned = true;
+        // Выбран другой адрес — выпускаем код именно для него.
+        roomCode(true).catch(() => null);
+      });
+    }
+
+    if (ui.copyCodeBtn) {
+      ui.copyCodeBtn.addEventListener("click", () => {
+        copyRoomCode(ui.copyCodeBtn, ui.copyCodeLabel, "Скопировать код комнаты", false);
+      });
+    }
+
+    if (ui.copyLinkBtn) {
+      ui.copyLinkBtn.addEventListener("click", () => showBrowserWarn("primary"));
+    }
+
+    if (ui.copyLinkV6Btn) {
+      ui.copyLinkV6Btn.addEventListener("click", () => showBrowserWarn("secondary"));
+    }
+
+    if (ui.inviteLinkPrimaryCopy) {
+      ui.inviteLinkPrimaryCopy.addEventListener("click", () => {
+        copyInviteLink(null, null, "", false, inviteLinks().primary);
+      });
+    }
+
+    if (ui.inviteLinkSecondaryCopy) {
+      ui.inviteLinkSecondaryCopy.addEventListener("click", () => {
+        copyInviteLink(null, null, "", false, inviteLinks().secondary);
+      });
+    }
+
+    if (ui.browserLinkBtn) {
+      ui.browserLinkBtn.addEventListener("click", showBrowserWarn);
+    }
+
+    if (ui.browserWarnCancel) {
+      ui.browserWarnCancel.addEventListener("click", hideBrowserWarn);
+    }
+
+    if (ui.browserWarnContinue) {
+      ui.browserWarnContinue.addEventListener("click", confirmBrowserWarn);
+    }
+
+    if (ui.browserWarnCopy) {
+      ui.browserWarnCopy.addEventListener("click", () => {
+        copyBrowserLink();
+      });
+    }
+
+    if (ui.browserWarnOpen) {
+      ui.browserWarnOpen.addEventListener("click", openInviteInBrowser);
+    }
+
+    if (ui.browserWarnUrl) {
+      ui.browserWarnUrl.addEventListener("focus", () => ui.browserWarnUrl.select());
+    }
+
+    if (ui.browserWarnModal) {
+      ui.browserWarnModal.addEventListener("click", (event) => {
+        if (event.target === ui.browserWarnModal) {
+          hideBrowserWarn();
+        }
+      });
+    }
+
+    if (ui.upnpDiagnoseBtn) {
+      ui.upnpDiagnoseBtn.addEventListener("click", (event) => {
+        // Shift+клик — скопировать подробный отчёт в буфер обмена.
+        diagnoseUpnp({ copyReport: Boolean(event && event.shiftKey) });
+      });
+    }
+
+    if (ui.startHostBtn) {
+      ui.startHostBtn.addEventListener("click", () => startCall({ mode: "host" }));
+    }
+
+    if (ui.joinBtn) {
+      ui.joinBtn.addEventListener("click", () => startCall({ mode: "guest" }));
+    }
+
+    if (ui.homeGamesBtn) {
+      // Игровой зал доступен и без комнаты: каталог и столы живут на локальном
+      // сервере, свободные места занимают боты.
+      ui.homeGamesBtn.addEventListener("click", () => openGames());
+    }
+  }
+  // ----------------------------- Экран звонка -------------------------------- //
+  function setupCall() {
+    if (ui.chatSoundBtn) {
+      ui.chatSoundBtn.addEventListener("click", () => {
+        unlockNotifySound();
+        toggleNotifySound();
+      });
+    }
+    updateNotifySoundButton();
+    if (ui.gamesSoundBtn) {
+      ui.gamesSoundBtn.addEventListener("click", toggleGameSound);
+    }
+    updateGameSoundButton();
+    if (ui.micBtn) {
+      ui.micBtn.addEventListener("click", toggleMic);
+    }
+    // Кнопка камеры: короткий тап включает/выключает, удержание меняет камеру.
+    bindCameraHold();
+    if (ui.noiseBtn) {
+      ui.noiseBtn.addEventListener("click", cycleNoiseMode);
+    }
+    if (ui.cameraSelect) {
+      ui.cameraSelect.addEventListener("change", () => {
+        state.cameraId = ui.cameraSelect.value;
+        replaceVideoTrack();
+      });
+    }
+    if (ui.switchCamBtn) {
+      ui.switchCamBtn.addEventListener("click", switchToNextCamera);
+    }
+    if (ui.micSelect) {
+      ui.micSelect.addEventListener("change", () => {
+        applyMicDevice(ui.micSelect.value);
+      });
+    }
+    if (ui.switchMicBtn) {
+      ui.switchMicBtn.addEventListener("click", switchToNextMic);
+    }
+    if (ui.screenBtn) {
+      ui.screenBtn.addEventListener("click", toggleScreenShare);
+    }
+    if (ui.chatToggleBtn) {
+      ui.chatToggleBtn.addEventListener("click", toggleChatPanel);
+    }
+    if (ui.chatCloseBtn) {
+      ui.chatCloseBtn.addEventListener("click", () => setChatOpen(false));
+    }
+    if (ui.chatSendBtn) {
+      ui.chatSendBtn.addEventListener("click", submitChatInput);
+    }
+    if (ui.chatInput) {
+      ui.chatInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          submitChatInput();
+        }
+      });
+      ui.chatInput.addEventListener("input", autoGrowChatInput);
+    }
+    if (ui.attachBtn) {
+      ui.attachBtn.addEventListener("click", pickAndShareFile);
+    }
+    if (ui.fileInput) {
+      ui.fileInput.addEventListener("change", async () => {
+        const file = ui.fileInput.files && ui.fileInput.files[0];
+        ui.fileInput.value = "";
+        if (file) {
+          await shareBrowserFile(file);
+        }
+      });
+    }
+    setupChatMenu();
+    setupInputMenu();
+    setupChatDrop();
+    if (ui.stageClose) {
+      ui.stageClose.addEventListener("click", closeStage);
+    }
+    if (ui.stageFullscreen) {
+      ui.stageFullscreen.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleAppFullscreen();
+      });
+    }
+    if (ui.stageVideo) {
+      ui.stageVideo.addEventListener("dblclick", () => toggleAppFullscreen());
+    }
+    document.addEventListener("fullscreenchange", () => {
+      if (desktopFullscreenApi()) {
+        return;
+      }
+      state.appFullscreen = Boolean(document.fullscreenElement);
+      updateFullscreenButton();
+    });
+    if (ui.stage) {
+      ui.stage.addEventListener("click", (event) => {
+        if (event.target === ui.stage) {
+          closeStage();
+        }
+      });
+    }
+    if (ui.localExpandBtn) {
+      ui.localExpandBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleStage("local");
+      });
+    }
+    if (ui.localVideo) {
+      ui.localVideo.addEventListener("dblclick", () => toggleStage("local"));
+    }
+    if (ui.hangupBtn) {
+      ui.hangupBtn.addEventListener("click", () => endCall());
+    }
+    if (ui.inviteBtn) {
+      // В комнате «Пригласить» сразу копирует код: без лишнего окна.
+      ui.inviteBtn.addEventListener("click", () => {
+        copyRoomCode(null, null, "", false);
+      });
+    }
+    if (ui.inviteCloseBtn) {
+      ui.inviteCloseBtn.addEventListener("click", hideInviteModal);
+    }
+    if (ui.inviteCodeCopy) {
+      ui.inviteCodeCopy.addEventListener("click", () => {
+        copyRoomCode(ui.inviteCodeCopy, null, "", true);
+      });
+    }
+    if (ui.inviteCode) {
+      ui.inviteCode.addEventListener("focus", () => ui.inviteCode.select());
+    }
+    if (ui.inviteModal) {
+      ui.inviteModal.addEventListener("click", (event) => {
+        if (event.target === ui.inviteModal) {
+          hideInviteModal();
+        }
+      });
+    }
+    if (ui.localName) {
+      ui.localName.title = "Нажмите, чтобы изменить имя";
+      ui.localName.style.cursor = "pointer";
+      ui.localName.style.pointerEvents = "auto";
+      ui.localName.addEventListener("click", promptRename);
+    }
+    if (ui.overlayRetry) {
+      ui.overlayRetry.addEventListener("click", async () => {
+        hideDeviceProblem();
+        const ok = await ensureMedia();
+        if (ok) {
+          await refreshCameras();
+          await refreshMicrophones();
+          syncLocalTracksToPeers();
+        }
+      });
+    }
+    if (ui.overlayClose) {
+      ui.overlayClose.addEventListener("click", hideDeviceProblem);
+    }
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener("devicechange", () => {
+        refreshMicrophones();
+        if (state.inCall) {
+          refreshCameras();
+        }
+      });
+    }
+    document.addEventListener("click", resumeBlockedAudio, true);
+    document.addEventListener("keydown", onGlobalKey);
+    window.addEventListener("beforeunload", () => {
+      if (state.inCall) {
+        endCall({ silent: true });
+      }
+    });
+  }
+
+  function isTypingTarget(target) {
+    if (!target || !target.tagName) {
+      return false;
+    }
+    const tag = target.tagName.toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+  }
+
+  function onGlobalKey(event) {
+    if (event.defaultPrevented || isTypingTarget(event.target)) {
+      return;
+    }
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "escape" && ui.browserWarnModal && !ui.browserWarnModal.hidden) {
+      event.preventDefault();
+      hideBrowserWarn();
+      return;
+    }
+    if (key === "escape" && state.rulesOpen) {
+      event.preventDefault();
+      hideGameRules();
+      return;
+    }
+    if (key === "k" && state.inCall) {
+      event.preventDefault();
+      toggleCinema();
+      return;
+    }
+    if (key === "escape" && state.cinemaFullscreen) {
+      event.preventDefault();
+      exitCinemaFullscreen();
+      return;
+    }
+    if (key === "escape" && state.cinemaOpen) {
+      event.preventDefault();
+      closeCinema();
+      return;
+    }
+    if (key === "f" && state.cinemaOpen) {
+      event.preventDefault();
+      toggleCinemaFullscreen();
+      return;
+    }
+    if (key === "escape" && state.bansOpen) {
+      event.preventDefault();
+      closeBansModal();
+      return;
+    }
+    if (key === "g") {
+      event.preventDefault();
+      toggleGames();
+      return;
+    }
+    if (key === "escape" && state.gamesOpen) {
+      event.preventDefault();
+      closeGames();
+      return;
+    }
+    if (key === "escape" && state.stageId) {
+      event.preventDefault();
+      closeStage();
+      return;
+    }
+    if (key === "f" && state.stageId) {
+      event.preventDefault();
+      toggleAppFullscreen();
+      return;
+    }
+    if (!state.inCall) {
+      return;
+    }
+    if (key === "m") {
+      event.preventDefault();
+      toggleMic();
+    } else if (key === "v") {
+      event.preventDefault();
+      toggleCam();
+    } else if (key === "n") {
+      event.preventDefault();
+      cycleNoiseMode();
+    } else if (key === "s") {
+      event.preventDefault();
+      toggleScreenShare();
+    } else if (key === "c") {
+      event.preventDefault();
+      toggleChatPanel();
+    } else if (key === "escape") {
+      if (guideVisible()) {
+        hideGuide();
+      } else if (ui.inviteModal && !ui.inviteModal.hidden) {
+        hideInviteModal();
+      } else if (ui.overlay && ui.overlay.classList.contains("is-visible")) {
+        hideDeviceProblem();
+      }
+    }
+  }
+  // ------------------- Кнопка «Назад» на телефоне --------------------------- //
+  // В комнате системная кнопка «Назад» сначала закрывает открытые панели
+  // (игры, кинозал, развёрнутый участник, чат), и только следующим нажатием
+  // спрашивает про выход из комнаты.
+  function pushRoomHistoryEntry() {
+    if (!state.mobile) {
+      return;
+    }
+    try {
+      history.pushState({ garnyRoom: true }, "");
+    } catch (err) {
+      // Во встроенном webview истории может не быть — панели закрываются и так.
+    }
+  }
+
+  function setupMobileBackGuard() {
+    window.addEventListener("popstate", () => {
+      if (!state.mobile || !state.inCall) {
+        return;
+      }
+      // Сразу возвращаем запись в историю: следующее «Назад» тоже перехватим.
+      pushRoomHistoryEntry();
+      if (state.gamesOpen) {
+        closeGames();
+        return;
+      }
+      if (state.cinemaOpen) {
+        if (state.cinemaFullscreen) {
+          Promise.resolve(exitCinemaFullscreen()).catch(() => {});
+          return;
+        }
+        closeCinema();
+        return;
+      }
+      if (state.stageId) {
+        closeStage();
+        return;
+      }
+      if (state.chatOpen) {
+        setChatOpen(false);
+        return;
+      }
+      if (window.confirm("Выйти из комнаты?")) {
+        endCall();
+      }
+    });
+  }
+  // -------------------------------- Старт ----------------------------------- //
+  async function init() {
+    // Окружение определяем до чтения настроек: гость в браузере берёт только свои.
+    const guest = applyEnvironment();
+    if (guest) {
+      setupGuestView();
+    }
+    applyHostRestrictions();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    restoreNoiseMode();
+    const loaded = await loadConfig();
+    const savedName = String(loaded.last_name || "").trim();
+    state.name = savedName;
+    const savedCode = String(loaded.last_code || "").trim();
+    state.lastCode = isRoomCode(savedCode) ? savedCode : "";
+    state.joinIp = "";
+    state.joinPort = DEFAULT_PORT;
+    state.cameraId = "";
+    state.maxPeers = MAX_PEERS;
+
+    updateOwnPreview();
+    setupHome();
+    setupGuide();
+    setupTheme();
+    setupAvatarPicker();
+    setupLang();
+    setupPerf();
+    applyInviteLink();
+    setupCall();
+    setupMobileBackGuard();
+    setupGames();
+    setupCinema();
+    // Роль в кинозале известна сразу: гостю из браузера управление не нужно.
+    updateCinemaRoleUi();
+    setupLan();
+    setupBans();
+    setupStun();
+    setupUpnpRetry();
+    updateGridCount();
+    updateNoiseButton();
+    updateScreenButton();
+    updateChatBadge();
+    updateLanUi();
+    setChatOpen(!state.mobile);
+    refreshMicrophones();
+    refreshShareInfo();
+    updateResponsiveChrome();
+    window.addEventListener("resize", updateResponsiveChrome);
+    // Браузер разрешает звук только после действия пользователя: первый клик
+    // готовит контекст уведомлений, дальше сигнал срабатывает сразу.
+    document.addEventListener("pointerdown", unlockNotifySound, {
+      once: true,
+      passive: true,
+    });
+
+    if (guest) {
+      // Хост остаётся при своих настройках: адрес, UPnP и локальную сеть не трогаем.
+      return;
+    }
+
+    await refreshNetwork();
+    startVersionRefresh();
+    // Сохранённый список STUN + каскадная проверка «белый/серый IP».
+    await loadStunServers();
+    // Автопроброс при запуске: внешний IP сразу появляется в списке адресов.
+    // Он же возвращает свежий статус IP, поэтому отдельная проверка запускается
+    // только как резерв — иначе первый старт показывал «порт не открыт».
+    openUpnp(true).then(() => {
+      if (!state.ipStatus || !state.ipStatus.ok) {
+        checkIpStatus();
+      }
+    });
+    if (ui.nameHint) {
+      ui.nameHint.textContent = "Имя видят остальные участники комнаты.";
+    }
+    if (ui.memoHint) {
+      ui.memoHint.textContent = MEMO_HINT_TEXT;
+    }
+    if (ui.joinHint && !state.inviteHandled) {
+      ui.joinHint.textContent = JOIN_HINT_TEXT;
+    }
+    updateUpnpUi();
+  }
+
+  // ------------------------------ Игровой зал ------------------------------- //
+  const GAME_SUITS = { H: "♥", D: "♦", C: "♣", S: "♠" };
+  const GAME_BOT_LEVELS = ["easy", "medium", "hard"];
+  const GAME_BOT_LEVEL_LABELS = { easy: "Лёгкий", medium: "Средний", hard: "Сложный" };
+  const GAME_CVET_COLORS = { R: "красный", Y: "жёлтый", G: "зелёный", B: "синий" };
+  const GAME_CVET_VALUES = {
+    skip: "пропуск",
+    rev: "заворот",
+    "+2": "+2",
+    wild: "заказ цвета",
+    wild4: "+4",
+  };
+  const GAME_CVET_SYMBOLS = { skip: "⊘", rev: "⇄", "+2": "+2", wild: "★", wild4: "+4" };
+  const CHESS_PIECES = {
+    k: "♚",
+    q: "♛",
+    r: "♜",
+    b: "♝",
+    n: "♞",
+    p: "♟",
+    K: "♔",
+    Q: "♕",
+    R: "♖",
+    B: "♗",
+    N: "♘",
+    P: "♙",
+  };
+  const CHESS_FILES = "abcdefgh";
+  const GAME_PEER_KEY = "garnyds.gamePeer";
+
+  function gamesEsc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  // Перерисовка только при изменении содержимого.
+  //
+  // Сервер рассылает состояние стола после каждого хода ботов (раз в 1–3 с), и
+  // если в ответ на это безусловно переписывать innerHTML, браузер теряет
+  // клик (mousedown остаётся на старом узле, mouseup приходит на новом — и
+  // событие click до кнопки не доходит), а открытый <select> в форме создания
+  // стола закрывается сам собой. Поэтому пишем в DOM только когда HTML реально
+  // изменился.
+  function setHtml(el, html) {
+    if (!el) {
+      return;
+    }
+    const next = html == null ? "" : String(html);
+    if (el.__garnyHtml === next) {
+      return;
+    }
+    const active = document.activeElement;
+    let keepFocus = "";
+    if (active && active !== el && el.contains(active)) {
+      keepFocus = active.id || "";
+    }
+    el.__garnyHtml = next;
+    el.innerHTML = next;
+    if (keepFocus) {
+      const again = el.querySelector("#" + keepFocus);
+      if (again && typeof again.focus === "function") {
+        again.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function setText(el, text) {
+    if (!el) {
+      return;
+    }
+    const next = text == null ? "" : String(text);
+    if (el.__garnyText === next) {
+      return;
+    }
+    el.__garnyText = next;
+    el.textContent = next;
+  }
+
+  function gamesPeerId() {
+    if (state.peerId) {
+      return state.peerId;
+    }
+    if (!state.gamePeer) {
+      let saved = "";
+      try {
+        saved = localStorage.getItem(GAME_PEER_KEY) || "";
+      } catch (err) {
+        saved = "";
+      }
+      if (!saved) {
+        saved = "solo-" + Math.random().toString(36).slice(2, 10);
+        try {
+          localStorage.setItem(GAME_PEER_KEY, saved);
+        } catch (err) {
+          saved = "solo-local";
+        }
+      }
+      state.gamePeer = saved;
+    }
+    return state.gamePeer;
+  }
+
+  function gamesPlayerName() {
+    return String(state.name || "").trim() || DEFAULT_NAME;
+  }
+
+  const GAMES_REQUEST_TIMEOUT_MS = 12000;
+
+  async function gamesApi(path, method, body) {
+    const options = { method: method || "GET", cache: "no-store" };
+    if (body !== undefined && body !== null) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    // Без таймаута зависший запрос навсегда оставлял state.gameBusy = true, и
+    // все игровые кнопки молча переставали реагировать до перезагрузки.
+    let timer = null;
+    if (typeof AbortController === "function") {
+      const controller = new AbortController();
+      options.signal = controller.signal;
+      timer = window.setTimeout(() => controller.abort(), GAMES_REQUEST_TIMEOUT_MS);
+    }
+    let response = null;
+    try {
+      response = await fetch(roomUrl("/api/games" + path), options);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("Сервер не отвечает (" + Math.round(GAMES_REQUEST_TIMEOUT_MS / 1000) + " с)");
+      }
+      throw err;
+    } finally {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!response.ok) {
+      let detail = "HTTP " + response.status;
+      if (data && typeof data.detail === "string") {
+        detail = data.detail;
+      } else if (data && Array.isArray(data.detail) && data.detail.length) {
+        detail = String(data.detail[0].msg || "Неверные данные");
+      }
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  async function gameRequest(path, method, body) {
+    if (state.gameBusy) {
+      showToast("Дождитесь ответа на предыдущее действие");
+      return null;
+    }
+    state.gameBusy = true;
+    try {
+      return await gamesApi(path, method || "GET", body);
+    } catch (err) {
+      showToast(err.message || "Ошибка игрового запроса");
+      return null;
+    } finally {
+      state.gameBusy = false;
+    }
+  }
+
+  // ----------------------------- Правила игр -------------------------------- //
+  // Краткие правила для модалки «? Правила»: только по текущей игре.
+  const GAME_RULES = {
+    tictactoe: {
+      title: "Крестики-нолики",
+      sub: "3×3 · соберите три своих знака в ряд",
+      html:
+        "<h4>Цель</h4><p>Соберите <strong>три своих знака</strong> подряд по горизонтали, вертикали или диагонали раньше соперника.</p>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Игрок «X» ходит первым, затем ходы чередуются.</li>" +
+        "<li>Нажмите на свободную клетку — в неё поставится ваш знак.</li>" +
+        "<li>Клетки, занятые знаком, выбрать нельзя.</li>" +
+        "<li>Если все девять клеток заняты, а ряда нет — ничья.</li></ul>" +
+        "<h4>Управление</h4><p>Клик по клетке поля. В партии с ботом бот отвечает автоматически.</p>",
+    },
+    chess: {
+      title: "Шахматы",
+      sub: "классические правила · мат и пат",
+      html:
+        "<h4>Цель</h4><p>Поставить мат королю соперника: шах, от которого нет защиты и ходов.</p>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Нажмите на свою фигуру — подсветятся допустимые поля.</li>" +
+        "<li>Нажмите на подсвеченное поле, чтобы сделать ход.</li>" +
+        "<li>Пешка, дошедшая до последней горизонтали, превращается в <strong>ферзя</strong>.</li>" +
+        "<li>Доступны рокировка и взятие на проходе, если они разрешены правилами.</li>" +
+        "<li>Если ходов нет, а шаха нет — пат (ничья).</li></ul>" +
+        "<h4>Управление</h4><p>Два клика: фигура → поле. Выбранная фигура выделяется рамкой.</p>",
+    },
+    checkers: {
+      title: "Шашки",
+      sub: "взятие обязательно · дамки бьют в любую сторону",
+      html:
+        "<h4>Цель</h4><p>Съешьте все шашки соперника или лишите его возможности ходить.</p>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Шашки ходят по диагонали на одну клетку вперёд, бьют через шашку соперника.</li>" +
+        "<li><strong>Бить обязательно</strong>: если есть взятие, обычный ход недоступен.</li>" +
+        "<li>Можно бить серией — несколько взятий подряд одним ходом.</li>" +
+        "<li>Шашка, дошедшая до последней линии, становится дамкой и ходит по диагонали в любую сторону.</li></ul>" +
+        "<h4>Управление</h4><p>Клик по шашке → подсвеченное поле. Для серии взятий выбирайте следующее поле.</p>",
+    },
+    backgammon: {
+      title: "Нарды",
+      sub: "длинные и короткие · два кубика · сброс в дом",
+      html:
+        "<h4>Цель</h4><p>Первым вывести все 15 шашек в свой дом и снять их с доски.</p>" +
+        "<h4>Варианты</h4><ul>" +
+        "<li><strong>Длинные нарды:</strong> 15 шашек на голове, все идут в одну сторону, выбивания нет, бар не используется. В поле <em>вариант</em> выберите <code>long</code>.</li>" +
+        "<li><strong>Короткие нарды:</strong> классическая расстановка 2-5-3-5, разрешено выбивание и бар (<code>short</code>).</li></ul>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Ход — <strong>два кубика</strong>; дубль даёт четыре хода.</li>" +
+        "<li>Свои шашки на пункте не мешают: ставить на них можно, счётчик растёт.</li>" +
+        "<li>Короткие нарды: одиночная шашка соперника <strong>выбивается</strong> и уходит на бар; пока шашка на баре, ход единственный — ввод в дом соперника.</li>" +
+        "<li>Длинные нарды: за один ход с головы снимается <strong>одна</strong> шашка; в первом ходе дубль 3-3, 4-4 и 6-6 разрешает снять две.</li>" +
+        "<li>Кубики играются по максимуму; если оба кубика по отдельности возможны, но не вместе, обязан играть <strong>больший</strong>.</li>" +
+        "<li>Сброс разрешён, когда все ваши шашки в доме. Нажатие «Сбросить в дом» доступно для выбранной шашки.</li></ul>" +
+        "<h4>Управление</h4><p>Клик по шашке → подсвеченный пункт. Кубики (использованные приглушены) показаны под доской.</p>",
+    },
+    battleship: {
+      title: "Морской бой",
+      sub: "10×10 · расстановка и выстрелы",
+      html:
+        "<h4>Цель</h4><p>Потопите весь флот соперника раньше, чем он найдёт ваши корабли.</p>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Сначала расстановка: 1 четырёхпалубный, 2 трёхпалубных, 3 двухпалубных и 4 однопалубных корабля.</li>" +
+        "<li>Корабли не могут касаться друг друга, даже углами.</li>" +
+        "<li>Кнопки «Повернуть», «Случайно» и «Очистить» помогают расставить флот; затем «Готов».</li>" +
+        "<li>В бою клик по полю соперника — выстрел. Попал — стреляешь снова.</li></ul>" +
+        "<h4>Управление</h4><p>Клик по клетке. Красные отметки — попадания, точки — промахи.</p>",
+    },
+    durak: {
+      title: "Дурак",
+      sub: "36 или 52 карты · козырь под колодой · 2–6 мест",
+      html:
+        "<h4>Цель</h4><p>Избавиться от всех карт. Кто остался с картами — «дурак».</p>" +
+        "<h4>Раздача</h4><ul>" +
+        "<li><strong>Колода:</strong> на 2–4 игроков — 36 карт (6 · 7 · 8 · 9 · 10 · валет · дама · король · туз), на 5–6 игроков — полная, 52 карты (ещё двойка, тройка, четвёрка и пятёрка), иначе шестерым не хватит по шесть карт.</li>" +
+        "<li>Каждому по 6 закрытых карт. Следующая карта после раздачи открывается козырем и кладётся <strong>в самый низ колоды</strong> — в раздачу она не попадает и не дублируется.</li>" +
+        "<li>Открытую козырную карту забирает тот, кто добирает последнюю карту колоды.</li>" +
+        "<li>Первым ходит игрок с младшим козырем на руках (если козырей нет — случайный игрок).</li></ul>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Атакующий кладёт одну карту или несколько карт одного достоинства.</li>" +
+        "<li>Защищающийся бьёт каждую карту старшей картой той же масти; козырь — только старшим козырем.</li>" +
+        "<li>Подкидывать можно карты достоинств, уже лежащих на столе. Лимит: карты в руке защищающегося на начало хода, не больше 5 в первом отбое и 6 в последующих.</li>" +
+        "<li><strong>Перевод</strong> (переводной режим): пока не отбита ни одна карта, защищающийся кладёт карту того же достоинства и передаёт отбой следующему игроку.</li>" +
+        "<li>Перевод запрещён на самом первом ходу партии; после перевода карт на столе не должно стать больше, чем карт в руке нового защищающегося (и не больше лимита отбоя).</li>" +
+        "<li>Игра один на один: перевод возвращает атаку сопернику — он отбивается, а вы атакуете.</li>" +
+        "<li>«Бито» — карты уходят в отбой, атакует бывший защищающийся. «Взять» — защищающийся забирает стол и пропускает ход.</li>" +
+        "<li>Добор строго до 6 карт: сначала атакующий, затем остальные, последним — защищающийся.</li></ul>" +
+        "<h4>Старшинство</h4><p>6 · 7 · 8 · 9 · 10 · валет · дама · король · туз; в колоде на 52 карты младше шестёрки стоят двойка · тройка · четвёрка · пятёрка. Козырь старше любой некозырной карты.</p>" +
+        "<h4>Управление</h4><p>Клик по своей карте — ход или отбой. Кнопки «Взять», «Бито», «Перевод». В переводном режиме кнопка «Перевод» видна всегда, когда вы отбиваетесь: нажмите её и кликните подсвеченную карту. Если перевод недоступен, кнопка неактивна и показывает причину.</p>",
+    },
+    cvetosbros: {
+      title: "Цветосброс",
+      sub: "108 карт · 2–8 игроков · цвет или значение · крик «Последняя!»",
+      html:
+        "<h4>Цель</h4><p>Первым сбросить все карты. Перед последней картой нужно крикнуть «Последняя!».</p>" +
+        "<h4>Как играть</h4><ul>" +
+        "<li>Каждому раздаётся по 7 карт. Ходить можно картой того же <strong>цвета</strong> или того же <strong>значения</strong>, что верхняя карта сброса.</li>" +
+        "<li>Нет подходящей карты — возьмите одну из колоды («Взять»); если она подходит, можно сыграть сразу.</li>" +
+        "<li><strong>Пропуск</strong> — соперник теряет ход, <strong>Заворот</strong> — меняет направление.</li>" +
+        "<li><strong>+2</strong> — следующий берёт 2 карты и пропускает ход.</li>" +
+        "<li><strong>Заказ цвета</strong> — выберите любой цвет. <strong>+4</strong> — выберите цвет, следующий берёт 4 карты.</li></ul>" +
+        "<h4>Ценность карт (очки)</h4>" +
+        '<table class="rules-table"><thead><tr><th>Карта</th><th>Очки</th></tr></thead><tbody>' +
+        "<tr><td>Цифры 0–9</td><td>по номиналу (0 = 0 … 9 = 9)</td></tr>" +
+        "<tr><td>Пропуск, Заворот, +2</td><td>20</td></tr>" +
+        "<tr><td>Заказ цвета, +4</td><td>50</td></tr></tbody></table>" +
+        '<p class="rules-note">В этой версии побеждает тот, кто первым остался без карт. Очки выше — классический подсчёт для турнирных партий.</p>' +
+        "<h4>Управление</h4><p>Клик по карте в руке. Для «заказа цвета» и «+4» сначала выберите цвет, потом карту. Кнопка «Последняя!» — когда осталась одна карта.</p>",
+    },
+    kozel: {
+      title: "Козёл",
+      sub: "54 карты · джокеры · сменный козырь · штрафы до 12",
+      html:
+        "<h4>Цель</h4><p>Собрать в своей стопке взяток больше очков, чем соперники. Победитель раунда не получает штрафов, остальным начисляются «глазки». Кто первым наберёт <strong>12 штрафных баллов</strong>, тот «остаётся козлом» и проигрывает партию (порог настраивается при создании стола).</p>" +
+        "<h4>Колода и раздача</h4><ul>" +
+        "<li>54 карты: от 2 до туза в четырёх мастях плюс красный и чёрный джокеры. Всего в колоде 142 очка.</li>" +
+        "<li>Каждому по 6 карт. В середину колоды кладётся открытая карта — она задаёт козырь.</li>" +
+        "<li><strong>Смена козыря</strong> (один раз за партию): когда в доборе открытая карта уходит в руку, немедленно открывается следующая и козырь меняется. Если открылся джокер — козырь определяется его цветом либо следующей картой (настройка «Джокер в козыре»).</li></ul>" +
+        "<h4>Ход и защита</h4><ul>" +
+        "<li><strong>Заход</strong>: активный игрок выкладывает одну или несколько карт одного номинала.</li>" +
+        "<li><strong>Перевод</strong>: защитник может положить карту того же номинала и перевести ход на следующего по часовой стрелке — если у того хватает карт на защиту. Джокером переводить нельзя.</li>" +
+        "<li><strong>Отбой</strong>: каждая атакующая карта бьётся картой той же масти старше по значению (2 &lt; 3 &lt; … &lt; 10 &lt; В &lt; Д &lt; К &lt; Т) либо любым козырем.</li>" +
+        "<li><strong>Джокеры</strong>: некозырный джокер бьёт только карты своего цвета (красный — черви и бубны, чёрный — пики и трефы); козырный джокер (его цвет совпал с цветом козыря) — абсолютная карта, бьёт любую.</li>" +
+        "<li>Все карты побиты — отбившийся забирает стол в свою стопку взяток, и следующий заход его.</li>" +
+        "<li>Не бьёт — берёт карты стола в стопку и докладывает туда же столько же своих карт в закрытую; ход переходит к следующему по кругу.</li>" +
+        "<li>После круга все по очереди добирают до 6 карт, начиная с ходившего.</li></ul>" +
+        "<h4>Очки карт</h4>" +
+        '<table class="rules-table"><thead><tr><th>Карта</th><th>Очки</th></tr></thead><tbody>' +
+        "<tr><td>Джокер, туз</td><td>11</td></tr><tr><td>Десятка</td><td>10</td></tr>" +
+        "<tr><td>Король</td><td>4</td></tr><tr><td>Дама</td><td>3</td></tr>" +
+        "<tr><td>Валет</td><td>2</td></tr><tr><td>9 … 2</td><td>0</td></tr></tbody></table>" +
+        "<p>Штрафы за раунд: победитель — 0, 31+ очков — 2 «глазка», 1–30 — 4, 0 очков — 6. Если у двух и более лидеров одинаковый максимум, штрафы не начисляются, а штрафы следующего раунда удваиваются.</p>" +
+        "<h4>Управление</h4><p>Клик по карте в руке — заход либо отбой (подсказка над рукой объясняет, что нужно сделать). Кнопка «Взять взятку» доступна, когда вы защищаетесь.</p>",
+    },
+    poker: {
+      title: "Покер",
+      sub: "холдем · омаха · 5-card draw · 2–8 мест · блайнды 10/20 · стек 1000",
+      html:
+        "<h4>Цель</h4><p>Забрать банк: собрать сильнейшую комбинацию из пяти карт или заставить соперников сбросить карты.</p>" +
+        "<h4>Режимы</h4><ul>" +
+        "<li><strong>Техасский холдем:</strong> по 2 карманные карты и 5 общих на столе. Комбинация — любые 5 из 7.</li>" +
+        "<li><strong>Омаха:</strong> по 4 карманные карты. В комбинации ровно <strong>две</strong> свои и ровно <strong>три</strong> общие.</li>" +
+        "<li><strong>5-Card Draw:</strong> по 5 карт, один обмен и второй круг торгов. На большом столе, когда колода кончилась, обмен идёт из отбоя — рука всегда остаётся из пяти карт.</li></ul>" +
+        "<h4>Порядок раздачи</h4><ul>" +
+        "<li>Малый блайнд 10, большой блайнд 20 (в 5-card draw — анте 10).</li>" +
+        "<li>Префлоп: первым говорит игрок слева от большого блайнда, дальше по часовой стрелке.</li>" +
+        "<li>Флоп — 3 общие карты, тёрн и ривер — по одной, между ними круги торгов.</li>" +
+        "<li>В 5-card draw после первого круга каждый меняет до 5 карт, затем второй круг торгов.</li></ul>" +
+        "<h4>Действия</h4><ul>" +
+        "<li><strong>Чек</strong> — пропустить ход, если ставок не было. <strong>Колл</strong> — уравнять текущую ставку.</li>" +
+        "<li><strong>Рейз</strong> — поднять ставку (минимум на большой блайнд). Ставку можно выбрать ползунком или ввести числом в поле рядом — «Рейз» отправит ровно показанное значение. <strong>Олл-ин</strong> — поставить весь стек.</li>" +
+        "<li><strong>Пас</strong> — сбросить карты; банк разыгрывают остальные.</li></ul>" +
+        "<h4>Комбинации (от сильной к слабой)</h4>" +
+        '<table class="rules-table"><thead><tr><th>Комбинация</th><th>Состав</th></tr></thead><tbody>' +
+        "<tr><td>Стрит-флеш</td><td>пять карт одной масти по порядку</td></tr>" +
+        "<tr><td>Каре</td><td>четыре карты одного достоинства</td></tr>" +
+        "<tr><td>Фулл-хаус</td><td>тройка плюс пара</td></tr>" +
+        "<tr><td>Флеш</td><td>пять карт одной масти</td></tr>" +
+        "<tr><td>Стрит</td><td>пять по порядку; A-2-3-4-5 — младший стрит</td></tr>" +
+        "<tr><td>Сет</td><td>три карты одного достоинства</td></tr>" +
+        "<tr><td>Две пары</td><td>две пары разных достоинств</td></tr>" +
+        "<tr><td>Пара</td><td>две карты одного достоинства</td></tr>" +
+        "<tr><td>Старшая карта</td><td>если ничего старше нет</td></tr></tbody></table>" +
+        "<h4>Банк и выбывание</h4><ul>" +
+        "<li>Сайд-поты делятся по ставкам: игрок может выиграть только ту часть банка, на которую уравнял.</li>" +
+        "<li>Стеки сохраняются между раздачами. Докупки нет: как только фишки закончились, игрок выбывает с результатом «поражение».</li>" +
+        "<li>Олл-ин доигрывает раздачу до вскрытия — выбывание фиксируется только после её окончания.</li>" +
+        "<li>«Следующая раздача» начинает новый круг; когда за столом остаётся один игрок, партия завершается и на экране показывается итог.</li></ul>" +
+        "<h4>Управление</h4><p>Карты в руке кликабельны для обмена в 5-card draw. Кнопки «Пас», «Чек/Колл», «Рейз» и «Олл-ин» — под столом.</p>",
+    },
+  };
+
+  // Английские версии правил: сервер отдаёт только русские тексты, поэтому
+  // перевод живёт рядом с исходником и выбирается в gameRulesHtml().
+  const GAME_RULES_EN = {
+    tictactoe: {
+      title: "Tic-tac-toe",
+      sub: "3×3 · line up three of your marks",
+      html:
+        "<h4>Goal</h4><p>Line up <strong>three of your marks</strong> in a row horizontally, vertically or diagonally before your opponent does.</p>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>Player “X” moves first, then the moves alternate.</li>" +
+        "<li>Click a free cell — your mark is placed there.</li>" +
+        "<li>Cells already taken by a mark cannot be selected.</li>" +
+        "<li>If all nine cells are filled and nobody has a row, it is a draw.</li></ul>" +
+        "<h4>Controls</h4><p>Click a cell on the board. In a game with a bot the bot answers automatically.</p>",
+    },
+    chess: {
+      title: "Chess",
+      sub: "classic rules · checkmate and stalemate",
+      html:
+        "<h4>Goal</h4><p>Checkmate the opponent's king: a check with no defence and no legal moves.</p>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>Click your piece — the legal squares are highlighted.</li>" +
+        "<li>Click a highlighted square to make the move.</li>" +
+        "<li>A pawn that reaches the last rank is promoted to a <strong>queen</strong>.</li>" +
+        "<li>Castling and en passant are available when the rules allow them.</li>" +
+        "<li>No legal moves and no check means stalemate (a draw).</li></ul>" +
+        "<h4>Controls</h4><p>Two clicks: piece → square. The selected piece is outlined.</p>",
+    },
+    checkers: {
+      title: "Checkers",
+      sub: "capturing is mandatory · kings move in any direction",
+      html:
+        "<h4>Goal</h4><p>Capture all of the opponent's checkers or leave them without a legal move.</p>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>Checkers move one square forward diagonally and capture over an opponent's checker.</li>" +
+        "<li><strong>Capturing is mandatory</strong>: when a capture exists, an ordinary move is not allowed.</li>" +
+        "<li>You can capture in a chain — several captures in one move.</li>" +
+        "<li>A checker that reaches the last row becomes a king and moves diagonally in any direction.</li></ul>" +
+        "<h4>Controls</h4><p>Click a checker → a highlighted square. For a chain of captures keep choosing the next square.</p>",
+    },
+    backgammon: {
+      title: "Backgammon",
+      sub: "long and short · two dice · bear off home",
+      html:
+        "<h4>Goal</h4><p>Be the first to bring all 15 checkers into your home board and bear them off.</p>" +
+        "<h4>Variants</h4><ul>" +
+        "<li><strong>Long backgammon:</strong> 15 checkers on the head, all move one way, no hitting, the bar is not used. Choose <code>long</code> in the <em>variant</em> field.</li>" +
+        "<li><strong>Short backgammon:</strong> classic 2-5-3-5 setup, hitting and the bar are allowed (<code>short</code>).</li></ul>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>A move uses <strong>two dice</strong>; a double gives four moves.</li>" +
+        "<li>Your own checkers on a point do not block it: you can stack on them and the counter grows.</li>" +
+        "<li>Short backgammon: a lone opponent checker is <strong>hit</strong> and goes to the bar; while a checker is on the bar the only move is re-entry into the opponent's home board.</li>" +
+        "<li>Long backgammon: <strong>one</strong> checker leaves the head per move; on the first move a 3-3, 4-4 or 6-6 double allows two.</li>" +
+        "<li>Dice must be played as far as possible; if both dice are playable separately but not together, the <strong>higher</strong> one must be played.</li>" +
+        "<li>Bearing off is allowed once all your checkers are in the home board. The “Bear off” button works for the selected checker.</li></ul>" +
+        "<h4>Controls</h4><p>Click a checker → a highlighted point. The dice (used ones are dimmed) are shown under the board.</p>",
+    },
+    battleship: {
+      title: "Battleship",
+      sub: "10×10 · deployment and shots",
+      html:
+        "<h4>Goal</h4><p>Sink the whole enemy fleet before they find your ships.</p>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>Deploy first: 1 four-deck, 2 three-deck, 3 two-deck and 4 one-deck ships.</li>" +
+        "<li>Ships cannot touch each other, not even at the corners.</li>" +
+        "<li>The “Rotate”, “Random” and “Clear” buttons help you place the fleet; then press “Ready”.</li>" +
+        "<li>In battle click the enemy board to shoot. A hit lets you shoot again.</li></ul>" +
+        "<h4>Controls</h4><p>Click a cell. Red marks are hits, dots are misses.</p>",
+    },
+    durak: {
+      title: "Durak",
+      sub: "36 or 52 cards · trump under the deck · 2–6 seats",
+      html:
+        "<h4>Goal</h4><p>Get rid of all your cards. Whoever is left with cards is the “durak” (fool).</p>" +
+        "<h4>Dealing</h4><ul>" +
+        "<li><strong>Deck:</strong> 36 cards for 2–4 players (6 · 7 · 8 · 9 · 10 · jack · queen · king · ace), the full 52 cards for 5–6 players (plus two, three, four and five), otherwise six players would not get six cards each.</li>" +
+        "<li>Everyone gets 6 face-down cards. The next card after the deal is turned up as the trump and placed <strong>at the very bottom of the deck</strong> — it is not dealt and not duplicated.</li>" +
+        "<li>The open trump card goes to whoever draws the last card of the deck.</li>" +
+        "<li>The player with the lowest trump in hand attacks first (a random player if nobody has a trump).</li></ul>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>The attacker plays one card or several cards of the same rank.</li>" +
+        "<li>The defender beats every card with a higher card of the same suit; a trump can only be beaten by a higher trump.</li>" +
+        "<li>You may throw in cards of ranks already on the table. Limit: the defender's cards in hand at the start of the move, at most 5 on the first beat and 6 afterwards.</li>" +
+        "<li><strong>Passing on</strong> (passing mode): while no card has been beaten, the defender plays a card of the same rank and passes the defence to the next player.</li>" +
+        "<li>Passing on is not allowed on the very first move of the game; after passing on the table must not hold more cards than the new defender has in hand (and not more than the beat limit).</li>" +
+        "<li>Head to head: passing on returns the attack to the opponent — they defend and you attack.</li>" +
+        "<li>“Bito” — the cards go to the discard and the former defender attacks. “Take” — the defender takes the table and skips the turn.</li>" +
+        "<li>Refill strictly up to 6 cards: the attacker first, then the others, the defender last.</li></ul>" +
+        "<h4>Ranking</h4><p>6 · 7 · 8 · 9 · 10 · jack · queen · king · ace; in the 52-card deck two · three · four · five rank below six. A trump beats any non-trump card.</p>" +
+        "<h4>Controls</h4><p>Click your card to attack or defend. The “Take”, “Bito” and “Pass on” buttons. In passing mode the “Pass on” button is always visible while you defend: press it and click the highlighted card. If passing on is unavailable, the button is disabled and shows the reason.</p>",
+    },
+    cvetosbros: {
+      title: "Colour Shed",
+      sub: "108 cards · 2–8 players · colour or value · shout “Last one!”",
+      html:
+        "<h4>Goal</h4><p>Be the first to shed all your cards. Before the last card you must shout “Last one!”.</p>" +
+        "<h4>How to play</h4><ul>" +
+        "<li>Everyone gets 7 cards. You may play a card of the same <strong>colour</strong> or the same <strong>value</strong> as the top card of the discard pile.</li>" +
+        "<li>No matching card — take one from the deck (“Take”); if it matches, you may play it right away.</li>" +
+        "<li><strong>Skip</strong> — the opponent loses a turn, <strong>Reverse</strong> — changes the direction.</li>" +
+        "<li><strong>+2</strong> — the next player takes 2 cards and skips a turn.</li>" +
+        "<li><strong>Colour order</strong> — pick any colour. <strong>+4</strong> — pick a colour and the next player takes 4 cards.</li></ul>" +
+        "<h4>Card values (points)</h4>" +
+        '<table class="rules-table"><thead><tr><th>Card</th><th>Points</th></tr></thead><tbody>' +
+        "<tr><td>Digits 0–9</td><td>face value (0 = 0 … 9 = 9)</td></tr>" +
+        "<tr><td>Skip, Reverse, +2</td><td>20</td></tr>" +
+        "<tr><td>Colour order, +4</td><td>50</td></tr></tbody></table>" +
+        '<p class="rules-note">In this version the winner is whoever runs out of cards first. The points above are the classic scoring used in tournament play.</p>' +
+        "<h4>Controls</h4><p>Click a card in your hand. For “colour order” and “+4” pick the colour first, then the card. The “Last one!” button — when a single card is left.</p>",
+    },
+    kozel: {
+      title: "Kozel",
+      sub: "54 cards · jokers · changing trump · penalties up to 12",
+      html:
+        "<h4>Goal</h4><p>Collect more points in your trick pile than your opponents. The round winner gets no penalties, the others collect “eyes”. Whoever reaches <strong>12 penalty points</strong> first “stays the kozel” (goat) and loses the game (the threshold is set when the table is created).</p>" +
+        "<h4>Deck and dealing</h4><ul>" +
+        "<li>54 cards: from 2 to ace in four suits plus a red and a black joker. The deck holds 142 points in total.</li>" +
+        "<li>Everyone gets 6 cards. An open card is placed in the middle of the deck and sets the trump.</li>" +
+        "<li><strong>Trump change</strong> (once per game): when the open card is drawn into a hand, the next card is immediately turned up and the trump changes. If a joker turns up, the trump is defined by its colour or by the next card (the “Joker in trump” setting).</li></ul>" +
+        "<h4>Leading and defending</h4><ul>" +
+        "<li><strong>Lead</strong>: the active player lays one or several cards of the same rank.</li>" +
+        "<li><strong>Passing on</strong>: the defender may play a card of the same rank and pass the move clockwise — if that player has enough cards to defend. A joker cannot be used to pass on.</li>" +
+        "<li><strong>Beating</strong>: every attacking card is beaten by a card of the same suit with a higher value (2 &lt; 3 &lt; … &lt; 10 &lt; J &lt; Q &lt; K &lt; A) or by any trump.</li>" +
+        "<li><strong>Jokers</strong>: a non-trump joker beats only cards of its colour (red — hearts and diamonds, black — spades and clubs); a trump joker (its colour matching the trump colour) is absolute and beats anything.</li>" +
+        "<li>All cards beaten — the defender takes the table into their trick pile and leads next.</li>" +
+        "<li>Unable to beat — they take the table cards into the pile and add the same number of their own cards face down; the turn passes clockwise.</li>" +
+        "<li>After the round everyone refills up to 6 cards, starting with the player who led.</li></ul>" +
+        "<h4>Card points</h4>" +
+        '<table class="rules-table"><thead><tr><th>Card</th><th>Points</th></tr></thead><tbody>' +
+        "<tr><td>Joker, ace</td><td>11</td></tr><tr><td>Ten</td><td>10</td></tr>" +
+        "<tr><td>King</td><td>4</td></tr><tr><td>Queen</td><td>3</td></tr>" +
+        "<tr><td>Jack</td><td>2</td></tr><tr><td>9 … 2</td><td>0</td></tr></tbody></table>" +
+        "<p>Round penalties: winner — 0, 31+ points — 2 “eyes”, 1–30 — 4, 0 points — 6. If two or more leaders share the maximum, no penalties are given and the next round penalties are doubled.</p>" +
+        "<h4>Controls</h4><p>Click a card in your hand to lead or to beat (the hint above the hand explains what to do). The “Take the trick” button is available while you defend.</p>",
+    },
+    poker: {
+      title: "Poker",
+      sub: "hold'em · omaha · 5-card draw · 2–8 seats · blinds 10/20 · stack 1000",
+      html:
+        "<h4>Goal</h4><p>Take the pot: make the strongest five-card hand or force your opponents to fold.</p>" +
+        "<h4>Modes</h4><ul>" +
+        "<li><strong>Texas hold'em:</strong> 2 hole cards each and 5 community cards on the table. A hand is any 5 of the 7.</li>" +
+        "<li><strong>Omaha:</strong> 4 hole cards each. A hand uses exactly <strong>two</strong> of yours and exactly <strong>three</strong> community cards.</li>" +
+        "<li><strong>5-Card Draw:</strong> 5 cards each, one exchange and a second betting round. At a big table, once the deck runs out the exchange goes from the discard — the hand always stays at five cards.</li></ul>" +
+        "<h4>Dealing order</h4><ul>" +
+        "<li>Small blind 10, big blind 20 (ante 10 in 5-card draw).</li>" +
+        "<li>Preflop: the player left of the big blind acts first, then clockwise.</li>" +
+        "<li>Flop — 3 community cards, then the turn and the river one at a time, with betting rounds in between.</li>" +
+        "<li>In 5-card draw, after the first round everyone may exchange up to 5 cards, then the second betting round follows.</li></ul>" +
+        "<h4>Actions</h4><ul>" +
+        "<li><strong>Check</strong> — skip the turn when there were no bets. <strong>Call</strong> — match the current bet.</li>" +
+        "<li><strong>Raise</strong> — increase the bet (at least by the big blind). Choose the bet with the slider or type it in the field next to it — “Raise” sends exactly the shown value. <strong>All-in</strong> — bet the whole stack.</li>" +
+        "<li><strong>Fold</strong> — discard your cards; the others play for the pot.</li></ul>" +
+        "<h4>Hands (strongest to weakest)</h4>" +
+        '<table class="rules-table"><thead><tr><th>Hand</th><th>Composition</th></tr></thead><tbody>' +
+        "<tr><td>Straight flush</td><td>five cards of one suit in sequence</td></tr>" +
+        "<tr><td>Four of a kind</td><td>four cards of one rank</td></tr>" +
+        "<tr><td>Full house</td><td>three of a kind plus a pair</td></tr>" +
+        "<tr><td>Flush</td><td>five cards of one suit</td></tr>" +
+        "<tr><td>Straight</td><td>five in sequence; A-2-3-4-5 is the lowest straight</td></tr>" +
+        "<tr><td>Three of a kind</td><td>three cards of one rank</td></tr>" +
+        "<tr><td>Two pair</td><td>two pairs of different ranks</td></tr>" +
+        "<tr><td>One pair</td><td>two cards of one rank</td></tr>" +
+        "<tr><td>High card</td><td>when nothing stronger is there</td></tr></tbody></table>" +
+        "<h4>Pot and elimination</h4><ul>" +
+        "<li>Side pots are split by contribution: a player can win only the part of the pot they matched.</li>" +
+        "<li>Stacks carry over between hands. There is no rebuy: as soon as the chips are gone, the player is out with a “defeat” result.</li>" +
+        "<li>An all-in player stays in the hand until showdown — elimination is recorded only after it ends.</li>" +
+        "<li>“Next hand” starts a new round; when a single player remains at the table, the game ends and the result is shown on screen.</li></ul>" +
+        "<h4>Controls</h4><p>The cards in your hand are clickable for the exchange in 5-card draw. The “Fold”, “Check/Call”, “Raise” and “All-in” buttons are under the table.</p>",
+    },
+  };
+
+  function gameRulesHtml(gameId) {
+    const item = GAME_RULES[String(gameId || "")] || null;
+    if (!item) {
+      return null;
+    }
+    const translated = state.langResolved === "en" ? GAME_RULES_EN[String(gameId || "")] : null;
+    return translated || item;
+  }
+
+  function showGameRules() {
+    const table = state.gameTable;
+    if (!table || !ui.gamesRules) {
+      return;
+    }
+    const rules = gameRulesHtml(table.gameId);
+    if (!rules) {
+      showToast("Для этой игры правила пока не добавлены");
+      return;
+    }
+    state.rulesOpen = true;
+    if (ui.gamesRulesTitle) {
+      ui.gamesRulesTitle.textContent = rules.title;
+    }
+    if (ui.gamesRulesSub) {
+      ui.gamesRulesSub.textContent = rules.sub;
+    }
+    if (ui.gamesRulesBody) {
+      ui.gamesRulesBody.innerHTML = rules.html;
+      ui.gamesRulesBody.scrollTop = 0;
+    }
+    ui.gamesRules.classList.add("is-open");
+    ui.gamesRules.setAttribute("aria-hidden", "false");
+    if (ui.gamesRulesClose) {
+      ui.gamesRulesClose.focus();
+    }
+  }
+
+  function hideGameRules() {
+    state.rulesOpen = false;
+    if (!ui.gamesRules) {
+      return;
+    }
+    ui.gamesRules.classList.remove("is-open");
+    ui.gamesRules.setAttribute("aria-hidden", "true");
+  }
+
+  // ------------------------------- Фейерверк -------------------------------- //
+  const FX_COLORS = ["#5865f2", "#23a55a", "#f0b232", "#da373c", "#eb459e", "#57f287", "#00d4ff"];
+
+  function celebrate() {
+    const canvas = ui.fxCanvas;
+    if (!canvas || typeof canvas.getContext !== "function") {
+      return;
+    }
+    // В режиме экономии полноэкранный canvas не рисуем: победа видна по столу.
+    if (state.perf.active) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvas.classList.add("is-active");
+
+    const particles = [];
+    let bursts = 3;
+    const maxBursts = 7;
+    let raf = 0;
+    let stopped = false;
+
+    function burst() {
+      const x = width * (0.2 + Math.random() * 0.6);
+      const y = height * (0.15 + Math.random() * 0.4);
+      const color = FX_COLORS[Math.floor(Math.random() * FX_COLORS.length)];
+      const count = 46;
+      for (let index = 0; index < count; index += 1) {
+        const angle = (Math.PI * 2 * index) / count + Math.random() * 0.2;
+        const speed = 2.2 + Math.random() * 4.4;
+        const tint =
+          Math.random() > 0.25
+            ? color
+            : FX_COLORS[Math.floor(Math.random() * FX_COLORS.length)];
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 1,
+          decay: 0.008 + Math.random() * 0.012,
+          color: tint,
+          size: 1.6 + Math.random() * 2.2,
+        });
+      }
+    }
+
+    function stop() {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      ctx.clearRect(0, 0, width, height);
+      canvas.classList.remove("is-active");
+    }
+
+    function frame() {
+      if (stopped) {
+        return;
+      }
+      ctx.clearRect(0, 0, width, height);
+      for (let index = particles.length - 1; index >= 0; index -= 1) {
+        const p = particles[index];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.045;
+        p.vx *= 0.987;
+        p.vy *= 0.987;
+        p.life -= p.decay;
+        if (p.life <= 0) {
+          particles.splice(index, 1);
+          continue;
+        }
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(0.7, p.size * p.life * 0.7);
+        ctx.beginPath();
+        ctx.moveTo(p.x - p.vx * 1.8, p.y - p.vy * 1.8);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.6, p.size * p.life * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      if (bursts < maxBursts && Math.random() < 0.03) {
+        burst();
+        bursts += 1;
+      }
+      if (particles.length === 0 && bursts >= maxBursts) {
+        stop();
+        return;
+      }
+      raf = window.requestAnimationFrame(frame);
+    }
+
+    burst();
+    burst();
+    burst();
+    raf = window.requestAnimationFrame(frame);
+    window.setTimeout(stop, 6500);
+  }
+
+  // Кто победил: место из состояния либо (для «Дурака») имя без пометки проигравшего.
+  function gameYouWon(table, view) {
+    const you = Number(view && view.you);
+    if (!table || you < 0) {
+      return false;
+    }
+    const winner = view ? view.winner : null;
+    if (winner != null) {
+      return Number(winner) === you;
+    }
+    const result = String(table.result || "");
+    if (!result) {
+      return false;
+    }
+    const seat = (table.seats || []).find((item) => Number(item.seat) === you);
+    const seatName = seat ? String(seat.name || "") : "";
+    if (!seatName) {
+      return false;
+    }
+    // В «Дураке» победитель не указан: проигравший назван в итоге партии.
+    return result.indexOf(seatName) < 0;
+  }
+
+  // Фейерверк запускается один раз на партию и только победителю.
+  function maybeCelebrate(table, view) {
+    if (!table || !table.finished) {
+      return;
+    }
+    const key = table.id + "|" + String(table.result || "");
+    if (state.celebrated === key) {
+      return;
+    }
+    state.celebrated = key;
+    if (gameYouWon(table, view)) {
+      celebrate();
+    }
+  }
+
+  function gameSpec(gameId) {
+    return state.gamesCatalog.find((item) => item.id === gameId) || null;
+  }
+
+  function gameTitle(gameId) {
+    const spec = gameSpec(gameId);
+    return spec ? spec.title : String(gameId || "Игра");
+  }
+
+  function toggleGames() {
+    if (state.gamesOpen) {
+      closeGames();
+    } else {
+      openGames();
+    }
+  }
+
+  function openGames() {
+    if (state.cinemaOpen) {
+      closeCinema();
+    }
+    state.gamesOpen = true;
+    if (ui.gamesScreen) {
+      ui.gamesScreen.classList.add("is-open");
+      ui.gamesScreen.setAttribute("aria-hidden", "false");
+    }
+    if (ui.gamesToggleBtn) {
+      ui.gamesToggleBtn.classList.add("is-active");
+    }
+    refreshGames();
+    // Чат сворачивается только в комнате: из главного меню сворачивать нечего.
+    if (state.inCall) {
+      collapseChatForWorkspace();
+    }
+    if (!state.inCall) {
+      // Игровой зал открывается и без комнаты: столы и боты живут на локальном
+      // сервере, а gamesPeerId() выдаёт solo-идентификатор из localStorage.
+      showToast("Комнаты нет — доступны игры с ботами");
+    }
+    // На телефоне каталог — горизонтальная лента под шапкой: заголовок «Выбор
+    // игры» скрыт, поэтому details держим раскрытым всегда.
+    if (window.innerWidth <= 768 && ui.gamesScreen) {
+      const picker = ui.gamesScreen.querySelector(".games-picker");
+      if (picker && !picker.hasAttribute("open")) {
+        picker.setAttribute("open", "");
+      }
+    }
+  }
+
+  function closeGames() {
+    state.gamesOpen = false;
+    gamePollStop();
+    if (ui.gamesScreen) {
+      ui.gamesScreen.classList.remove("is-open");
+      ui.gamesScreen.setAttribute("aria-hidden", "true");
+    }
+    if (ui.gamesToggleBtn) {
+      ui.gamesToggleBtn.classList.remove("is-active");
+    }
+    state.gameSelection = null;
+    state.gameTransfer = false;
+    state.gameCvetColorCard = null;
+    hideGameRules();
+    if (state.inCall) {
+      restoreChatAfterWorkspace();
+    }
+  }
+
+  async function refreshGames() {
+    try {
+      const data = await gamesApi("");
+      if (data && Array.isArray(data.games)) {
+        state.gamesCatalog = data.games;
+      }
+      state.gamesTables = (data && data.tables) || [];
+      if (state.gameTable && state.gameTable.id) {
+        // Номер стола запоминаем до запроса: пока он летел, могли создать
+        // другой стол, и ответ по старому не должен затирать новый.
+        const wanted = state.gameTable.id;
+        try {
+          const fresh = await gamesApi(
+            "/tables/" + encodeURIComponent(wanted) + "?peer=" + encodeURIComponent(gamesPeerId())
+          );
+          if (state.gameTable && state.gameTable.id === wanted) {
+            state.gameTable = fresh;
+          }
+        } catch (err) {
+          if (state.gameTable && state.gameTable.id === wanted) {
+            state.gameTable = null;
+          }
+        }
+      }
+      const lobbyError = data && data.error ? " · " + data.error : "";
+      setText(ui.gamesSubtitle, "Столов: " + state.gamesTables.length + lobbyError);
+      state.gamesTablesSig = JSON.stringify(state.gamesTables);
+      renderGamesLobby();
+      renderGameTable();
+    } catch (err) {
+      showToast("Игры недоступны: " + err.message);
+    }
+  }
+
+  async function refreshGameLobby() {
+    try {
+      const data = await gamesApi("");
+      if (data && Array.isArray(data.games) && data.games.length) {
+        state.gamesCatalog = data.games;
+      }
+      state.gamesTables = (data && data.tables) || [];
+      const lobbyError = data && data.error ? " · " + data.error : "";
+      setText(ui.gamesSubtitle, "Столов: " + state.gamesTables.length + lobbyError);
+      state.gamesTablesSig = JSON.stringify(state.gamesTables);
+      renderGamesLobby();
+    } catch (err) {
+      showToast("Список столов недоступен: " + err.message);
+    }
+  }
+
+  function ensureGameForm() {
+    const spec = gameSpec(state.gameForm.gameId);
+    if (!spec) {
+      return null;
+    }
+    const form = state.gameForm;
+    const min = Number(spec.min) || 2;
+    const max = Number(spec.max) || 2;
+    if (!form.players || form.players < min || form.players > max) {
+      form.players = max;
+    }
+    if (form.bots == null || form.bots < 0 || form.bots > form.players - 1) {
+      form.bots = Math.max(0, form.players - 1);
+    }
+    if (GAME_BOT_LEVELS.indexOf(String(form.botLevel || "")) < 0) {
+      form.botLevel = "medium";
+    }
+    const options = {};
+    (spec.options || []).forEach((option) => {
+      const choices = option.choices || [];
+      const allowed = choices.map((choice) => String(choice.value));
+      const raw =
+        form.options && form.options[option.key] != null ? String(form.options[option.key]) : String(option.default);
+      options[option.key] = allowed.indexOf(raw) >= 0 ? raw : String(option.default);
+    });
+    form.options = options;
+    return spec;
+  }
+
+  function renderGamesLobby() {
+    renderGamesCatalog();
+    renderGameTables();
+  }
+
+  // Эмблемы игр для плиток каталога и панели настройки: контурные SVG 24×24,
+  // которые наследуют цвет акцента игры через currentColor.
+  const GAME_CARD_ART = {
+    tictactoe:
+      '<path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>' +
+      '<path d="M4.4 4.4l2.4 2.4M6.8 4.4L4.4 6.8"/>' +
+      '<circle cx="18" cy="18" r="1.9"/>',
+    chess:
+      '<circle cx="12" cy="5.4" r="2.2"/>' +
+      '<path d="M9.5 12.8c0-2.1 1.1-3.6 2.5-3.6s2.5 1.5 2.5 3.6"/>' +
+      '<path d="M8 15.6h8M6.6 19.2h10.8"/>',
+    checkers:
+      '<circle cx="8" cy="15" r="4.3"/>' +
+      '<circle cx="16" cy="9" r="4.3"/>' +
+      '<circle cx="8" cy="15" r="1.5"/>' +
+      '<circle cx="16" cy="9" r="1.5"/>',
+    backgammon:
+      '<path d="M3.6 4.2l4.2 8-4.2 8z"/>' +
+      '<path d="M20.4 4.2l-4.2 8 4.2 8z"/>' +
+      '<path d="M12 4.2l3.4 8-3.4 8-3.4-8z"/>',
+    battleship:
+      '<circle cx="12" cy="12" r="6.8"/>' +
+      '<path d="M12 2.2v3.4M12 18.4v3.4M2.2 12h3.4M18.4 12h3.4"/>' +
+      '<circle cx="12" cy="12" r="2.1"/>',
+    durak:
+      '<rect x="3.4" y="7" width="9.2" height="12.6" rx="2"/>' +
+      '<rect x="11.4" y="4.4" width="9.2" height="12.6" rx="2"/>' +
+      '<path d="M14.4 8.2l3.2 3.2M17.6 8.2l-3.2 3.2"/>',
+    cvetosbros:
+      '<circle cx="12" cy="7" r="2.5"/>' +
+      '<circle cx="7.4" cy="11.4" r="2.5"/>' +
+      '<circle cx="16.6" cy="11.4" r="2.5"/>' +
+      '<path d="M12 13.2v3.4"/>' +
+      '<path d="M8.6 20.2c1.7-1.7 5.1-1.7 6.8 0"/>',
+    kozel:
+      '<circle cx="12" cy="13.6" r="4.4"/>' +
+      '<path d="M8.5 9.6C6.9 7.2 6.9 4.8 8.7 3.6"/>' +
+      '<path d="M15.5 9.6c1.6-2.4 1.6-4.8-.2-6"/>' +
+      '<circle cx="10.4" cy="12.8" r=".9"/>' +
+      '<circle cx="13.6" cy="12.8" r=".9"/>' +
+      '<path d="M10.6 16.4c.9.6 1.9.6 2.8 0"/>',
+    poker:
+      '<path d="M12 3.2c2.6 3 5.4 5 5.4 7.9a3.4 3.4 0 01-5.4 2.7 3.4 3.4 0 01-5.4-2.7c0-2.9 2.8-4.9 5.4-7.9z"/>' +
+      '<path d="M9.4 13.4c.6 2.2 1.4 3.5 2.6 4.7 1.2-1.2 2-2.5 2.6-4.7"/>' +
+      '<path d="M9.4 20.6h5.2"/>',
+    default: '<circle cx="12" cy="12" r="7.4"/><path d="M12 8.2v1.6M12 12v4.2"/>',
+  };
+
+  function gameCardArt(gameId) {
+    const body = GAME_CARD_ART[String(gameId || "")] || GAME_CARD_ART.default;
+    return (
+      '<svg class="game-emblem-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"' +
+      ' stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"' +
+      ' aria-hidden="true" focusable="false">' +
+      body +
+      "</svg>"
+    );
+  }
+
+  function renderGamesCatalog() {
+    if (!ui.gamesCatalog) {
+      return;
+    }
+    if (!state.gameForm.gameId && state.gamesCatalog.length) {
+      state.gameForm.gameId = String(state.gamesCatalog[0].id || "");
+      state.gameForm.players = 0;
+      state.gameForm.bots = 0;
+      state.gameForm.options = {};
+      ensureGameForm();
+    }
+    const selected = state.gameForm.gameId;
+    let catalogHtml = '<p class="games-placeholder">Каталог игр недоступен.</p>';
+    if (state.gamesCatalog.length) {
+      catalogHtml = state.gamesCatalog
+        .map((spec) => {
+          const players =
+            Number(spec.min) === Number(spec.max) ? String(spec.min) : spec.min + "–" + spec.max;
+          const isSelected = spec.id === selected;
+          return (
+            '<button class="game-card' +
+            (isSelected ? " is-selected" : "") +
+            '" type="button" data-game="' +
+            gamesEsc(spec.id) +
+            '" aria-pressed="' +
+            (isSelected ? "true" : "false") +
+            '" title="' +
+            gamesEsc(spec.title) +
+            '">' +
+            '<span class="game-card-emblem" aria-hidden="true">' +
+            gameCardArt(spec.id) +
+            "</span>" +
+            '<span class="game-card-title">' +
+            gamesEsc(spec.title) +
+            "</span>" +
+            '<span class="game-card-meta">Игроков: ' +
+            players +
+            "</span>" +
+            "</button>"
+          );
+        })
+        .join("");
+    }
+    setHtml(ui.gamesCatalog, catalogHtml);
+    const pickerHint = document.querySelector(".games-picker-hint");
+    if (pickerHint) {
+      pickerHint.textContent = state.gamesCatalog.length
+        ? state.gamesCatalog.length + " настольных игр"
+        : "каталог недоступен";
+    }
+    renderGameCreate();
+  }
+
+  function renderGameCreate() {
+    if (!ui.gamesCreate) {
+      return;
+    }
+    const spec = ensureGameForm();
+    if (!spec) {
+      setHtml(ui.gamesCreate, '<p class="games-placeholder">Выберите игру выше.</p>');
+      return;
+    }
+    const form = state.gameForm;
+    const min = Number(spec.min) || 2;
+    const max = Number(spec.max) || 2;
+    const playerOptions = [];
+    for (let value = min; value <= max; value += 1) {
+      playerOptions.push(
+        '<option value="' + value + '"' + (value === form.players ? " selected" : "") + ">" + value + "</option>"
+      );
+    }
+    const botOptions = [];
+    for (let value = 0; value < form.players; value += 1) {
+      botOptions.push(
+        '<option value="' + value + '"' + (value === form.bots ? " selected" : "") + ">" + value + "</option>"
+      );
+    }
+    const botLevelOptions = GAME_BOT_LEVELS.map(
+      (level) =>
+        '<option value="' +
+        level +
+        '"' +
+        (String(form.botLevel) === level ? " selected" : "") +
+        ">" +
+        GAME_BOT_LEVEL_LABELS[level] +
+        "</option>"
+    ).join("");
+    const optionRows = (spec.options || [])
+      .map((option) => {
+        const choices = (option.choices || [])
+          .map(
+            (choice) =>
+              '<option value="' +
+              gamesEsc(choice.value) +
+              '"' +
+              (String(choice.value) === String(form.options[option.key]) ? " selected" : "") +
+              ">" +
+              gamesEsc(choice.label || choice.value) +
+              "</option>"
+          )
+          .join("");
+        return (
+          '<label class="game-field"><span>' +
+          gamesEsc(option.label || option.key) +
+          "</span>" +
+          '<select class="input select small" data-option="' +
+          gamesEsc(option.key) +
+          '">' +
+          choices +
+          "</select></label>"
+        );
+      })
+      .join("");
+    setHtml(
+      ui.gamesCreate,
+      '<div class="games-create-card" data-game="' +
+      gamesEsc(spec.id) +
+      '">' +
+      '<header class="games-create-head">' +
+      '<span class="games-create-emblem" aria-hidden="true">' +
+      gameCardArt(spec.id) +
+      "</span>" +
+      '<div class="games-create-titles">' +
+      "<strong>" +
+      gamesEsc(spec.title) +
+      "</strong>" +
+      '<span class="games-hint">' +
+      gamesEsc(spec.tagline || "") +
+      "</span>" +
+      "</div></header>" +
+      '<div class="games-create-fields">' +
+      '<label class="game-field"><span>Игроков</span>' +
+      '<select class="input select small" data-field="players">' +
+      playerOptions.join("") +
+      "</select></label>" +
+      '<label class="game-field"><span>Ботов</span>' +
+      '<select class="input select small" data-field="bots">' +
+      botOptions.join("") +
+      "</select></label>" +
+      '<label class="game-field"><span>Сложность ботов</span>' +
+      '<select class="input select small" data-field="level">' +
+      botLevelOptions +
+      "</select></label>" +
+      optionRows +
+      "</div>" +
+      '<div class="games-create-actions">' +
+      '<button class="btn primary tiny" type="button" data-act="create-table">Создать стол</button>' +
+      '<button class="btn ghost tiny" type="button" data-act="quick-table">Играть с ботами</button>' +
+      "</div></div>"
+    );
+  }
+
+  function renderGameTables() {
+    if (!ui.gamesTables) {
+      return;
+    }
+    if (!state.gamesTables.length) {
+      setHtml(ui.gamesTables, '<p class="games-placeholder">Столов пока нет — создайте первый.</p>');
+      return;
+    }
+    setHtml(
+      ui.gamesTables,
+      state.gamesTables
+      .map((item) => {
+        const active = state.gameTable && state.gameTable.id === item.id;
+        return (
+          '<button class="game-table-row' +
+          (active ? " is-active" : "") +
+          '" type="button" data-table="' +
+          gamesEsc(item.id) +
+          '">' +
+          '<span class="game-table-name">' +
+          gamesEsc(item.title) +
+          "</span>" +
+          '<span class="game-table-meta">' +
+          gamesEsc(gameTitle(item.gameId)) +
+          " · люди " +
+          item.humans +
+          "/" +
+          item.seats +
+          " · боты " +
+          item.bots +
+          "</span>" +
+          '<span class="game-table-state">' +
+          (item.started ? "идёт" : "набор") +
+          "</span>" +
+          "</button>"
+        );
+      })
+      .join("")
+    );
+  }
+
+  async function openGameTable(tableId) {
+    if (!tableId) {
+      return;
+    }
+    state.gameSelection = null;
+    state.gameTransfer = false;
+    state.gameCvetColorCard = null;
+    state.gamePlacement = null;
+    state.gameDraw = [];
+    resetGameRaise();
+    state.gameTrumpPrev = null;
+    state.gameDetached = "";
+    try {
+      const table = await gamesApi(
+        "/tables/" + encodeURIComponent(tableId) + "?peer=" + encodeURIComponent(gamesPeerId())
+      );
+      if (!table || !table.id) {
+        throw new Error("Стол не найден");
+      }
+      state.gameTable = table;
+      renderGamesLobby();
+      renderGameTable();
+      gamePollStart(table.id);
+    } catch (err) {
+      showToast("Стол недоступен: " + err.message);
+      gamePollStop();
+      state.gameTable = null;
+      renderGameTable();
+    }
+  }
+
+  // --------------------- опрос стола без комнаты ------------------------ //
+  // В комнате состояние стола приходит сообщением game-table: сервер рассылает
+  // его после каждого хода бота. В «Играх без комнаты» сокета нет, поэтому
+  // открытый стол опрашиваем сами — иначе ходы ботов не видны до следующего
+  // действия игрока.
+  const GAME_POLL_MS = 800;
+  const GAME_POLL_ERRORS = 3;
+
+  function gamePollStop() {
+    if (state.gamePoll.timer) {
+      clearTimeout(state.gamePoll.timer);
+    }
+    state.gamePoll.id = "";
+    state.gamePoll.timer = 0;
+    state.gamePoll.sig = "";
+    state.gamePoll.errors = 0;
+    state.gamePoll.active = false;
+  }
+
+  function gamePollStart(tableId) {
+    const id = tableId ? String(tableId) : "";
+    if (!id || state.inCall) {
+      gamePollStop();
+      return;
+    }
+    if (state.gamePoll.id === id && state.gamePoll.active) {
+      return;
+    }
+    gamePollStop();
+    state.gamePoll.id = id;
+    state.gamePoll.active = true;
+    state.gamePoll.sig =
+      state.gameTable && state.gameTable.id === id ? JSON.stringify(state.gameTable) : "";
+    state.gamePoll.timer = setTimeout(gamePollTick, GAME_POLL_MS);
+  }
+
+  async function gamePollTick() {
+    const id = state.gamePoll.id;
+    state.gamePoll.timer = 0;
+    if (!id) {
+      return;
+    }
+    // В комнате состоянием заведует WebSocket, а закрытый стол опрашивать нечего.
+    if (state.inCall || !state.gameTable || state.gameTable.id !== id) {
+      gamePollStop();
+      return;
+    }
+    let fresh = null;
+    try {
+      fresh = await gamesApi(
+        "/tables/" + encodeURIComponent(id) + "?peer=" + encodeURIComponent(gamesPeerId())
+      );
+    } catch (err) {
+      fresh = null;
+    }
+    // Пока летел запрос, игрок мог нажать «К списку» или открыть другой стол.
+    if (state.gamePoll.id !== id || !state.gameTable || state.gameTable.id !== id) {
+      return;
+    }
+    if (!fresh || !fresh.id) {
+      state.gamePoll.errors += 1;
+      if (state.gamePoll.errors >= GAME_POLL_ERRORS) {
+        // Стол закрыли: убираем его из интерфейса, как это делает WebSocket.
+        gamePollStop();
+        state.gameTable = null;
+        renderGameTable();
+        refreshGameLobby();
+        return;
+      }
+    } else {
+      state.gamePoll.errors = 0;
+      const sig = JSON.stringify(fresh);
+      if (sig !== state.gamePoll.sig) {
+        state.gamePoll.sig = sig;
+        state.gameTable = fresh;
+        // Выбор фишки, карты и ставка живут в state, поэтому опрос их не сбрасывает.
+        renderGameTable();
+      }
+    }
+    if (state.gamePoll.id === id) {
+      state.gamePoll.timer = setTimeout(gamePollTick, GAME_POLL_MS);
+    }
+  }
+
+  function onGamesTables(message) {
+    if (Array.isArray(message.games) && message.games.length && !state.gamesCatalog.length) {
+      state.gamesCatalog = message.games;
+    }
+    state.gamesTables = Array.isArray(message.tables) ? message.tables : [];
+    setText(ui.gamesSubtitle, "Столов: " + state.gamesTables.length);
+    // Рассылка приходит после каждого хода ботов (раз в 1–3 с). Если список
+    // столов не изменился, лобби не перерисовываем: иначе открытый список
+    // выбора в настройках игры закрывался сам, а клики по кнопкам терялись.
+    const sig = JSON.stringify(state.gamesTables);
+    if (sig === state.gamesTablesSig) {
+      return;
+    }
+    state.gamesTablesSig = sig;
+    renderGamesLobby();
+  }
+
+  function onGameTable(message) {
+    const table = message.table || null;
+    if (!table) {
+      if (state.gameTable && (!message.tableId || state.gameTable.id === message.tableId)) {
+        state.gameTable = null;
+        renderGameTable();
+      }
+      if (message.tableId && state.gameDetached === message.tableId) {
+        state.gameDetached = "";
+      }
+      return;
+    }
+    if (state.gameTable && state.gameTable.id === table.id) {
+      state.gameTable = table;
+      renderGameTable();
+      return;
+    }
+    // Открытый стол не подменяем: чужие и устаревшие рассылки (например, от
+    // прежнего стола, где ещё играют боты) приходили позже создания нового
+    // стола и возвращали игрока назад.
+    if (state.gameTable) {
+      return;
+    }
+    // От стола, от которого игрок отошёл «К списку», сами не возвращаемся:
+    // открыть его снова можно только из списка столов.
+    if (state.gameDetached && state.gameDetached === table.id) {
+      return;
+    }
+    const mine = Array.isArray(table.seats) && table.seats.some((seat) => seat.you);
+    if (mine || !state.gameTable) {
+      state.gameTable = table;
+      renderGameTable();
+    }
+  }
+
+  function gameStateOf(table) {
+    return table && table.state ? table.state : {};
+  }
+
+  function gameSeatName(table, seat) {
+    const list = (table && table.seats) || [];
+    const found = list.find((item) => Number(item.seat) === Number(seat));
+    return found ? found.name : "место " + (Number(seat) + 1);
+  }
+
+  function gameIsHost(table) {
+    return Boolean(table.hostId) && table.hostId === gamesPeerId();
+  }
+
+  // Карточные игры рисуют места вокруг стола (кресла), остальные — списком.
+  const GAME_CARD_GAMES = ["durak", "kozel", "poker"];
+
+  function renderGameTable() {
+    const table = state.gameTable;
+    if (ui.gamesPlaceholder) {
+      ui.gamesPlaceholder.hidden = Boolean(table);
+    }
+    if (ui.gamesTableView) {
+      ui.gamesTableView.hidden = !table;
+    }
+    // Открытый стол на телефоне сворачивает выбор игры: полю нужен весь экран.
+    if (ui.gamesWindow) {
+      ui.gamesWindow.classList.toggle("has-table", Boolean(table));
+    }
+    if (!table) {
+      if (ui.gamesArena) {
+        ui.gamesArena.classList.remove("is-cardgame");
+      }
+      ["gamesSeats", "gamesBoard", "gamesActions", "gamesLog", "gamesTableButtons"].forEach((key) => {
+        setHtml(ui[key], "");
+      });
+      setText(ui.gamesStatus, "");
+      return;
+    }
+    const view = gameStateOf(table);
+    if (ui.gamesArena) {
+      ui.gamesArena.classList.toggle(
+        "is-cardgame",
+        GAME_CARD_GAMES.indexOf(String(table.gameId || "")) >= 0
+      );
+    }
+    if (
+      table.gameId === "durak" &&
+      state.gameTransfer &&
+      !durakTransferInfo(view).allowed
+    ) {
+      state.gameTransfer = false;
+    }
+    setText(ui.gamesTableTitle, table.title + " · " + table.id);
+    const started = table.started ? "партия идёт" : "набор игроков";
+    const seat = table.yourSeat == null ? "вы наблюдаете" : "вы за местом " + (Number(table.yourSeat) + 1);
+    setText(ui.gamesTableSub, gameTitle(table.gameId) + " · " + started + " · " + seat);
+    renderGameTableButtons(table);
+    renderGameSeats(table);
+    renderGameStatus(table, view);
+    setHtml(ui.gamesBoard, gameBoardHtml(table, view));
+    setHtml(ui.gamesActions, gameActionsHtml(table, view));
+    const log = Array.isArray(view.log) ? view.log : [];
+    setHtml(
+      ui.gamesLog,
+      log.length
+        ? log
+            .slice(-60)
+            .map((line) => "<p>" + gamesEsc(line) + "</p>")
+            .join("")
+        : '<p class="games-placeholder">Записей пока нет.</p>'
+    );
+    maybeFlashKozelTrump(table, view);
+    maybeCelebrate(table, view);
+    maybePlayGameSounds(table, view);
+    pokerRaiseRestoreFocus();
+  }
+
+  function maybeFlashKozelTrump(table, view) {
+    if (!table || table.gameId !== "kozel" || !table.started) {
+      state.gameTrumpPrev = null;
+      return;
+    }
+    const trump = String(view.trump || "");
+    const prev = state.gameTrumpPrev;
+    state.gameTrumpPrev = trump;
+    if (!prev || !trump || prev === trump) {
+      return;
+    }
+    showToast("Козырь сменился: " + (GAME_SUITS[trump] || trump));
+    const badge = ui.gamesBoard ? ui.gamesBoard.querySelector(".kozel-trump-badge") : null;
+    if (badge) {
+      badge.classList.remove("is-flash");
+      void badge.offsetWidth;
+      badge.classList.add("is-flash");
+    }
+  }
+
+  function renderGameTableButtons(table) {
+    if (!ui.gamesTableButtons) {
+      return;
+    }
+    const host = gameIsHost(table);
+    const seat = table.yourSeat;
+    const buttons = [];
+    buttons.push(
+      '<button class="btn ghost tiny" type="button" data-act="rules" title="Правила игры">? Правила</button>'
+    );
+    if (!table.started) {
+      if (seat == null && (table.seats || []).some((item) => !item.taken)) {
+        buttons.push('<button class="btn primary tiny" type="button" data-act="join">Сесть за стол</button>');
+      }
+      if (seat != null) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-act="leave">Освободить место</button>');
+      }
+      if (host) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-act="add-bot">+ Бот</button>');
+        buttons.push('<button class="btn primary tiny" type="button" data-act="start">Начать</button>');
+      }
+    } else {
+      if (seat != null) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-act="leave">Выйти</button>');
+      }
+      if (host && table.finished) {
+        buttons.push('<button class="btn primary tiny" type="button" data-act="restart">Ещё партию</button>');
+      }
+    }
+    if (host) {
+      buttons.push('<button class="btn ghost tiny" type="button" data-act="delete">Закрыть стол</button>');
+    }
+    buttons.push('<button class="btn ghost tiny" type="button" data-act="close-table">К списку</button>');
+    if (state.gameBusy) {
+      buttons.push('<span class="games-busy">…</span>');
+    }
+    setHtml(ui.gamesTableButtons, buttons.join(""));
+  }
+
+  // ---------------------------- Кресла за столом --------------------------- //
+  // Пустое кресло, человек и бот выглядят по-разному, поэтому за столом сразу
+  // видно, кого можно позвать, а где уже сидит соперник.
+  function gameChairIconSvg(kind, level) {
+    if (kind === "bot") {
+      // Сложность бота видна по цвету: лёгкий — зелёный, средний — голубой,
+      // сложный — золотой с короной. Уровень приходит с сервера в месте стола.
+      const grade = String(level || "").toLowerCase();
+      const tier = grade === "easy" || grade === "hard" ? grade : "medium";
+      return (
+        '<svg class="chair-icon is-bot-' +
+        tier +
+        '" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+        (tier === "hard"
+          ? '<path d="M7.2 6.4 9.6 3.6l2.4 2 2.4-2 2.4 2.8-1.2 1.6H8.4z" fill="currentColor"/>'
+          : "") +
+        '<rect x="3.8" y="9.2" width="16.4" height="9.8" rx="3.4" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+        '<rect class="bot-visor" x="7.4" y="12" width="9.2" height="3.6" rx="1.8" fill="currentColor"/>' +
+        '<path d="M9.8 17h4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
+        '<path d="M12 9.2V5.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+        '<circle cx="12" cy="4.4" r="1.5" fill="currentColor"/>' +
+        "</svg>"
+      );
+    }
+    return (
+      '<svg class="chair-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<path d="M7.2 4.4h9.6c.9 0 1.6.7 1.6 1.6v6.6H5.6V6c0-.9.7-1.6 1.6-1.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+      '<path d="M4.4 12.6h15.2v3.2c0 .9-.7 1.6-1.6 1.6H6c-.9 0-1.6-.7-1.6-1.6v-3.2Z" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+      '<path d="M7.6 17.4v2.6M16.4 17.4v2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+      "</svg>"
+    );
+  }
+
+  function gameChairCardsHtml(count, revealed) {
+    const open = Array.isArray(revealed) ? revealed : [];
+    const total = Math.max(0, Math.round(Number(count) || 0));
+    if (open.length) {
+      return (
+        '<span class="chair-cards is-open">' +
+        open
+          .slice(0, 5)
+          .map((card) => gamesCardHtml(card))
+          .join("") +
+        "</span>"
+      );
+    }
+    const shown = Math.min(5, total);
+    let backs = "";
+    for (let index = 0; index < shown; index += 1) {
+      backs += '<span class="chair-card-back" style="--i:' + index + '"></span>';
+    }
+    return (
+      '<span class="chair-cards' +
+      (shown ? "" : " is-empty") +
+      '">' +
+      (shown ? backs : '<span class="chair-card-back"></span>') +
+      "</span>"
+    );
+  }
+
+  function gameChairStatus(table, view, info) {
+    const index = Number(info.seat);
+    const gameId = String(table.gameId || "");
+    const started = Boolean(table.started);
+    if (!info.taken) {
+      return "свободное место";
+    }
+    if (!started) {
+      return info.bot ? "бот ждёт старта" : "готов к партии";
+    }
+    if (table.finished) {
+      return "партия окончена";
+    }
+    if (gameId === "poker") {
+      if (view.folded && view.folded[index]) {
+        return "пас";
+      }
+      if (view.allin && view.allin[index]) {
+        return "all-in";
+      }
+      if (view.out && view.out[index]) {
+        return "выбыл";
+      }
+    } else {
+      const out = Array.isArray(view.out) ? view.out : [];
+      if (out.indexOf(index) >= 0) {
+        return "вышел";
+      }
+    }
+    return Number(view.turn) === index ? "ходит" : "в игре";
+  }
+
+  function gameChairCountLabel(count) {
+    const value = Math.max(0, Math.round(Number(count) || 0));
+    if (!value) {
+      return "без карт";
+    }
+    const mod10 = value % 10;
+    const mod100 = value % 100;
+    if (mod10 === 1 && mod100 !== 11) {
+      return value + " карта";
+    }
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return value + " карты";
+    }
+    return value + " карт";
+  }
+
+
+  function gameChairHtml(table, view, info) {
+    const index = Number(info.seat);
+    const gameId = String(table.gameId || "");
+    const started = Boolean(table.started);
+    const own = table.yourSeat != null && Number(table.yourSeat) === index;
+    const host = gameIsHost(table);
+    const taken = Boolean(info.taken);
+    const bot = Boolean(info.bot);
+    const open = !started;
+    const counts = Array.isArray(view.counts) ? view.counts : [];
+    const folded = Boolean(view.folded && view.folded[index]);
+    const allin = Boolean(view.allin && view.allin[index]);
+    let isOut = false;
+    if (taken && started) {
+      if (gameId === "poker") {
+        isOut = Boolean(view.out && view.out[index]);
+      } else {
+        isOut =
+          (Array.isArray(view.out) && view.out.indexOf(index) >= 0) ||
+          (gameId === "kozel" && !Number(counts[index] || 0));
+      }
+    }
+    const isTurn = started && !table.finished && Number(view.turn) === index;
+    let cardCount = 0;
+    let revealed = [];
+    let stack = 0;
+    let bet = 0;
+    if (started && taken) {
+      if (gameId === "poker") {
+        if (own) {
+          cardCount = Array.isArray(view.hand) ? view.hand.length : 0;
+        } else {
+          const rival =
+            (Array.isArray(view.rivals) ? view.rivals : []).find(
+              (item) => Number(item.seat) === index
+            ) || {};
+          cardCount = Number(rival.count || 0);
+          revealed = Array.isArray(rival.revealed) ? rival.revealed : [];
+        }
+        stack = Number((view.stacks || [])[index] || 0);
+        bet = Number((view.bets || [])[index] || 0);
+      } else {
+        cardCount = Number(counts[index] || 0);
+      }
+    }
+
+    const classes = ["seat-chair"];
+    classes.push(!taken ? "is-empty" : bot ? "is-bot" : "is-human");
+    if (own) {
+      classes.push("is-you");
+    }
+    if (isTurn) {
+      classes.push("is-turn");
+    }
+    if (isOut) {
+      classes.push("is-out");
+    }
+    if (folded) {
+      classes.push("is-folded");
+    }
+    if (allin) {
+      classes.push("is-allin");
+    }
+    // Старые классы остаются: на них завязаны проверки интерфейса и стили игр.
+    if (gameId === "kozel") {
+      classes.push("kozel-seat");
+    }
+    if (gameId === "poker") {
+      classes.push("poker-seat");
+    }
+
+    const badges = [];
+    if (own) {
+      badges.push('<span class="chair-badge is-you">Вы</span>');
+    }
+    if (host && index === 0) {
+      badges.push('<span class="chair-badge is-host">хозяин</span>');
+    }
+    if (bot) {
+      badges.push('<span class="chair-badge is-bot">бот</span>');
+    }
+    if (gameId === "poker" && started) {
+      if (Number(view.dealer) === index) {
+        badges.push('<span class="poker-badge is-dealer">D</span>');
+      }
+      if (Number(view.sb) === index) {
+        badges.push('<span class="poker-badge">SB</span>');
+      }
+      if (Number(view.bb) === index) {
+        badges.push('<span class="poker-badge">BB</span>');
+      }
+    }
+    if (folded) {
+      badges.push('<span class="poker-badge is-fold">пас</span>');
+    }
+    if (allin) {
+      badges.push('<span class="poker-badge is-allin">all-in</span>');
+    }
+    if (isOut) {
+      badges.push('<span class="poker-badge is-out">выбыл</span>');
+    }
+
+    let avatar;
+    if (!taken) {
+      avatar = '<span class="chair-avatar is-empty">' + gameChairIconSvg("chair") + "</span>";
+    } else if (bot) {
+      avatar =
+        '<span class="chair-avatar is-bot">' +
+        gameChairIconSvg("bot", info.level) +
+        "</span>";
+    } else {
+      const initial = String(info.name || "?").trim().slice(0, 1).toUpperCase() || "?";
+      avatar =
+        '<span class="chair-avatar is-human" style="--hue:' +
+        ((index * 67 + 168) % 360) +
+        '">' +
+        gamesEsc(initial) +
+        "</span>";
+    }
+
+    const actions = [];
+    if (open && !taken) {
+      if (table.yourSeat == null) {
+        actions.push(
+          '<button class="chair-btn is-primary" type="button" data-act="join">Сесть</button>'
+        );
+      }
+      if (host) {
+        actions.push('<button class="chair-btn" type="button" data-act="add-bot">+ Бот</button>');
+      }
+    }
+    if (open && bot && host) {
+      actions.push(
+        '<button class="chair-btn is-remove" type="button" data-act="remove-bot" data-seat="' +
+        index +
+        '" title="Убрать бота" aria-label="Убрать бота">×</button>'
+      );
+    }
+
+    const foot = [];
+    if (started && taken) {
+      foot.push(gameChairCardsHtml(cardCount, revealed));
+      foot.push(
+        '<span class="chair-count">' + gamesEsc(gameChairCountLabel(cardCount)) + "</span>"
+      );
+      if (gameId === "poker") {
+        foot.push('<span class="chair-stack">' + gamesEsc(stack) + " фишек</span>");
+      }
+      if (gameId === "kozel") {
+        const eyes = Array.isArray(view.eyes) ? Number(view.eyes[index] || 0) : null;
+        if (eyes != null) {
+          foot.push(
+            '<span class="chair-count">глазки ' +
+              gamesEsc(eyes) +
+              "/" +
+              gamesEsc(Number(view.target) || 12) +
+              "</span>"
+          );
+        }
+      }
+    } else if (taken) {
+      foot.push('<span class="chair-count">' + (bot ? "готов играть" : "ждём старта") + "</span>");
+    } else {
+      foot.push('<span class="chair-count">место за столом</span>');
+    }
+
+    const levelText = bot && info.levelLabel ? String(info.levelLabel) : "";
+    const level =
+      levelText && String(info.name || "").indexOf(levelText) < 0
+        ? '<span class="chair-level">' + gamesEsc(levelText) + "</span>"
+        : "";
+
+    return (
+      '<div class="' +
+      classes.join(" ") +
+      '" data-seat="' +
+      index +
+      '">' +
+      '<span class="chair-no">' +
+      (index + 1) +
+      "</span>" +
+      '<div class="chair-main">' +
+      avatar +
+      '<span class="chair-info">' +
+      '<span class="chair-name">' +
+      (taken ? gamesEsc(info.name) : "Свободно") +
+      "</span>" +
+      '<span class="chair-meta">' +
+      gamesEsc(gameChairStatus(table, view, info)) +
+      "</span>" +
+      level +
+      "</span></div>" +
+      (bet
+        ? '<span class="chair-bet">ставка <b>' + gamesEsc(bet) + "</b></span>"
+        : "") +
+      '<div class="chair-foot">' +
+      foot.join("") +
+      "</div>" +
+      (badges.length ? '<div class="chair-badges">' + badges.join("") + "</div>" : "") +
+      (actions.length ? '<div class="chair-actions">' + actions.join("") + "</div>" : "") +
+      "</div>"
+    );
+  }
+
+
+  function renderGameSeats(table) {
+    if (!ui.gamesSeats) {
+      return;
+    }
+    const seats = Array.isArray(table.seats) ? table.seats : [];
+    const cardGame = GAME_CARD_GAMES.indexOf(String(table.gameId || "")) >= 0;
+    if (!cardGame) {
+      // Прочие игры: прежний компактный список мест, но с иконкой места —
+      // кресло, человечек или бот (цвет и корона показывают сложность бота).
+      setHtml(
+        ui.gamesSeats,
+        seats
+          .map((item) => {
+            const tags = [];
+            if (item.you) {
+              tags.push('<span class="seat-tag is-you">вы</span>');
+            }
+            if (item.bot) {
+              tags.push('<span class="seat-tag is-bot">бот</span>');
+            }
+            if (Number(item.seat) === 0) {
+              tags.push('<span class="seat-tag">хозяин</span>');
+            }
+            let icon;
+            if (!item.taken) {
+              icon = '<span class="game-seat-icon is-empty">' + gameChairIconSvg("chair") + "</span>";
+            } else if (item.bot) {
+              icon =
+                '<span class="game-seat-icon is-bot">' +
+                gameChairIconSvg("bot", item.level) +
+                "</span>";
+            } else {
+              const initial = String(item.name || "?").trim().slice(0, 1).toUpperCase() || "?";
+              icon =
+                '<span class="game-seat-icon is-human" style="--hue:' +
+                ((Number(item.seat) * 67 + 168) % 360) +
+                '">' +
+                gamesEsc(initial) +
+                "</span>";
+            }
+            return (
+              '<div class="game-seat ' +
+              (item.taken ? "is-taken" : "is-free") +
+              '"><span class="seat-index">' +
+              (Number(item.seat) + 1) +
+              "</span>" +
+              icon +
+              '<span class="seat-name">' +
+              gamesEsc(item.name) +
+              "</span>" +
+              tags.join("") +
+              "</div>"
+            );
+          })
+          .join("")
+      );
+      return;
+    }
+    const view = gameStateOf(table);
+    const own = table.yourSeat == null ? null : Number(table.yourSeat);
+    const total = seats.length;
+    // Соперники идут по часовой стрелке от своего места: так верхний ряд
+    // показывает следующих игроков, а не случайный порядок номеров.
+    const others = seats
+      .filter((item) => own == null || Number(item.seat) !== own)
+      .slice()
+      .sort((left, right) => {
+        if (own == null) {
+          return Number(left.seat) - Number(right.seat);
+        }
+        const rankLeft = (Number(left.seat) - own - 1 + total * 2) % total;
+        const rankRight = (Number(right.seat) - own - 1 + total * 2) % total;
+        return rankLeft - rankRight;
+      });
+    const count = others.length;
+    let topCount = count;
+    let sideCount = 0;
+    if (count >= 7) {
+      topCount = count - 4;
+      sideCount = 2;
+    } else if (count === 6) {
+      topCount = 4;
+      sideCount = 1;
+    } else if (count >= 4) {
+      topCount = count - 2;
+      sideCount = 1;
+    }
+    const top = others.slice(0, topCount);
+    const leftSeats = others.slice(topCount, topCount + Math.ceil(sideCount / 2));
+    const rightSeats = others.slice(topCount + Math.ceil(sideCount / 2));
+    const ownSeat = own == null ? null : seats.find((item) => Number(item.seat) === own) || null;
+    const chair = (item) => gameChairHtml(table, view, item || { seat: 0, taken: false, bot: false });
+    setHtml(
+      ui.gamesSeats,
+      '<div class="seat-ring is-top">' + top.map(chair).join("") + "</div>" +
+      '<div class="seat-ring is-left">' + leftSeats.map(chair).join("") + "</div>" +
+      '<div class="seat-ring is-right">' + rightSeats.map(chair).join("") + "</div>" +
+      '<div class="seat-ring is-bottom">' + (ownSeat ? chair(ownSeat) : "") + "</div>"
+    );
+  }
+
+  function renderGameStatus(table, view) {
+    if (!ui.gamesStatus) {
+      return;
+    }
+    const parts = [];
+    if (table.error) {
+      parts.push("Ошибка: " + table.error);
+    }
+    if (table.finished && table.result) {
+      parts.push("Итог: " + table.result);
+    }
+    if (table.started && !table.finished) {
+      if (table.gameId === "poker") {
+        parts.push("банк " + gamesEsc(view.pot || 0) + " · " + gamesEsc(view.streetLabel || view.street || ""));
+      }
+      if (table.gameId === "battleship" && view.phase === "place") {
+        const ready = Array.isArray(view.ready) ? view.ready : [];
+        parts.push("Расстановка флота: " + ready.filter(Boolean).length + "/" + ready.length);
+      } else if (table.gameId === "kozel") {
+        const eyes = Array.isArray(view.eyes) ? view.eyes : [];
+        parts.push(
+          "козырь " +
+            kozelSuitLabel(view.trump) +
+            (view.trumpCard ? " (" + view.trumpCard + ")" : "") +
+            " · раунд " +
+            (view.round || 1) +
+            " · в колоде " +
+            (view.deckLeft || 0) +
+            " · глазки " +
+            eyes.join("/") +
+            " до " +
+            (view.target || 12)
+        );
+        if (view.turn != null) {
+          parts.push("ход: " + gameSeatName(table, view.turn));
+        }
+      } else if (view.turn != null) {
+        parts.push("Ход: " + gameSeatName(table, view.turn));
+      }
+      if (table.yourSeat != null && view.turn === table.yourSeat) {
+        parts.push("ваш ход");
+      }
+      if (table.gameId === "backgammon" && Array.isArray(view.dice) && view.dice.length) {
+        parts.push("кубики: " + view.dice.join(" + "));
+      }
+    }
+    if (!parts.length) {
+      const free = (table.seats || []).filter((item) => !item.taken).length;
+      parts.push(free ? "Свободных мест: " + free : "Все места заняты");
+    }
+    setText(ui.gamesStatus, parts.join(" · "));
+  }
+
+  function gamesCardParts(card) {
+    const text = String(card || "").toUpperCase();
+    // Джокеры «Козла»: цвет задан самой картой, масти у них нет.
+    if (text === "RJ") {
+      return { raw: text, rank: "Дж", suit: "♥♦", red: true, joker: true };
+    }
+    if (text === "BJ") {
+      return { raw: text, rank: "Дж", suit: "♠♣", red: false, joker: true };
+    }
+    return {
+      raw: text,
+      rank: text.slice(0, -1),
+      suit: GAME_SUITS[text.slice(-1)] || text.slice(-1),
+      red: text.slice(-1) === "H" || text.slice(-1) === "D",
+      joker: false,
+    };
+  }
+
+  function gamesCardHtml(card, attrs) {
+    const info = gamesCardParts(card);
+    return (
+      '<span class="gcard' +
+      (info.red ? " is-red" : "") +
+      (info.joker ? " is-joker" : "") +
+      '"' +
+      (attrs ? " " + attrs : "") +
+      '><span class="gcard-rank">' +
+      gamesEsc(info.rank) +
+      '</span><span class="gcard-suit">' +
+      gamesEsc(info.suit) +
+      "</span></span>"
+    );
+  }
+
+  function gamesCardButton(card, attr, extraClass, disabled) {
+    return (
+      '<button type="button" class="gcard-btn' +
+      (extraClass ? " " + extraClass : "") +
+      '" ' +
+      attr +
+      (disabled ? " disabled" : "") +
+      ">" +
+      gamesCardHtml(card) +
+      "</button>"
+    );
+  }
+
+  function gamesMyTurn(table, view) {
+    return table.yourSeat != null && view.turn === table.yourSeat && !table.finished;
+  }
+
+  function gameBoardHtml(table, view) {
+    if (!table.started) {
+      return '<p class="games-placeholder">Сядьте за стол и начните партию.</p>';
+    }
+    switch (table.gameId) {
+      case "tictactoe":
+        return ticTacToeHtml(table, view);
+      case "chess":
+        return chessBoardHtml(table, view);
+      case "checkers":
+        return checkersBoardHtml(table, view);
+      case "backgammon":
+        return backgammonBoardHtml(table, view);
+      case "battleship":
+        return battleshipBoardHtml(table, view);
+      case "durak":
+        return durakBoardHtml(table, view);
+      case "cvetosbros":
+        return cvetBoardHtml(table, view);
+      case "kozel":
+        return kozelBoardHtml(table, view);
+      case "poker":
+        return pokerBoardHtml(table, view);
+      default:
+        return '<p class="games-placeholder">Для этой игры нет отрисовки.</p>';
+    }
+  }
+
+  function ticTacToeHtml(table, view) {
+    const cells = Array.isArray(view.cells) ? view.cells : [];
+    const line = Array.isArray(view.line) ? view.line.map(Number) : [];
+    const mine = gamesMyTurn(table, view);
+    const parts = [];
+    cells.forEach((value, index) => {
+      const cell = Number(value) || 0;
+      const win = line.indexOf(index) >= 0;
+      const label = cell === 1 ? "×" : cell === 2 ? "○" : "";
+      const disabled = !mine || cell !== 0;
+      parts.push(
+        '<button type="button" class="ttt-cell' +
+          (win ? " is-win" : "") +
+          (cell ? " is-set" : "") +
+          (cell === 1 ? " is-x" : cell === 2 ? " is-o" : "") +
+          '" data-gcell="' +
+          index +
+          '"' +
+          (disabled ? " disabled" : "") +
+          ">" +
+          label +
+          "</button>"
+      );
+    });
+    const score = view.score || {};
+    const wins = Array.isArray(score.wins) ? score.wins : [0, 0];
+    return (
+      '<div class="ttt-board ttt-size-' +
+      (Number(view.size) || 3) +
+      '">' +
+      parts.join("") +
+      "</div>" +
+      '<p class="games-hint">Вы играете ' +
+      (Number(view.mark) === 2 ? "ноликами" : "крестиками") +
+      " · счёт по победам " +
+      gamesEsc(wins[0]) +
+      ":" +
+      gamesEsc(wins[1]) +
+      ", ничьи " +
+      gamesEsc(score.draws || 0) +
+      "</p>"
+    );
+  }
+
+  function checkersBoardHtml(table, view) {
+    const board = Array.isArray(view.board) ? view.board : [];
+    const flip = Boolean(view.flip);
+    const moves = view.moves || {};
+    const mine = gamesMyTurn(table, view);
+    const selected = typeof state.gameSelection === "number" ? state.gameSelection : null;
+    const targets = new Set();
+    if (selected != null && Array.isArray(moves[String(selected)])) {
+      moves[String(selected)].forEach((move) => targets.add(Number(move.to)));
+    }
+    const rows = [];
+    for (let row = 0; row < 8; row += 1) {
+      const real_row = flip ? 7 - row : row;
+      const cells = [];
+      for (let col = 0; col < 8; col += 1) {
+        const real_col = flip ? 7 - col : col;
+        const index = real_row * 8 + real_col;
+        const value = Number(board[index]) || 0;
+        const dark = (real_row + real_col) % 2 === 1;
+        const classes = ["checkers-cell", dark ? "is-dark" : "is-light"];
+        if (value) {
+          classes.push(value > 0 ? "is-white" : "is-black");
+          classes.push(Math.abs(value) > 1 ? "is-king" : "is-man");
+        }
+        if (selected === index) {
+          classes.push("is-selected");
+        }
+        if (targets.has(index)) {
+          classes.push("is-target");
+        }
+        const canPick = mine && value !== 0 && Array.isArray(moves[String(index)]);
+        const label = value ? (Math.abs(value) > 1 ? "♛" : "●") : "";
+        cells.push(
+          '<button type="button" class="' +
+            classes.join(" ") +
+            '" ' +
+            (canPick ? 'data-gpick="' + index + '"' : targets.has(index) ? 'data-gto="' + index + '"' : "") +
+            ">" +
+            label +
+            "</button>"
+        );
+      }
+      rows.push('<div class="checkers-row">' + cells.join("") + "</div>");
+    }
+    const counts = Array.isArray(view.counts) ? view.counts : [];
+    return (
+      '<div class="checkers-board">' +
+      rows.join("") +
+      "</div>" +
+      '<p class="games-hint">Белые: ' +
+      gamesEsc((counts[0] && counts[0].men) || 0) +
+      " простых, " +
+      gamesEsc((counts[0] && counts[0].kings) || 0) +
+      " дамок · чёрные: " +
+      gamesEsc((counts[1] && counts[1].men) || 0) +
+      " простых, " +
+      gamesEsc((counts[1] && counts[1].kings) || 0) +
+      " дамок" +
+      (view.mustCapture ? " · взятие обязательно" : "") +
+      "</p>"
+    );
+  }
+
+  function chessBoardHtml(table, view) {
+    const layout = String(view.fen || "").split(" ")[0];
+    const rows = layout ? layout.split("/") : [];
+    const flip = view.yourColor === "b";
+    const legal = view.legal || {};
+    const mine = gamesMyTurn(table, view);
+    const own = view.yourColor === "b" ? "b" : "w";
+    const selected = typeof state.gameSelection === "string" ? state.gameSelection : null;
+    const targets = new Set(selected && Array.isArray(legal[selected]) ? legal[selected] : []);
+    const last = view.last || {};
+    const check = view.checkSquare || "";
+    const html = [];
+    for (let row = 0; row < 8; row += 1) {
+      const rankIndex = flip ? 7 - row : row;
+      const rank = 8 - rankIndex;
+      const expanded = [];
+      String(rows[rankIndex] || "8")
+        .split("")
+        .forEach((char) => {
+          if (/\d/.test(char)) {
+            for (let step = 0; step < Number(char); step += 1) {
+              expanded.push("");
+            }
+          } else {
+            expanded.push(char);
+          }
+        });
+      html.push('<div class="chess-row">');
+      for (let col = 0; col < 8; col += 1) {
+        const fileIndex = flip ? 7 - col : col;
+        const file = CHESS_FILES[fileIndex];
+        const square = file + rank;
+        const piece = expanded[fileIndex] || "";
+        const light = (rankIndex + fileIndex) % 2 === 0;
+        const classes = ["chess-cell", light ? "is-light" : "is-dark"];
+        if (piece) {
+          classes.push(piece === piece.toUpperCase() ? "is-white" : "is-black");
+        }
+        if (last && (last.from === square || last.to === square)) {
+          classes.push("is-last");
+        }
+        if (check === square) {
+          classes.push("is-check");
+        }
+        if (selected === square) {
+          classes.push("is-selected");
+        }
+        if (targets.has(square)) {
+          classes.push("is-target");
+        }
+        const ownPiece = piece && (own === "w" ? piece === piece.toUpperCase() : piece === piece.toLowerCase());
+        const clickable = mine && ((ownPiece && Array.isArray(legal[square])) || targets.has(square));
+        let attrs = "";
+        if (clickable) {
+          attrs = ' data-gsq="' + gamesEsc(square) + '"';
+        }
+        let inner = "";
+        if (piece) {
+          inner += '<span class="chess-piece">' + (CHESS_PIECES[piece] || piece) + "</span>";
+        }
+        if (targets.has(square)) {
+          inner += '<span class="chess-dot"></span>';
+        }
+        html.push(
+          '<button type="button" class="' +
+            classes.join(" ") +
+            '"' +
+            attrs +
+            '><span class="chess-label">' +
+            (col === 0 ? rank : "") +
+            "</span>" +
+            inner +
+            '<span class="chess-label is-file">' +
+            (row === 7 ? file : "") +
+            "</span></button>"
+        );
+      }
+      html.push("</div>");
+    }
+    const captured = view.captured || {};
+    const lost = (list) =>
+      (Array.isArray(list) ? list : []).map((item) => CHESS_PIECES[item] || item).join("");
+    return (
+      '<div class="chess-board">' +
+      html.join("") +
+      "</div>" +
+      '<p class="games-hint">Вы играете ' +
+      (own === "w" ? "белыми" : "чёрными") +
+      " · ход №" +
+      gamesEsc(view.moveNumber || 1) +
+      (view.check ? " · шах!" : "") +
+      " · взято у вас: " +
+      gamesEsc(lost(captured[own]) || "—") +
+      "</p>"
+    );
+  }
+
+  function backgammonBoardHtml(table, view) {
+    const points = Array.isArray(view.points) ? view.points : [];
+    const flip = Boolean(view.flip);
+    const moves = Array.isArray(view.moves) ? view.moves : [];
+    const mine = gamesMyTurn(table, view);
+    const selected = typeof state.gameSelection === "number" ? state.gameSelection : null;
+    const sources = new Set(moves.map((move) => Number(move.from)));
+    const barOnly = mine && moves.length > 0 && moves.every((move) => Number(move.from) === -1);
+    const pickFrom = barOnly ? -1 : selected;
+    const targets = new Set(
+      moves.filter((move) => Number(move.from) === pickFrom).map((move) => Number(move.to))
+    );
+    const off = Array.isArray(view.off) ? view.off : [0, 0];
+    const bar = Array.isArray(view.bar) ? view.bar : [0, 0];
+    const home = Array.isArray(view.home) ? view.home.map(Number) : [];
+    const rolled = Array.isArray(view.rolled) ? view.rolled.map(Number) : [];
+    const used = Array.isArray(view.usedDice) ? view.usedDice.map(Number) : [];
+    const headUsed = Number(view.headUsed) || 0;
+    const headLimit = Number(view.headLimit) || 1;
+    const bottom = [];
+    const top = [];
+    for (let step = 0; step < 12; step += 1) {
+      if (flip) {
+        bottom.push(12 + step);
+        top.push(11 - step);
+      } else {
+        bottom.push(11 - step);
+        top.push(12 + step);
+      }
+    }
+    const pointHtml = (index, isTop) => {
+      const value = Number(points[index]) || 0;
+      const count = Math.abs(value);
+      const owner = value > 0 ? "is-white" : value < 0 ? "is-black" : "";
+      const classes = ["bg-point", owner || "is-empty", isTop ? "is-top" : "is-bottom"];
+      if (selected === index) {
+        classes.push("is-selected");
+      }
+      if (targets.has(index)) {
+        classes.push("is-target");
+      }
+      if (home.indexOf(index) >= 0) {
+        classes.push("is-home");
+      }
+      const canPick = mine && sources.has(index);
+      const attr = canPick
+        ? ' data-gbg="' + index + '"'
+        : targets.has(index)
+        ? ' data-gbgt="' + index + '"'
+        : "";
+      const stack = [];
+      for (let step = 0; step < Math.min(count, 5); step += 1) {
+        stack.push('<span class="bg-checker"></span>');
+      }
+      return (
+        '<button type="button" class="' +
+        classes.join(" ") +
+        '"' +
+        attr +
+        ">" +
+        '<span class="bg-count">' +
+        (count > 1 ? count : "") +
+        "</span>" +
+        '<span class="bg-stack">' +
+        stack.join("") +
+        "</span>" +
+        '<span class="bg-index">' +
+        (index + 1) +
+        "</span></button>"
+      );
+    };
+    const halfHtml = (list, isTop) =>
+      '<div class="bg-half ' +
+      (isTop ? "is-top" : "is-bottom") +
+      '">' +
+      list.map((index) => pointHtml(index, isTop)).join("") +
+      "</div>";
+    const sideHtml = (left) => {
+      const bottomHalf = left ? bottom.slice(0, 6) : bottom.slice(6);
+      const topHalf = left ? top.slice(0, 6) : top.slice(6);
+      return '<div class="bg-side">' + halfHtml(topHalf, true) + halfHtml(bottomHalf, false) + "</div>";
+    };
+    const barMine = Number(view.barMine) || 0;
+    const barTheirs = Number(view.barTheirs) || 0;
+    const barPickable = mine && sources.has(-1);
+    const barClasses = ["bg-bar-col"];
+    if (selected === -1) {
+      barClasses.push("is-selected");
+    }
+    if (barPickable) {
+      barClasses.push("is-pickable");
+    }
+    const barHtml =
+      '<div class="' +
+      barClasses.join(" ") +
+      '"' +
+      (barPickable ? ' data-gbg="-1"' : "") +
+      ">" +
+      '<span class="bg-bar-side">' +
+      barTheirs +
+      "</span>" +
+      '<span class="bg-bar-label">бар</span>' +
+      '<span class="bg-bar-side is-mine">' +
+      barMine +
+      "</span>" +
+      "</div>";
+    const usedLeft = used.slice();
+    const diceHtml = rolled.length
+      ? rolled
+          .map((value) => {
+            const at = usedLeft.indexOf(value);
+            const isUsed = at >= 0;
+            if (isUsed) {
+              usedLeft.splice(at, 1);
+            }
+            return '<span class="bg-die' + (isUsed ? " is-used" : "") + '">' + value + "</span>";
+          })
+          .join("")
+      : '<span class="bg-die is-empty">—</span>';
+    const headHtml =
+      view.variant === "long"
+        ? '<span class="bg-chip">голова: ' + headUsed + "/" + headLimit + "</span>"
+        : "";
+    const traysHtml =
+      '<div class="bg-trays">' +
+      '<div class="bg-tray"><span class="bg-tray-label">вынесли: ' +
+      (Number(off[0]) || 0) +
+      "/" +
+      (Number(view.target) || 15) +
+      "</span></div>" +
+      '<div class="bg-dice">' +
+      diceHtml +
+      headHtml +
+      "</div>" +
+      '<div class="bg-tray is-right"><span class="bg-tray-label">соперник: ' +
+      (Number(off[1]) || 0) +
+      "/" +
+      (Number(view.target) || 15) +
+      "</span></div>" +
+      "</div>";
+    const variantText = view.variant === "long" ? "длинные" : "короткие";
+    const hint = view.hint || (mine ? "Выберите шашку, затем подсвеченный пункт." : "Ждём соперника.");
+    return (
+      '<div class="bg-wrap">' +
+      '<div class="bg-court">' +
+      sideHtml(true) +
+      barHtml +
+      sideHtml(false) +
+      "</div>" +
+      traysHtml +
+      "</div>" +
+      '<p class="games-hint">Нарды ' +
+      gamesEsc(variantText) +
+      " · " +
+      gamesEsc(hint) +
+      " · бар " +
+      gamesEsc(bar[0]) +
+      ":" +
+      gamesEsc(bar[1]) +
+      "</p>"
+    );
+  }
+
+  function battleshipPlacement() {
+    if (!state.gamePlacement || !Array.isArray(state.gamePlacement.ships)) {
+      state.gamePlacement = { ships: [], horizontal: true };
+    }
+    return state.gamePlacement;
+  }
+
+  function battleshipRemaining(view) {
+    const fleet = (Array.isArray(view.fleet) && view.fleet.length ? view.fleet : [4, 3, 3, 2, 2, 2, 1, 1, 1, 1]).slice();
+    battleshipPlacement().ships.forEach((ship) => {
+      const index = fleet.indexOf(Array.isArray(ship) ? ship.length : 0);
+      if (index >= 0) {
+        fleet.splice(index, 1);
+      }
+    });
+    return fleet;
+  }
+
+  function battleshipNeighbours(cell) {
+    const row = Math.floor(cell / 10);
+    const col = cell % 10;
+    const result = [];
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        if (!dr && !dc) {
+          continue;
+        }
+        const r = row + dr;
+        const c = col + dc;
+        if (r >= 0 && r < 10 && c >= 0 && c < 10) {
+          result.push(r * 10 + c);
+        }
+      }
+    }
+    return result;
+  }
+
+  function battleshipCanPlace(cells, placed) {
+    const occupied = new Set();
+    placed.forEach((ship) => ship.forEach((item) => occupied.add(item)));
+    if (cells.some((item) => occupied.has(item))) {
+      return false;
+    }
+    const blocked = new Set();
+    occupied.forEach((item) => battleshipNeighbours(item).forEach((near) => blocked.add(near)));
+    return !cells.some((item) => blocked.has(item));
+  }
+
+  function battleshipPlaceShip(cell) {
+    const placement = battleshipPlacement();
+    const remaining = battleshipRemaining(gameStateOf(state.gameTable));
+    if (!remaining.length) {
+      showToast("Все корабли расставлены — нажмите «Готово»");
+      return;
+    }
+    const size = remaining[0];
+    const row = Math.floor(cell / 10);
+    const col = cell % 10;
+    const cells = [];
+    for (let step = 0; step < size; step += 1) {
+      const r = placement.horizontal ? row : row + step;
+      const c = placement.horizontal ? col + step : col;
+      if (r > 9 || c > 9) {
+        showToast("Корабль не помещается — поверните его");
+        return;
+      }
+      cells.push(r * 10 + c);
+    }
+    if (!battleshipCanPlace(cells, placement.ships)) {
+      showToast("Здесь нельзя: мешают другие корабли");
+      return;
+    }
+    placement.ships.push(cells);
+    renderGameTable();
+  }
+
+  function battleshipClear() {
+    battleshipPlacement().ships = [];
+    renderGameTable();
+  }
+
+  function battleshipRandom() {
+    const placement = battleshipPlacement();
+    placement.ships = [];
+    const fleet = [4, 3, 3, 2, 2, 2, 1, 1, 1, 1];
+    for (let attempt = 0; attempt < 600 && placement.ships.length < fleet.length; attempt += 1) {
+      const size = fleet[placement.ships.length];
+      const horizontal = Math.random() < 0.5;
+      const row = Math.floor(Math.random() * 10);
+      const col = Math.floor(Math.random() * 10);
+      const cells = [];
+      let ok = true;
+      for (let step = 0; step < size; step += 1) {
+        const r = horizontal ? row : row + step;
+        const c = horizontal ? col + step : col;
+        if (r > 9 || c > 9) {
+          ok = false;
+          break;
+        }
+        cells.push(r * 10 + c);
+      }
+      if (!ok || !battleshipCanPlace(cells, placement.ships)) {
+        continue;
+      }
+      placement.ships.push(cells);
+    }
+    renderGameTable();
+  }
+
+  function battleshipGridHtml(name, shipCells, marks, attrsFor) {
+    const parts = [];
+    for (let cell = 0; cell < 100; cell += 1) {
+      const classes = ["bs-cell"];
+      if (shipCells.has(cell)) {
+        classes.push("is-ship");
+      }
+      const mark = String(marks[String(cell)] || "");
+      if (mark) {
+        classes.push("is-" + mark);
+      }
+      parts.push(
+        '<button type="button" class="' +
+          classes.join(" ") +
+          '" ' +
+          (attrsFor ? attrsFor(cell, mark) : "") +
+          '><span class="bs-mark">' +
+          (mark === "miss" ? "·" : mark === "hit" ? "✕" : mark === "sunk" ? "▣" : "") +
+          "</span></button>"
+      );
+    }
+    return (
+      '<div class="bs-grid-wrap"><span class="bs-grid-title">' +
+      gamesEsc(name) +
+      '</span><div class="bs-grid">' +
+      parts.join("") +
+      "</div></div>"
+    );
+  }
+
+  function battleshipBoardHtml(table, view) {
+    const mine = new Set();
+    (Array.isArray(view.myShips) ? view.myShips : []).forEach((ship) =>
+      ship.forEach((cell) => mine.add(Number(cell)))
+    );
+    if (String(view.phase || "") === "place") {
+      const placement = battleshipPlacement();
+      const placed = new Set();
+      placement.ships.forEach((ship) => ship.forEach((cell) => placed.add(cell)));
+      const remaining = battleshipRemaining(view);
+      const ready = Boolean(view.ready && view.ready[table.yourSeat]);
+      const attrsFor = (cell) => (ready ? "" : 'data-gship="' + cell + '"');
+      const fleet = remaining.length ? "осталось: " + remaining.join(", ") : "все корабли на поле";
+      return (
+        battleshipGridHtml("Ваш флот", placed, {}, attrsFor) +
+        '<p class="games-hint">' +
+        gamesEsc(fleet) +
+        " · направление: " +
+        (placement.horizontal ? "горизонтально" : "вертикально") +
+        " · соперник " +
+        (view.ready && view.ready[1 - table.yourSeat] ? "готов" : "расставляет") +
+        "</p>"
+      );
+    }
+    const myTurn = gamesMyTurn(table, view);
+    const attrsFor = (cell, mark) => (myTurn && !mark ? 'data-gbs="' + cell + '"' : "");
+    return (
+      '<div class="bs-boards">' +
+      battleshipGridHtml("Ваше поле", mine, view.myShots || {}, null) +
+      battleshipGridHtml("Поле соперника", new Set(), view.enemyShots || {}, attrsFor) +
+      "</div>" +
+      '<p class="games-hint">Живых кораблей у вас: ' +
+      gamesEsc(view.alive ? view.alive[table.yourSeat] : "?") +
+      " · у соперника: " +
+      gamesEsc(view.alive ? view.alive[1 - table.yourSeat] : "?") +
+      " · потоплено у него: " +
+      gamesEsc((Array.isArray(view.sunkEnemy) ? view.sunkEnemy : []).length) +
+      "</p>"
+    );
+  }
+
+  function durakDeckHtml(view, trump) {
+    const deckCount = Math.max(0, Number(view.deck || 0));
+    const trumpSuit = GAME_SUITS[trump] || trump || "—";
+    const trumpCard = String(view.trumpCard || "");
+    const red = trump === "H" || trump === "D";
+    const caption = '<span class="durak-pile-caption">Колода ' + gamesEsc(trumpSuit) + "</span>";
+    if (!deckCount) {
+      return (
+        '<div class="durak-pile durak-deck is-empty">' +
+        '<span class="durak-deck-ghost' +
+        (red ? " is-red" : "") +
+        '">' +
+        gamesEsc(trumpSuit) +
+        "</span>" +
+        caption +
+        "</div>"
+      );
+    }
+    const closed = Math.max(0, deckCount - 1);
+    const layers = closed ? Math.max(1, Math.min(6, Math.ceil(closed / 4))) : 0;
+    let backs = "";
+    for (let index = 0; index < layers; index += 1) {
+      backs +=
+        '<span class="durak-deck-back" style="transform: translate(' +
+        -index * 2 +
+        "px, " +
+        -index * 2 +
+        'px)"></span>';
+    }
+    return (
+      '<div class="durak-pile durak-deck' +
+      (deckCount === 1 ? " is-last" : "") +
+      '">' +
+      (trumpCard ? '<span class="durak-deck-trump">' + gamesCardHtml(trumpCard) + "</span>" : "") +
+      (backs ? '<span class="durak-deck-stack">' + backs + "</span>" : "") +
+      '<span class="durak-deck-badge">' +
+      gamesEsc(deckCount) +
+      "</span>" +
+      caption +
+      "</div>"
+    );
+  }
+
+  function durakDiscardHtml(count) {
+    const total = Math.max(0, Number(count || 0));
+    if (!total) {
+      return "";
+    }
+    const layers = Math.max(1, Math.min(5, Math.ceil(total / 6)));
+    let backs = "";
+    for (let index = 0; index < layers; index += 1) {
+      backs +=
+        '<span class="durak-deck-back is-discard" style="transform: translate(' +
+        -index * 2 +
+        "px, " +
+        -index * 2 +
+        'px)"></span>';
+    }
+    return (
+      '<div class="durak-pile durak-discard">' +
+      '<span class="durak-deck-stack">' +
+      backs +
+      "</span>" +
+      '<span class="durak-deck-badge is-dim">' +
+      gamesEsc(total) +
+      "</span>" +
+      '<span class="durak-pile-caption">Отбой</span>' +
+      "</div>"
+    );
+  }
+
+  // Правила перевода считает движок (view.transfer), UI только показывает кнопку,
+  // подсветку и причину отказа. view.transferCards оставлен для совместимости.
+  function durakTransferInfo(view) {
+    const raw = view && typeof view.transfer === "object" && view.transfer ? view.transfer : {};
+    const legacy = Array.isArray(view && view.transferCards) ? view.transferCards : [];
+    const cards = Array.isArray(raw.cards) ? raw.cards : legacy;
+    return {
+      mode: String(raw.mode || (view && view.mode) || ""),
+      allowed: Boolean(raw.allowed),
+      cards: cards,
+      target: raw.target == null ? null : Number(raw.target),
+      targetName: String(raw.targetName || ""),
+      reason: String(raw.reason || ""),
+    };
+  }
+
+  function durakTransferTargetName(table, transfer) {
+    if (transfer.targetName) {
+      return transfer.targetName;
+    }
+    if (transfer.target == null || !Number.isFinite(transfer.target)) {
+      return "следующего игрока";
+    }
+    return gameSeatName(table, transfer.target);
+  }
+
+  function durakHintText(table, view) {
+    const mine = gamesMyTurn(table, view);
+    const transfer = durakTransferInfo(view);
+    let text;
+    if (!mine) {
+      text = "Ждём хода: " + gameSeatName(table, view.turn) + ".";
+    } else if (Number(view.turn) === Number(view.attacker)) {
+      text =
+        Array.isArray(view.table) && view.table.length
+          ? "Подкиньте карту того же достоинства или нажмите «Бито»."
+          : "Ваш ход: выберите карту для атаки.";
+    } else {
+      text = "Отбивайтесь: выберите карту или нажмите «Взять».";
+      if (transfer.mode === "transfer") {
+        if (transfer.allowed) {
+          const target = durakTransferTargetName(table, transfer);
+          text += state.gameTransfer
+            ? " Перевод включён — кликните подсвеченную карту: ход уйдёт на " + target + "."
+            : " Можно перевести на " + target + " — нажмите «Перевод».";
+        } else if (transfer.reason) {
+          text += " Перевод недоступен: " + transfer.reason + ".";
+        }
+      }
+    }
+    return text;
+  }
+
+  function durakBoardHtml(table, view) {
+    const trump = String(view.trump || "");
+    const table_ = Array.isArray(view.table) ? view.table : [];
+    const pairs = table_.length
+      ? table_
+          .map(
+            (pair) =>
+              '<div class="durak-pair">' +
+              gamesCardHtml(pair.attack) +
+              (pair.defend ? gamesCardHtml(pair.defend) : '<span class="durak-empty">?</span>') +
+              "</div>"
+          )
+          .join("")
+      : '<span class="games-placeholder">Стол пуст</span>';
+    const hand = Array.isArray(view.hand) ? view.hand : [];
+    const mine = gamesMyTurn(table, view);
+    const transferInfo = durakTransferInfo(view);
+    const transfer = Boolean(state.gameTransfer) && transferInfo.allowed;
+    const transferCards = transferInfo.cards;
+    const handHtml = hand.length
+      ? hand
+          .map((card) => {
+            const isTransfer = transfer && transferCards.indexOf(card) >= 0;
+            return gamesCardButton(card, 'data-gplay="' + gamesEsc(card) + '"' + (isTransfer ? ' data-gtransfer="1"' : ""), isTransfer ? "is-transfer" : "", !mine);
+          })
+          .join("")
+      : '<span class="games-placeholder">Карт нет</span>';
+    const modeLabel = String(view.mode || "") === "transfer" ? "переводной" : "подкидной";
+    return (
+      '<div class="durak-meta">' +
+      '<span class="durak-chip">Атакует: ' +
+      gamesEsc(gameSeatName(table, view.attacker)) +
+      "</span>" +
+      '<span class="durak-chip">Отбивается: ' +
+      gamesEsc(gameSeatName(table, view.defender)) +
+      "</span>" +
+      '<span class="durak-chip">Козырь: ' +
+      gamesEsc(GAME_SUITS[trump] || trump || "—") +
+      "</span>" +
+      '<span class="durak-chip">' +
+      gamesEsc(modeLabel) +
+      " · в отбое до " +
+      gamesEsc(view.maxPairs || 0) +
+      "</span>" +
+      "</div>" +
+      '<div class="durak-field">' +
+      '<div class="durak-piles">' +
+      durakDeckHtml(view, trump) +
+      durakDiscardHtml(view.discard) +
+      "</div>" +
+      '<div class="durak-table">' +
+      pairs +
+      "</div>" +
+      "</div>" +
+      '<div class="durak-hand">' + handHtml + "</div>"
+    );
+  }
+
+  function cvetColorName(color) {
+    return GAME_CVET_COLORS[String(color || "").toUpperCase()] || "любой";
+  }
+
+  function cvetCardLabel(card) {
+    const value = String((card && card.value) || "");
+    return GAME_CVET_VALUES[value] || value;
+  }
+
+  function cvetCardSymbol(card) {
+    const value = String((card && card.value) || "");
+    return GAME_CVET_SYMBOLS[value] || value;
+  }
+
+  function cvetCardHtml(card, attrs, extraClass, disabled) {
+    const color = String((card && card.color) || "W").toUpperCase();
+    const wild = color === "W";
+    const classes = ["cvet-card", "cvet-" + color.toLowerCase()];
+    if (extraClass) {
+      classes.push(extraClass);
+    }
+    const tag = attrs ? "button" : "span";
+    const symbol = gamesEsc(cvetCardSymbol(card));
+    const label = gamesEsc(cvetCardLabel(card));
+    return (
+      "<" +
+      tag +
+      (attrs ? ' type="button" ' + attrs + (disabled ? " disabled" : "") : "") +
+      ' class="' +
+      classes.join(" ") +
+      '" aria-label="' +
+      label +
+      '" title="' +
+      label +
+      '">' +
+      '<span class="cvet-corner cvet-corner--tl">' +
+      symbol +
+      "</span>" +
+      '<span class="cvet-oval' +
+      (wild ? " cvet-oval--wild" : "") +
+      '"></span>' +
+      '<span class="cvet-center">' +
+      symbol +
+      "</span>" +
+      '<span class="cvet-corner cvet-corner--br">' +
+      symbol +
+      "</span>" +
+      '<span class="cvet-id">' +
+      gamesEsc(card && card.id != null ? "#" + card.id : "") +
+      "</span></" +
+      tag +
+      ">"
+    );
+  }
+
+  function cvetBackHtml(attrs) {
+    const tag = attrs ? "button" : "span";
+    return (
+      "<" +
+      tag +
+      (attrs ? ' type="button" ' + attrs : "") +
+      ' class="cvet-card cvet-card--back" aria-label="Колода" title="Взять карту">' +
+      '<span class="cvet-oval cvet-oval--back"></span>' +
+      '<span class="cvet-back-mark">G</span></' +
+      tag +
+      ">"
+    );
+  }
+
+  function cvetBoardHtml(table, view) {
+    const top = view.top || { color: view.current, value: "?" };
+    const pending = state.gameCvetColorCard;
+    const current = String(view.current || "R").toUpperCase();
+    const playable = Array.isArray(view.playable) ? view.playable.map(Number) : [];
+    const hand = Array.isArray(view.hand) ? view.hand : [];
+    const counts = Array.isArray(view.counts) ? view.counts : [];
+    const mine = gamesMyTurn(table, view);
+    const canDraw = mine && Boolean(view.canDraw);
+    const handHtml = hand.length
+      ? hand
+          .map((card) => {
+            const id = Number(card.id);
+            const isPlayable = mine && playable.indexOf(id) >= 0;
+            const chosen = pending && Number(pending.id) === id;
+            return cvetCardHtml(
+              card,
+              isPlayable ? 'data-gcvet="' + id + '"' : "",
+              chosen ? "is-chosen" : isPlayable ? "is-playable" : "is-dim",
+              !isPlayable
+            );
+          })
+          .join("")
+      : '<span class="games-placeholder">Карт нет</span>';
+    const colors = pending
+      ? '<div class="cvet-colors">' +
+        ["R", "Y", "G", "B"]
+          .map(
+            (color) =>
+              '<button type="button" class="btn tiny cvet-pick cvet-pick--' +
+              color.toLowerCase() +
+              '" data-gcolor="' +
+              color +
+              '">' +
+              gamesEsc(GAME_CVET_COLORS[color]) +
+              "</button>"
+          )
+          .join("") +
+        '<button type="button" class="btn ghost tiny" data-gact="cancel-color">Отмена</button></div>'
+      : "";
+    return (
+      '<div class="cvet-table">' +
+      '<div class="cvet-board">' +
+      '<div class="cvet-pile">' +
+      '<div class="cvet-deck">' +
+      cvetBackHtml(canDraw ? 'data-gact="cvet-draw"' : "") +
+      '<span class="cvet-deck-badge">' +
+      gamesEsc(view.deck || 0) +
+      "</span></div>" +
+      '<span class="cvet-pile-label">Колода</span></div>' +
+      '<div class="cvet-pile">' +
+      '<div class="cvet-discard cvet-tone--' +
+      current.toLowerCase() +
+      '">' +
+      cvetCardHtml(top, "", "cvet-card--lg") +
+      "</div>" +
+      '<span class="cvet-pile-label">Сброс · ' +
+      gamesEsc(cvetColorName(current)) +
+      "</span></div>" +
+      "</div>" +
+      '<div class="cvet-meta">' +
+      '<span class="durak-chip">Цвет: ' +
+      gamesEsc(cvetColorName(current)) +
+      "</span>" +
+      '<span class="durak-chip">Колода: ' +
+      gamesEsc(view.deck || 0) +
+      "</span>" +
+      '<span class="durak-chip">Сброс: ' +
+      gamesEsc(view.discardCount || 0) +
+      "</span>" +
+      '<span class="durak-chip">' +
+      (Number(view.direction) < 0 ? "против часовой" : "по часовой") +
+      "</span>" +
+      counts
+        .map(
+          (count, index) =>
+            '<span class="durak-chip' +
+            (Number(index) === Number(table.yourSeat) ? " is-you" : "") +
+            '">' +
+            gamesEsc(gameSeatName(table, index)) +
+            ": " +
+            gamesEsc(count) +
+            (Array.isArray(view.shoutReady) && view.shoutReady.indexOf(index) >= 0
+              ? " · Последняя!"
+              : "") +
+            "</span>"
+        )
+        .join("") +
+      "</div>" +
+      "</div>" +
+      colors +
+      '<div class="cvet-hand">' +
+      handHtml +
+      "</div>" +
+      '<p class="games-hint">' +
+      (view.drew === table.yourSeat
+        ? "Вы добрали карту — сыграйте её или пропустите ход"
+        : "Играйте карту того же цвета или значения") +
+      (view.shoutPending === table.yourSeat ? " · скорее кричите «Последняя!»" : "") +
+      "</p>" +
+      "</div>"
+    );
+  }
+
+  function kozelSuitLabel(suit) {
+    const text = String(suit || "").toUpperCase();
+    // Козырь может быть мастью или целым цветом (если открылся джокер).
+    if (text === "R") {
+      return "♥♦";
+    }
+    if (text === "B") {
+      return "♠♣";
+    }
+    return GAME_SUITS[text] || text || "—";
+  }
+
+  function kozelIsRedTrump(trump) {
+    const text = String(trump || "").toUpperCase();
+    return text === "H" || text === "D" || text === "R";
+  }
+
+  function kozelDeckHtml(view) {
+    const total = Math.max(0, Number(view.deckLeft) || 0);
+    const trumpCard = String(view.trumpCard || "");
+    const caption = trumpCard ? "Открытая карта" : "Колода пуста";
+    if (!total && !trumpCard) {
+      return (
+        '<div class="kozel-pile kozel-deck is-empty">' +
+        '<span class="kozel-deck-ghost">' +
+        gamesEsc(kozelSuitLabel(view.trump)) +
+        "</span>" +
+        '<span class="kozel-pile-caption">Колода пуста</span>' +
+        "</div>"
+      );
+    }
+    const closed = trumpCard ? Math.max(0, total - 1) : total;
+    const layers = closed ? Math.max(1, Math.min(5, Math.ceil(closed / 3))) : 0;
+    let backs = "";
+    for (let index = 0; index < layers; index += 1) {
+      backs +=
+        '<span class="kozel-deck-back" style="transform: translate(' +
+        -index * 2 +
+        "px, " +
+        -index * 2 +
+        'px)"></span>';
+    }
+    return (
+      '<div class="kozel-pile kozel-deck' +
+      (total <= 1 ? " is-last" : "") +
+      '">' +
+      (trumpCard ? '<span class="kozel-deck-trump">' + gamesCardHtml(trumpCard) + "</span>" : "") +
+      (backs ? '<span class="kozel-deck-stack">' + backs + "</span>" : "") +
+      (total ? '<span class="kozel-deck-badge">' + gamesEsc(total) + "</span>" : "") +
+      '<span class="kozel-pile-caption">' +
+      gamesEsc(caption) +
+      "</span></div>"
+    );
+  }
+
+  function kozelTrumpBadgeHtml(view) {
+    const trump = String(view.trump || "");
+    const red = kozelIsRedTrump(trump);
+    const colorTrump = trump === "R" || trump === "B";
+    return (
+      '<div class="kozel-trump-badge' +
+      (red ? " is-red" : "") +
+      '"><span class="kozel-trump-suit">' +
+      gamesEsc(kozelSuitLabel(trump)) +
+      '</span><span class="kozel-trump-caption">' +
+      (colorTrump ? "козырь-цвет" : "козырь") +
+      "</span></div>"
+    );
+  }
+
+  // Стопки взяток, очки раунда и штрафные «глазки» каждого места.
+  function kozelScoreHtml(table, view) {
+    const eyes = Array.isArray(view.eyes) ? view.eyes : [];
+    const points = Array.isArray(view.points) ? view.points : [];
+    const piles = Array.isArray(view.piles) ? view.piles : [];
+    const target = Math.max(1, Number(view.target) || 12);
+    const seats = Array.isArray(table.seats) ? table.seats : [];
+    if (!seats.length) {
+      return "";
+    }
+    return (
+      '<div class="kozel-score">' +
+      seats
+        .map((info, index) => {
+          const value = Number(eyes[index] || 0);
+          const danger = value >= target - 4;
+          return (
+            '<span class="kozel-score-item' +
+            (danger ? " is-danger" : "") +
+            (Number(index) === Number(table.yourSeat) ? " is-you" : "") +
+            '">' +
+            gamesEsc(gameSeatName(table, index)) +
+            " · " +
+            gamesEsc(Number(points[index] || 0)) +
+            " очк. · " +
+            gamesEsc(Number(piles[index] || 0)) +
+            " карт · глазки " +
+            gamesEsc(value) +
+            "/" +
+            gamesEsc(target) +
+            "</span>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function kozelBoardHtml(table, view) {
+    const hand = Array.isArray(view.hand) ? view.hand : [];
+    const playable = Array.isArray(view.playable) ? view.playable : [];
+    const attack = Array.isArray(view.attack) ? view.attack : [];
+    const defense = Array.isArray(view.defense) ? view.defense : [];
+    const covers = view.covers && typeof view.covers === "object" ? view.covers : {};
+    const mine = gamesMyTurn(table, view);
+    const covering = Boolean(mine) && view.phase === "defend";
+    const handHtml = hand.length
+      ? hand
+          .map((card) => {
+            const canPlay = mine && playable.indexOf(card) >= 0;
+            const extra = canPlay ? "is-playable" : mine ? "is-blocked" : "is-dim";
+            return gamesCardButton(
+              card,
+              canPlay ? 'data-gkozel="' + gamesEsc(card) + '"' : "",
+              extra,
+              !canPlay
+            );
+          })
+          .join("")
+      : '<span class="games-placeholder">Карт нет — раунд закончен</span>';
+    // Стол показываем парами: атакующая карта и её отбой (если он уже положен).
+    const tableHtml = attack.length
+      ? attack
+          .map((item) => {
+            const cover = defense.find((entry) => String(entry.target) === String(item.card));
+            const classes = ["kozel-trick-card"];
+            if (covering && !cover) {
+              classes.push("is-target");
+            }
+            return (
+              '<div class="kozel-pair">' +
+              '<div class="' +
+              classes.join(" ") +
+              '">' +
+              gamesCardHtml(item.card) +
+              '<span class="kozel-trick-name">' +
+              gamesEsc(gameSeatName(table, item.seat)) +
+              (item.transfer ? " · перевод" : "") +
+              "</span></div>" +
+              '<span class="kozel-pair-arrow">' +
+              (cover ? "→" : "·") +
+              "</span>" +
+              '<div class="kozel-trick-card is-cover' +
+              (cover ? "" : " is-empty") +
+              '">' +
+              (cover
+                ? gamesCardHtml(cover.card) +
+                  '<span class="kozel-trick-name">' +
+                  gamesEsc(gameSeatName(table, cover.seat)) +
+                  "</span>"
+                : '<span class="kozel-trick-name">не побита</span>') +
+              "</div></div>"
+            );
+          })
+          .join("")
+      : '<span class="games-placeholder">' +
+        (Number(view.deckLeft) ? "Стол пуст — ждём захода" : "Стол пуст") +
+        "</span>";
+    const restriction = view.restriction && typeof view.restriction === "object" ? view.restriction : {};
+    let hint;
+    if (table.finished) {
+      hint = "Партия завершена.";
+    } else if (mine) {
+      hint = String(restriction.text || "Выберите карту.");
+    } else {
+      hint = "Ждём хода: " + gameSeatName(table, view.turn) + ".";
+    }
+    return (
+      '<div class="kozel-table">' +
+      '<div class="kozel-table-head">' +
+      '<span class="durak-chip">Раунд ' +
+      gamesEsc(view.round || 1) +
+      " · взятка " +
+      gamesEsc((Number(view.trickNumber) || 0) + 1) +
+      "</span>" +
+      '<span class="durak-chip">Козырь: ' +
+      gamesEsc(kozelSuitLabel(view.trump)) +
+      "</span>" +
+      '<span class="durak-chip">Колода: ' +
+      gamesEsc(Number(view.deckLeft) || 0) +
+      "</span>" +
+      '<span class="durak-chip">Штрафы до ' +
+      gamesEsc(view.target || 0) +
+      "</span>" +
+      (Number(view.stake) > 1
+        ? '<span class="durak-chip is-alert">Ставка ×' + gamesEsc(view.stake) + "</span>"
+        : "") +
+      "</div>" +
+      kozelScoreHtml(table, view) +
+      '<div class="kozel-field">' +
+      '<div class="kozel-piles">' +
+      kozelDeckHtml(view) +
+      kozelTrumpBadgeHtml(view) +
+      "</div>" +
+      '<div class="kozel-trick">' +
+      tableHtml +
+      "</div></div>" +
+      (view.trumpChanged
+        ? '<p class="kozel-note">Козырь сменился: ' +
+          gamesEsc(kozelSuitLabel(view.trump)) +
+          (view.lastTrumpChange ? " · " + gamesEsc(view.lastTrumpChange) : "") +
+          "</p>"
+        : "") +
+      '<p class="games-hint kozel-hint">' +
+      gamesEsc(hint) +
+      "</p>" +
+      '<div class="durak-hand kozel-hand">' +
+      handHtml +
+      "</div></div>"
+    );
+  }
+
+  function pokerChipList(amount) {
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    const denoms = [500, 100, 25, 5, 1];
+    const list = [];
+    let left = value;
+    denoms.forEach((denom) => {
+      let count = Math.floor(left / denom);
+      left -= count * denom;
+      count = Math.min(count, 4);
+      for (let index = 0; index < count; index += 1) {
+        list.push(denom);
+      }
+    });
+    return list.slice(0, 8);
+  }
+
+  function pokerChipsHtml(amount, extraClass) {
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    const chips = pokerChipList(value)
+      .map((denom) => '<span class="poker-chip is-' + denom + '"></span>')
+      .join("");
+    return (
+      '<span class="poker-chips' +
+      (extraClass ? " " + extraClass : "") +
+      '">' +
+      (chips || '<span class="poker-chip is-empty"></span>') +
+      '<span class="poker-chips-label">' +
+      gamesEsc(value) +
+      "</span></span>"
+    );
+  }
+
+
+  function pokerBoardHtml(table, view) {
+    const board = Array.isArray(view.board) ? view.board : [];
+    const slots = [];
+    for (let index = 0; index < 5; index += 1) {
+      slots.push(
+        board[index]
+          ? gamesCardHtml(board[index])
+          : '<span class="poker-slot"></span>'
+      );
+    }
+    const deckLeft = Math.max(0, Number(view.deckLeft || 0));
+    const discard = Math.max(0, Number(view.discardCount || 0));
+    const pot = Math.max(0, Number(view.pot || 0));
+    const street = String(view.streetLabel || view.street || "");
+    const mode = String(view.modeLabel || view.mode || "");
+    const blinds = view.blinds || { sb: 10, bb: 20 };
+    const deckLayers = Math.max(1, Math.min(5, Math.ceil(deckLeft / 10)));
+    let deckHtml = "";
+    for (let index = 0; index < deckLayers; index += 1) {
+      deckHtml +=
+        '<span class="poker-deck-card" style="transform: translate(' +
+        -index * 2 +
+        "px, " +
+        -index * 2 +
+        'px)"></span>';
+    }
+    const head =
+      '<div class="poker-meta">' +
+      '<span class="durak-chip">' + gamesEsc(mode) + "</span>" +
+      '<span class="durak-chip">Улица: ' + gamesEsc(street) + "</span>" +
+      '<span class="durak-chip">Раздача №' + gamesEsc(view.handNo || 0) + "</span>" +
+      '<span class="durak-chip">Блайнды ' +
+      gamesEsc(blinds.sb) +
+      "/" +
+      gamesEsc(blinds.bb) +
+      "</span>" +
+      (String(view.mode) === "draw"
+        ? '<span class="durak-chip">Анте ' + gamesEsc(view.ante || 0) + "</span>"
+        : "") +
+      '<span class="durak-chip">В колоде: ' + gamesEsc(deckLeft) + "</span>" +
+      (discard ? '<span class="durak-chip">Обменяно: ' + gamesEsc(discard) + "</span>" : "") +
+      "</div>";
+    const tableHtml =
+      '<div class="poker-table">' +
+      '<div class="poker-table-rail"></div>' +
+      '<div class="poker-middle">' +
+      '<div class="poker-deck" title="Колода">' +
+      '<span class="poker-deck-stack">' + deckHtml + "</span>" +
+      '<span class="poker-deck-badge">' + gamesEsc(deckLeft) + "</span>" +
+      '<span class="poker-deck-caption">колода</span>' +
+      "</div>" +
+      '<div class="poker-center">' +
+      '<div class="poker-pot">' +
+      pokerChipsHtml(pot, "is-pot") +
+      '<span class="poker-pot-label">Банк</span>' +
+      "</div>" +
+      '<div class="poker-board">' + slots.join("") + "</div>" +
+      "</div>" +
+      '<div class="poker-side">' +
+      (view.handActive
+        ? '<span class="poker-side-chip">до колла</span><span class="poker-side-value">' +
+          gamesEsc(view.toCall || 0) +
+          "</span>"
+        : "") +
+      "</div>" +
+      "</div></div>";
+    const hand = Array.isArray(view.hand) ? view.hand : [];
+    const canDraw = Boolean(view.canDraw);
+    const picked = Array.isArray(state.gameDraw) ? state.gameDraw : [];
+    const handHtml = hand.length
+      ? hand
+          .map((card, index) => {
+            const chosen = picked.indexOf(index) >= 0;
+            return gamesCardButton(
+              card,
+              canDraw ? 'data-gpcard="' + index + '"' : "",
+              chosen ? "is-discard" : canDraw ? "is-playable" : "",
+              !canDraw
+            );
+          })
+          .join("")
+      : '<span class="games-placeholder">Карт нет</span>';
+    const resultLine = view.result
+      ? '<p class="games-hint">' + gamesEsc(view.result) + "</p>"
+      : "";
+    return (
+      head +
+      tableHtml +
+      '<div class="poker-hand' +
+      (canDraw ? " is-drawing" : "") +
+      '">' +
+      handHtml +
+      "</div>" +
+      resultLine
+    );
+  }
+
+  // Экран результатов партии: фишки закончились, за столом остался один игрок
+  // (или никого) — показываем итог, статистику и кнопки выхода.
+  function pokerFinalHtml(table, view) {
+    const info = view || {};
+    const seats = table.seats || [];
+    const you = table.yourSeat == null ? null : Number(table.yourSeat);
+    const winner = info.winner == null ? null : Number(info.winner);
+    const out = Array.isArray(info.out) ? info.out : [];
+    const busted = you != null && Boolean(out[you]);
+    const won = you != null && winner === you;
+    const title = won ? "Победа" : you != null ? "Поражение" : "Партия завершена";
+    const reason = won
+      ? "У соперников закончились фишки."
+      : busted
+        ? "Закончились фишки — вы выбыли из партии."
+        : String(table.result || info.result || "");
+    const stats = info.stats || {};
+    const hands = Number(stats.hands == null ? info.handNo || 0 : stats.hands) || 0;
+    const biggest = Number(stats.biggestPot == null ? info.biggestPot || 0 : stats.biggestPot) || 0;
+    const active = Number(stats.activeSeats == null ? 0 : stats.activeSeats) || 0;
+    const total = Number(stats.seats == null ? seats.length : stats.seats) || seats.length;
+    const stack = you == null ? 0 : Number((info.stacks || [])[you] || 0) || 0;
+    const rows = [
+      ["Раздач", hands],
+      ["Наибольший банк", biggest],
+      ["Мест осталось", active + " из " + total],
+    ];
+    if (you != null) {
+      rows.push(["Ваш стек", stack + " фишек"]);
+    }
+    const buttons = [];
+    if (gameIsHost(table)) {
+      buttons.push(
+        '<button class="btn primary tiny" type="button" data-act="restart">Новая игра</button>'
+      );
+    }
+    buttons.push('<button class="btn ghost tiny" type="button" data-act="close-table">В меню</button>');
+    return (
+      '<div class="poker-final' +
+      (won ? " is-win" : you != null ? " is-lose" : "") +
+      '">' +
+      '<p class="poker-final-title">' +
+      gamesEsc(title) +
+      "</p>" +
+      '<p class="poker-final-reason">' +
+      gamesEsc(reason) +
+      "</p>" +
+      '<dl class="poker-final-stats">' +
+      rows
+        .map(
+          (row) =>
+            "<div><dt>" + gamesEsc(row[0]) + "</dt><dd>" + gamesEsc(row[1]) + "</dd></div>"
+        )
+        .join("") +
+      "</dl>" +
+      '<div class="poker-final-actions">' +
+      buttons.join("") +
+      "</div></div>"
+    );
+  }
+
+  function pokerActionsHtml(table, view) {
+    if (table.finished) {
+      return pokerFinalHtml(table, view);
+    }
+    if (table.yourSeat == null) {
+      return '<p class="games-hint">Вы наблюдаете за партией.</p>';
+    }
+    const buttons = [];
+    const hints = [];
+    let raiseShown = false;
+    if (view.canDraw) {
+      const picked = Array.isArray(state.gameDraw) ? state.gameDraw : [];
+      buttons.push(
+        '<button class="btn primary tiny" type="button" data-gpact="gp-draw">Обменять' +
+          (picked.length ? " (" + picked.length + ")" : "") +
+          "</button>"
+      );
+      hints.push(
+        picked.length
+          ? "Выбрано карт: " + picked.length + " — нажмите «Обменять»."
+          : "Кликните карты, которые нужно заменить, и нажмите «Обменять»."
+      );
+    }
+    if (view.canAct) {
+      buttons.push('<button class="btn ghost tiny" type="button" data-gpact="gp-fold">Пас</button>');
+      if (view.canCheck) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-gpact="gp-check">Чек</button>');
+      } else {
+        buttons.push(
+          '<button class="btn primary tiny" type="button" data-gpact="gp-call">Колл ' +
+            gamesEsc(view.toCall || 0) +
+            "</button>"
+        );
+      }
+      if (view.canRaise) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-gpact="gp-raise">Рейз</button>');
+        buttons.push(
+          '<button class="btn ghost tiny" type="button" data-gpact="gp-allin">Олл-ин ' +
+            gamesEsc(view.maxRaise || 0) +
+            "</button>"
+        );
+      }
+      const bounds = pokerRaiseBounds(view);
+      if (state.gameRaise == null) {
+        state.gameRaise = bounds.min;
+      }
+      let value = Number(state.gameRaise);
+      if (!Number.isFinite(value)) {
+        value = bounds.min;
+      }
+      value = Math.max(bounds.min, Math.min(bounds.max, Math.round(value)));
+      state.gameRaise = value;
+      const raiseText = pokerRaiseText(bounds);
+      const raiseError = String(state.gameRaiseError || "");
+      raiseShown = true;
+      buttons.push(
+        '<div class="poker-raise' +
+          (raiseError ? " is-invalid" : "") +
+          '">' +
+          '<input type="range" data-gpraise min="' +
+          bounds.min +
+          '" max="' +
+          bounds.max +
+          '" step="10" value="' +
+          value +
+          '" aria-label="Размер ставки">' +
+          '<span class="poker-raise-field">' +
+          '<input type="number" id="gp-raise-input" data-gpraise-input class="poker-raise-input' +
+          (raiseError ? " is-invalid" : "") +
+          '" inputmode="numeric" min="' +
+          bounds.min +
+          '" max="' +
+          bounds.max +
+          '" step="1" value="' +
+          gamesEsc(raiseText) +
+          '" aria-label="Ставка числом"' +
+          (raiseError ? ' aria-invalid="true"' : "") +
+          ">" +
+          '<span class="poker-raise-unit">фишек</span>' +
+          "</span>" +
+          "</div>"
+      );
+      hints.push(
+        "Ваш ход: банк " +
+          gamesEsc(view.pot || 0) +
+          ", до колла " +
+          gamesEsc(view.toCall || 0) +
+          ", минимальный рейз " +
+          gamesEsc(bounds.min) +
+          ", максимум " +
+          gamesEsc(bounds.max) +
+          "."
+      );
+    } else if (view.handActive) {
+      hints.push(
+        view.turn == null
+          ? "Идёт торговля."
+          : "Ждём хода: " + gameSeatName(table, view.turn) + "."
+      );
+    }
+    if (view.canNext) {
+      buttons.push(
+        '<button class="btn primary tiny" type="button" data-gpact="gp-next">Следующая раздача</button>'
+      );
+      if (view.result) {
+        hints.push(view.result);
+      }
+    }
+    if (view.youOut) {
+      hints.push("Вы выбыли: закончились фишки. Партия идёт без вас.");
+    }
+    if (!buttons.length && !hints.length) {
+      hints.push("Ждём соперников.");
+    }
+    const row = buttons.length ? '<div class="games-action-row">' + buttons.join("") + "</div>" : "";
+    const raiseError = raiseShown ? String(state.gameRaiseError || "") : "";
+    const errorLine =
+      '<p class="games-hint poker-raise-error" data-gpraise-error' +
+      (raiseError ? "" : " hidden") +
+      ">" +
+      gamesEsc(raiseError) +
+      "</p>";
+    return (
+      row +
+      errorLine +
+      hints.map((text) => '<p class="games-hint">' + gamesEsc(text) + "</p>").join("")
+    );
+  }
+  // ------------------------------------------------------ ставка в покере
+  // Границы рейза приходят из движка: min — текущая ставка плюс минимальный
+  // подъём, max — весь стек места с учётом уже поставленного в этот круг.
+  function pokerRaiseBounds(view) {
+    const min = Math.max(0, Math.round(Number(view && view.minRaise) || 0));
+    const max = Math.max(min, Math.round(Number(view && view.maxRaise) || 0));
+    return { min: min, max: max };
+  }
+
+  // Текст поля ввода: пока пользователь печатает — его текст как есть,
+  // иначе зафиксированное значение (или минимум, если ставка не выбрана).
+  function pokerRaiseText(bounds) {
+    if (state.gameRaiseRaw != null) {
+      return String(state.gameRaiseRaw);
+    }
+    const value = Number(state.gameRaise);
+    if (!Number.isFinite(value)) {
+      return String(bounds.min);
+    }
+    return String(Math.max(bounds.min, Math.min(bounds.max, Math.round(value))));
+  }
+
+  // Разбор и проверка ставки: только целое число в границах [min, max].
+  function pokerRaiseValidate(text, bounds) {
+    const clean = String(text == null ? "" : text)
+      .replace(/\s+/g, "")
+      .replace(",", ".");
+    if (!clean) {
+      return { ok: false, value: 0, error: "Введите сумму ставки" };
+    }
+    if (!/^\d+$/.test(clean)) {
+      return { ok: false, value: 0, error: "Нужно целое число фишек" };
+    }
+    const value = Number(clean);
+    if (!Number.isFinite(value)) {
+      return { ok: false, value: 0, error: "Нужно целое число фишек" };
+    }
+    if (value < bounds.min) {
+      return { ok: false, value: value, error: "Минимальный рейз — " + bounds.min };
+    }
+    if (value > bounds.max) {
+      return { ok: false, value: value, error: "Максимум — " + bounds.max + " фишек" };
+    }
+    return { ok: true, value: value, error: "" };
+  }
+
+  function pokerRaiseInput() {
+    return ui.gamesActions ? ui.gamesActions.querySelector("[data-gpraise-input]") : null;
+  }
+
+  function pokerRaiseSlider() {
+    return ui.gamesActions ? ui.gamesActions.querySelector("[data-gpraise]") : null;
+  }
+
+  // Подсветка ошибки без перерисовки: красная рамка и строка с причиной.
+  function pokerRaisePaint(error) {
+    const host = ui.gamesActions;
+    if (!host) {
+      return;
+    }
+    const message = String(error || "");
+    const input = pokerRaiseInput();
+    if (input) {
+      input.classList.toggle("is-invalid", Boolean(message));
+      input.setAttribute("aria-invalid", message ? "true" : "false");
+    }
+    const box = host.querySelector(".poker-raise");
+    if (box) {
+      box.classList.toggle("is-invalid", Boolean(message));
+    }
+    const line = host.querySelector("[data-gpraise-error]");
+    if (line) {
+      line.textContent = message;
+      line.hidden = !message;
+    }
+  }
+
+  function pokerRaiseSyncSlider(value) {
+    const slider = pokerRaiseSlider();
+    if (!slider) {
+      return;
+    }
+    const bounds = pokerRaiseBounds(gameStateOf(state.gameTable));
+    slider.value = String(Math.max(bounds.min, Math.min(bounds.max, Math.round(value))));
+  }
+
+  function pokerRaiseSyncField(text) {
+    const input = pokerRaiseInput();
+    if (!input || input.value === String(text)) {
+      return;
+    }
+    input.value = String(text);
+  }
+
+  // Ползунок → поле: значение сразу попадает и в состояние, и в поле ввода.
+  function pokerRaiseFromSlider(field) {
+    const bounds = pokerRaiseBounds(gameStateOf(state.gameTable));
+    const value = Math.round(Number(field && field.value));
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    state.gameRaise = Math.max(bounds.min, Math.min(bounds.max, value));
+    state.gameRaiseRaw = null;
+    state.gameRaiseError = "";
+    pokerRaiseSyncField(String(state.gameRaise));
+    pokerRaisePaint("");
+  }
+
+  // Печать в поле: ползунок догоняет ввод, а ошибку показываем только при
+  // фиксации (Enter, blur или «Рейз»), чтобы не мешать набору.
+  function pokerRaiseFromTyping(input) {
+    state.gameRaiseRaw = String(input.value);
+    state.gameRaiseCaret = input.selectionStart;
+    const bounds = pokerRaiseBounds(gameStateOf(state.gameTable));
+    const parsed = pokerRaiseValidate(state.gameRaiseRaw, bounds);
+    state.gameRaiseError = "";
+    pokerRaisePaint("");
+    if (parsed.ok) {
+      state.gameRaise = parsed.value;
+      pokerRaiseSyncSlider(parsed.value);
+    }
+  }
+
+  // Фиксация ввода: применяем значение или показываем причину отказа.
+  function pokerRaiseCommit(text) {
+    const bounds = pokerRaiseBounds(gameStateOf(state.gameTable));
+    const source = String(text == null ? "" : text);
+    const parsed = pokerRaiseValidate(source, bounds);
+    if (!parsed.ok) {
+      state.gameRaiseRaw = source;
+      state.gameRaiseError = parsed.error;
+      pokerRaisePaint(parsed.error);
+      return false;
+    }
+    state.gameRaise = parsed.value;
+    state.gameRaiseRaw = null;
+    state.gameRaiseError = "";
+    pokerRaiseSyncSlider(parsed.value);
+    pokerRaiseSyncField(String(parsed.value));
+    pokerRaisePaint("");
+    return true;
+  }
+
+  function resetGameRaise() {
+    state.gameRaise = null;
+    state.gameRaiseRaw = null;
+    state.gameRaiseError = "";
+    state.gameRaiseCaret = null;
+  }
+
+  // После перерисовки (сходил бот, пришёл WebSocket) возвращаем фокус в поле,
+  // иначе ввод терялся посреди набора.
+  function pokerRaiseRestoreFocus() {
+    const input = pokerRaiseInput();
+    if (!input) {
+      state.gameRaiseFocus = false;
+      return;
+    }
+    const active = document.activeElement === input;
+    if (!state.gameRaiseFocus && !active) {
+      return;
+    }
+    if (!active) {
+      try {
+        input.focus({ preventScroll: true });
+      } catch (err) {
+        state.gameRaiseFocus = false;
+        return;
+      }
+    }
+    state.gameRaiseFocus = true;
+    try {
+      if (state.gameRaiseCaret == null) {
+        input.select();
+      } else {
+        input.setSelectionRange(state.gameRaiseCaret, state.gameRaiseCaret);
+      }
+    } catch (err) {
+      // input[type="number"] в части браузеров не поддерживает выделение.
+    }
+  }
+
+
+
+  function gameActionsHtml(table, view) {
+    if (!table.started) {
+      return '<p class="games-hint">Партия ещё не началась.</p>';
+    }
+    // Покер рисует и итоговый экран партии, поэтому обрабатывается раньше
+    // общей заглушки «Партия завершена».
+    if (table.gameId === "poker") {
+      return pokerActionsHtml(table, view || {});
+    }
+    if (table.finished) {
+      return '<p class="games-hint">Партия завершена. Хозяин стола может начать новую.</p>';
+    }
+    if (table.yourSeat == null) {
+      return '<p class="games-hint">Вы наблюдаете за партией.</p>';
+    }
+    const info = view || {};
+    const buttons = [];
+    const hints = [];
+    if (table.gameId === "battleship" && info.phase === "place") {
+      const ready = Boolean(info.ready && info.ready[table.yourSeat]);
+      const remaining = battleshipRemaining(info);
+      if (ready) {
+        hints.push("Флот готов, ждём соперника.");
+      } else {
+        buttons.push('<button class="btn ghost tiny" type="button" data-gact="bs-rotate">Повернуть</button>');
+        buttons.push('<button class="btn ghost tiny" type="button" data-gact="bs-random">Случайно</button>');
+        buttons.push('<button class="btn ghost tiny" type="button" data-gact="bs-clear">Очистить</button>');
+        buttons.push(
+          '<button class="btn primary tiny" type="button" data-gact="bs-ready"' +
+            (remaining.length ? " disabled" : "") +
+            ">Готово</button>"
+        );
+        hints.push("Кликните по своей сетке, чтобы поставить корабль.");
+      }
+    } else if (table.gameId === "durak") {
+      const transfer = durakTransferInfo(info);
+      const pairs = Array.isArray(info.table) ? info.table : [];
+      const unbeaten = pairs.length > 0 && !pairs.some((pair) => pair && pair.defend);
+      const defending =
+        table.yourSeat != null &&
+        !table.finished &&
+        Number(info.defender) === Number(table.yourSeat) &&
+        Number(info.turn) === Number(table.yourSeat);
+      if (info.canTake) {
+        buttons.push('<button class="btn primary tiny" type="button" data-gact="durak-take">Взять</button>');
+      }
+      if (info.canPass) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-gact="durak-pass">Бито</button>');
+      }
+      // В переводном режиме кнопка видна всегда, когда вы отбиваетесь и стол не отбит:
+      // если перевод недоступен, она неактивна и объясняет причину в подсказке.
+      if (transfer.mode === "transfer" && defending && unbeaten) {
+        const title = transfer.allowed
+          ? "Перевести на " + durakTransferTargetName(table, transfer)
+          : transfer.reason || "Перевод недоступен";
+        const label = transfer.allowed
+          ? state.gameTransfer
+            ? "Перевод: вкл"
+            : "Перевод: выкл"
+          : "Перевод";
+        buttons.push(
+          '<button class="btn ghost tiny durak-transfer-btn" type="button" data-gact="durak-transfer"' +
+            (transfer.allowed ? "" : " disabled") +
+            ' title="' +
+            gamesEsc(title) +
+            '">' +
+            gamesEsc(label) +
+            "</button>"
+        );
+      }
+      hints.push(durakHintText(table, info));
+    } else if (table.gameId === "cvetosbros") {
+      if (info.canDraw) {
+        buttons.push(
+          '<button class="btn ghost tiny" type="button" data-gact="cvet-draw">Взять карту</button>'
+        );
+      }
+      if (info.canPass) {
+        buttons.push(
+          '<button class="btn ghost tiny" type="button" data-gact="cvet-pass">Пропустить</button>'
+        );
+      }
+      if (info.canShout) {
+        buttons.push(
+          '<button class="btn primary tiny" type="button" data-gact="cvet-shout">Последняя!</button>'
+        );
+      }
+      if (!buttons.length) {
+        hints.push(gamesMyTurn(table, info) ? "Выберите карту." : "Ждём соперника.");
+      }
+    } else if (table.gameId === "backgammon") {
+      const moves = Array.isArray(info.moves) ? info.moves : [];
+      const selected = typeof state.gameSelection === "number" ? state.gameSelection : null;
+      const canBearOff =
+        selected != null && moves.some((move) => Number(move.from) === selected && Number(move.to) >= 24);
+      if (canBearOff) {
+        buttons.push(
+          '<button class="btn primary tiny" type="button" data-gbgoff="1">Сбросить в дом</button>'
+        );
+      }
+      if (info.canPass) {
+        buttons.push('<button class="btn ghost tiny" type="button" data-gact="bg-pass">Пас</button>');
+      }
+      hints.push(info.hint || (gamesMyTurn(table, info) ? "Выберите шашку, затем подсвеченный пункт." : "Ждём соперника."));
+    } else if (table.gameId === "chess") {
+      hints.push("Выберите фигуру, затем клетку назначения.");
+    } else if (table.gameId === "checkers") {
+      hints.push("Выберите шашку, затем клетку назначения.");
+    } else if (table.gameId === "tictactoe") {
+      hints.push(gamesMyTurn(table, info) ? "Кликните по пустой клетке." : "Ждём хода соперника.");
+    } else if (table.gameId === "kozel") {
+      const restriction = info.restriction && typeof info.restriction === "object" ? info.restriction : {};
+      if (info.canTake && gamesMyTurn(table, info)) {
+        buttons.push(
+          '<button class="btn ghost tiny" type="button" data-gact="kozel-take">Взять взятку</button>'
+        );
+      }
+      if (gamesMyTurn(table, info)) {
+        hints.push(String(restriction.text || "Кликните карту для хода."));
+      } else {
+        hints.push("Ждём хода: " + gameSeatName(table, info.turn) + ".");
+      }
+    }
+    const row = buttons.length ? '<div class="games-action-row">' + buttons.join("") + "</div>" : "";
+    return row + hints.map((text) => '<p class="games-hint">' + gamesEsc(text) + "</p>").join("");
+  }
+
+  async function performGameAct(action) {
+    const table = state.gameTable;
+    if (!table || !table.id) {
+      return null;
+    }
+    const body = Object.assign({ peerId: gamesPeerId() }, action || {});
+    const data = await gameRequest("/tables/" + encodeURIComponent(table.id) + "/act", "POST", body);
+    if (!data || !data.id) {
+      return null;
+    }
+    state.gameTable = data;
+    state.gameSelection = null;
+    state.gameTransfer = false;
+    state.gameCvetColorCard = null;
+    state.gameDraw = [];
+    resetGameRaise();
+    if (action && action.ships) {
+      state.gamePlacement = null;
+    }
+    renderGameTable();
+    gamePollStart(data.id);
+    return data;
+  }
+
+  async function createGameTable(quick) {
+    const spec = ensureGameForm();
+    if (!spec) {
+      showToast("Сначала выберите игру");
+      return;
+    }
+    const form = state.gameForm;
+    const data = await gameRequest("/tables", "POST", {
+      peerId: gamesPeerId(),
+      name: gamesPlayerName(),
+      gameId: spec.id,
+      players: form.players,
+      bots: quick ? Math.max(0, form.players - 1) : form.bots,
+      botLevel: form.botLevel,
+      options: form.options,
+    });
+    if (!data || !data.id) {
+      return;
+    }
+    state.gameTable = data;
+    state.gameSelection = null;
+    state.gamePlacement = null;
+    state.gameDetached = "";
+    if (quick) {
+      const started = await gameRequest(
+        "/tables/" + encodeURIComponent(data.id) + "/start",
+        "POST",
+        { peerId: gamesPeerId() }
+      );
+      if (started && started.id) {
+        state.gameTable = started;
+      }
+    }
+    renderGamesLobby();
+    renderGameTable();
+    gamePollStart(state.gameTable && state.gameTable.id);
+    refreshGameLobby();
+  }
+
+  async function runGameTableAct(act, source) {
+    const table = state.gameTable;
+    if (!table || !table.id) {
+      return;
+    }
+    const id = encodeURIComponent(table.id);
+    const peer = encodeURIComponent(gamesPeerId());
+    if (act === "start" || act === "restart") {
+      state.celebrated = "";
+      state.gameDraw = [];
+      resetGameRaise();
+    }
+    if (act === "close-table") {
+      // «К списку»: стол продолжает жить на сервере (боты доигрывают партию),
+      // поэтому запоминаем его номер — иначе рассылка WebSocket тут же
+      // открывала стол заново.
+      state.gameDetached = table.id || "";
+      state.gameTable = null;
+      state.gameSelection = null;
+      state.gamePlacement = null;
+      state.gameCvetColorCard = null;
+      state.gameTransfer = false;
+      state.gameDraw = [];
+      resetGameRaise();
+      state.celebrated = "";
+      gamePollStop();
+      renderGamesLobby();
+      renderGameTable();
+      refreshGameLobby();
+      return;
+    }
+    let path = "";
+    let method = "POST";
+    let body = { peerId: gamesPeerId() };
+    if (act === "join") {
+      path = "/tables/" + id + "/join";
+      body.name = gamesPlayerName();
+    } else if (act === "leave") {
+      path = "/tables/" + id + "/leave";
+    } else if (act === "add-bot") {
+      path = "/tables/" + id + "/bot";
+      body.count = 1;
+      body.level = state.gameForm.botLevel || "medium";
+    } else if (act === "remove-bot") {
+      path = "/tables/" + id + "/bot/remove";
+      const seat = Number(source && source.dataset ? source.dataset.seat : NaN);
+      body.seat = Number.isFinite(seat) ? seat : null;
+    } else if (act === "start") {
+      path = "/tables/" + id + "/start";
+    } else if (act === "restart") {
+      path = "/tables/" + id + "/restart";
+    } else if (act === "delete") {
+      path = "/tables/" + id + "?peer=" + peer;
+      method = "DELETE";
+      body = null;
+    } else {
+      return;
+    }
+    const data = await gameRequest(path, method, body);
+    if (!data) {
+      return;
+    }
+    if (data.closed) {
+      state.gameTable = null;
+      if (state.gameDetached === table.id) {
+        state.gameDetached = "";
+      }
+      state.gamePlacement = null;
+    } else if (data.id) {
+      state.gameTable = data;
+      state.gameSelection = null;
+      state.gamePlacement = null;
+      state.gameCvetColorCard = null;
+      state.gameTransfer = false;
+    }
+    renderGamesLobby();
+    renderGameTable();
+    gamePollStart(state.gameTable && state.gameTable.id);
+    refreshGameLobby();
+  }
+
+  function onGamesClick(event) {
+    const target = event.target.closest(
+      "[data-gcell],[data-gsq],[data-gpick],[data-gto],[data-gbg],[data-gbgt],[data-gbgoff],[data-gship],[data-gbs]," +
+        "[data-gpcard],[data-gplay],[data-gcvet],[data-gcolor],[data-gkozel]"
+    );
+    if (!target || !ui.gamesScreen || !ui.gamesScreen.contains(target)) {
+      return onGamesAction(event);
+    }
+    const view = gameStateOf(state.gameTable);
+    if (target.dataset.gcell != null) {
+      performGameAct({ move: Number(target.dataset.gcell) });
+      return;
+    }
+    if (target.dataset.gsq) {
+      const square = String(target.dataset.gsq).toLowerCase();
+      const legal = (view && view.legal) || {};
+      const selected = state.gameSelection;
+      if (selected && Array.isArray(legal[selected]) && legal[selected].indexOf(square) >= 0) {
+        performGameAct({ from: selected, to: square, promotion: "q" });
+        return;
+      }
+      state.gameSelection = Array.isArray(legal[square]) && legal[square].length ? square : null;
+      renderGameTable();
+      return;
+    }
+    if (target.dataset.gpick != null) {
+      state.gameSelection = Number(target.dataset.gpick);
+      renderGameTable();
+      return;
+    }
+    if (target.dataset.gto != null) {
+      if (state.gameSelection == null) {
+        showToast("Сначала выберите шашку");
+        return;
+      }
+      performGameAct({ from: state.gameSelection, to: Number(target.dataset.gto) });
+      return;
+    }
+    if (target.dataset.gbg != null) {
+      const index = Number(target.dataset.gbg);
+      if (state.gameSelection === index) {
+        state.gameSelection = null;
+      } else {
+        state.gameSelection = index;
+      }
+      renderGameTable();
+      return;
+    }
+    if (target.dataset.gbgt != null) {
+      let from = state.gameSelection;
+      if (from == null && view && view.needEntry) {
+        from = -1;
+      }
+      if (from == null) {
+        showToast("Сначала выберите шашку");
+        return;
+      }
+      performGameAct({ from: from, to: Number(target.dataset.gbgt) });
+      return;
+    }
+    if (target.dataset.gbgoff != null) {
+      if (state.gameSelection == null) {
+        showToast("Сначала выберите шашку");
+        return;
+      }
+      performGameAct({ from: state.gameSelection, to: 24 });
+      return;
+    }
+    if (target.dataset.gship != null) {
+      battleshipPlaceShip(Number(target.dataset.gship));
+      return;
+    }
+    if (target.dataset.gbs != null) {
+      performGameAct({ cell: Number(target.dataset.gbs) });
+      return;
+    }
+    if (target.dataset.gpcard != null) {
+      const index = Number(target.dataset.gpcard);
+      const picked = Array.isArray(state.gameDraw) ? state.gameDraw.slice() : [];
+      const at = picked.indexOf(index);
+      if (at >= 0) {
+        picked.splice(at, 1);
+      } else {
+        picked.push(index);
+      }
+      state.gameDraw = picked;
+      renderGameTable();
+      return;
+    }
+    if (target.dataset.gplay) {
+      const action = { play: target.dataset.gplay };
+      if (target.dataset.gtransfer === "1") {
+        action.transfer = true;
+      }
+      performGameAct(action);
+      return;
+    }
+    if (target.dataset.gcvet != null) {
+      const id = Number(target.dataset.gcvet);
+      const hand = Array.isArray(view.hand) ? view.hand : [];
+      const card = hand.find((item) => Number(item.id) === id);
+      const value = String((card && card.value) || "").toLowerCase();
+      if (value === "wild" || value === "wild4") {
+        state.gameCvetColorCard = { id: id };
+        renderGameTable();
+        return;
+      }
+      performGameAct({ card: id });
+      return;
+    }
+    if (target.dataset.gcolor) {
+      const pending = state.gameCvetColorCard;
+      if (!pending) {
+        return;
+      }
+      performGameAct({ card: Number(pending.id), color: target.dataset.gcolor });
+      return;
+    }
+    if (target.dataset.gtrump) {
+      performGameAct({ trump: target.dataset.gtrump });
+      return;
+    }
+    if (target.dataset.gkozel) {
+      performGameAct({ card: target.dataset.gkozel });
+    }
+  }
+
+  function onGamesAction(event) {
+    const target = event.target.closest(
+      "[data-game],[data-table],[data-act],[data-gact],[data-gpact]"
+    );
+    if (!target || !ui.gamesScreen || !ui.gamesScreen.contains(target)) {
+      return;
+    }
+    if (target.dataset.game) {
+      state.gameForm.gameId = target.dataset.game;
+      state.gameForm.options = {};
+      ensureGameForm();
+      renderGamesCatalog();
+      return;
+    }
+    if (target.dataset.table) {
+      openGameTable(target.dataset.table);
+      return;
+    }
+    const act = target.dataset.act || target.dataset.gact || target.dataset.gpact;
+    if (!act) {
+      return;
+    }
+    const view = gameStateOf(state.gameTable);
+    if (act === "rules") {
+      showGameRules();
+    } else if (act === "create-table") {
+      createGameTable(false);
+    } else if (act === "quick-table") {
+      createGameTable(true);
+    } else if (act === "bs-rotate") {
+      const placement = battleshipPlacement();
+      placement.horizontal = !placement.horizontal;
+      renderGameTable();
+    } else if (act === "bs-clear") {
+      battleshipClear();
+    } else if (act === "bs-random") {
+      battleshipRandom();
+    } else if (act === "bs-ready") {
+      const placement = battleshipPlacement();
+      if (!placement.ships.length || battleshipRemaining(view).length) {
+        showToast("Расставьте весь флот");
+        return;
+      }
+      performGameAct({ ships: placement.ships });
+    } else if (act === "durak-take") {
+      performGameAct({ take: true });
+    } else if (act === "durak-pass") {
+      performGameAct({ pass: true });
+    } else if (act === "durak-transfer") {
+      const transfer = durakTransferInfo(gameStateOf(state.gameTable));
+      if (!transfer.allowed) {
+        showToast(transfer.reason || "Перевод недоступен");
+        return;
+      }
+      state.gameTransfer = !state.gameTransfer;
+      renderGameTable();
+    } else if (act === "kozel-take") {
+      performGameAct({ action: "take" });
+    } else if (act === "cvet-draw") {
+      performGameAct({ draw: true });
+    } else if (act === "cvet-pass") {
+      performGameAct({ pass: true });
+    } else if (act === "cvet-shout") {
+      performGameAct({ shout: true });
+    } else if (act === "cancel-color") {
+      state.gameCvetColorCard = null;
+      renderGameTable();
+    } else if (act === "gp-fold") {
+      performGameAct({ fold: true });
+    } else if (act === "gp-check") {
+      performGameAct({ check: true });
+    } else if (act === "gp-call") {
+      performGameAct({ call: true });
+    } else if (act === "gp-raise") {
+      const bounds = pokerRaiseBounds(view);
+      const input = pokerRaiseInput();
+      let source = input ? String(input.value).trim() : "";
+      if (!source) {
+        source = state.gameRaise == null ? String(bounds.min) : String(state.gameRaise);
+      }
+      const parsed = pokerRaiseValidate(source, bounds);
+      if (!parsed.ok) {
+        state.gameRaiseRaw = source;
+        state.gameRaiseError = parsed.error;
+        pokerRaisePaint(parsed.error);
+        showToast(parsed.error);
+        return;
+      }
+      state.gameRaise = parsed.value;
+      state.gameRaiseRaw = null;
+      state.gameRaiseError = "";
+      state.gameRaiseFocus = false;
+      performGameAct({ raise: parsed.value });
+    } else if (act === "gp-allin") {
+      performGameAct({ allin: true });
+    } else if (act === "gp-draw") {
+      performGameAct({ draw: Array.isArray(state.gameDraw) ? state.gameDraw.slice() : [] });
+    } else if (act === "gp-next") {
+      performGameAct({ "next-hand": true });
+    } else if (act === "bg-pass") {
+      performGameAct({ pass: true });
+    } else {
+      runGameTableAct(act, target);
+    }
+  }
+
+  function onGamesChange(event) {
+    const target = event.target;
+    if (target && target.closest) {
+      const raiseField = target.closest("[data-gpraise]");
+      if (raiseField) {
+        pokerRaiseFromSlider(raiseField);
+        return;
+      }
+      const raiseInput = target.closest("[data-gpraise-input]");
+      if (raiseInput) {
+        pokerRaiseCommit(raiseInput.value);
+        return;
+      }
+    }
+    const field = event.target.closest("[data-field]");
+    if (field) {
+      if (field.dataset.field === "level") {
+        state.gameForm.botLevel = String(field.value);
+        renderGameCreate();
+        return;
+      }
+      const value = Number(field.value);
+      if (field.dataset.field === "players") {
+        state.gameForm.players = value;
+      } else if (field.dataset.field === "bots") {
+        state.gameForm.bots = value;
+      }
+      ensureGameForm();
+      renderGameCreate();
+      return;
+    }
+    const option = event.target.closest("[data-option]");
+    if (option) {
+      if (!state.gameForm.options) {
+        state.gameForm.options = {};
+      }
+      state.gameForm.options[option.dataset.option] = option.value;
+      renderGameCreate();
+    }
+  }
+
+  // Живой ввод: ползунок и число синхронизируются в обе стороны.
+  function onGamesInput(event) {
+    const target = event.target;
+    if (!target || !target.closest) {
+      return;
+    }
+    const slider = target.closest("[data-gpraise]");
+    if (slider) {
+      pokerRaiseFromSlider(slider);
+      return;
+    }
+    const input = target.closest("[data-gpraise-input]");
+    if (input) {
+      pokerRaiseFromTyping(input);
+    }
+  }
+
+  function onGamesKeyDown(event) {
+    const target = event.target;
+    if (!target || !target.closest) {
+      return;
+    }
+    const input = target.closest("[data-gpraise-input]");
+    if (!input) {
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      pokerRaiseCommit(input.value);
+      state.gameRaiseCaret = null;
+      try {
+        input.select();
+      } catch (err) {
+        // Выделение недоступно для input[type="number"].
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      resetGameRaise();
+      renderGameTable();
+    }
+  }
+
+  function onGamesFocusIn(event) {
+    const target = event.target;
+    if (target && target.closest && target.closest("[data-gpraise-input]")) {
+      state.gameRaiseFocus = true;
+    }
+  }
+
+  function onGamesFocusOut(event) {
+    const target = event.target;
+    if (!target || !target.closest) {
+      return;
+    }
+    const input = target.closest("[data-gpraise-input]");
+    if (!input) {
+      return;
+    }
+    state.gameRaiseFocus = false;
+    state.gameRaiseCaret = null;
+    pokerRaiseCommit(input.value);
+  }
+
+  function setupGames() {
+    if (ui.gamesToggleBtn) {
+      ui.gamesToggleBtn.addEventListener("click", toggleGames);
+    }
+    if (ui.gamesCloseBtn) {
+      ui.gamesCloseBtn.addEventListener("click", closeGames);
+    }
+    if (ui.gamesRefreshBtn) {
+      ui.gamesRefreshBtn.addEventListener("click", refreshGames);
+    }
+    if (ui.gamesScreen) {
+      ui.gamesScreen.addEventListener("click", onGamesClick);
+      ui.gamesScreen.addEventListener("change", onGamesChange);
+      ui.gamesScreen.addEventListener("input", onGamesInput);
+      ui.gamesScreen.addEventListener("keydown", onGamesKeyDown);
+      ui.gamesScreen.addEventListener("focusin", onGamesFocusIn);
+      ui.gamesScreen.addEventListener("focusout", onGamesFocusOut);
+    }
+    if (ui.gamesRulesClose) {
+      ui.gamesRulesClose.addEventListener("click", hideGameRules);
+    }
+    if (ui.gamesRules) {
+      ui.gamesRules.addEventListener("click", (event) => {
+        if (event.target === ui.gamesRules) {
+          hideGameRules();
+        }
+      });
+    }
+  }
+
+  // Программный вход: по коду комнаты или по готовому адресу (для автотестов).
+  function joinByCode(code) {
+    const clean = String(code || "").trim();
+    if (ui.roomCodeInput) {
+      ui.roomCodeInput.value = clean;
+    }
+    state.lastCode = clean;
+    return startCall({ mode: "guest" });
+  }
+
+  function joinByAddress(ip, port) {
+    const target = parseTarget(String(ip || ""), normalizePort(port, DEFAULT_PORT));
+    if (!target.ip) {
+      return false;
+    }
+    setJoinTarget(target);
+    state.allowSelf = true;
+    return startCall({ mode: "guest" });
+  }
+
+  // ------------------------- Экономия ресурсов (игра) ------------------------ //
+  // Идея: голосовой звонок остаётся рабочим, но всё, что греет процессор и
+  // рисует кадры, выключается — камера, анимации, метраж, звуковые эффекты.
+  // Авто-режим включается, когда на компьютере запущена игра (её определяет
+  // окно приложения через WinAPI), плюс есть ручной переключатель.
+  function perfSettingsLoad() {
+    try {
+      const raw = window.localStorage.getItem(PERF_STORAGE_KEY);
+      if (!raw) {
+        return;
+      }
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== "object") {
+        return;
+      }
+      state.perf.auto = saved.auto !== false;
+      state.perf.manual = Boolean(saved.manual);
+    } catch (error) {
+      /* localStorage может быть недоступен */
+    }
+  }
+
+  function perfSettingsSave() {
+    try {
+      window.localStorage.setItem(
+        PERF_STORAGE_KEY,
+        JSON.stringify({ auto: state.perf.auto, manual: state.perf.manual })
+      );
+    } catch (error) {
+      /* localStorage может быть недоступен */
+    }
+  }
+
+  function perfRender() {
+    const active = Boolean(state.perf.active);
+    document.documentElement.classList.toggle("perf-throttle", active);
+    if (ui.perfAutoInput) {
+      ui.perfAutoInput.checked = Boolean(state.perf.auto);
+    }
+    if (ui.perfText) {
+      ui.perfText.textContent = active
+        ? "Экономия: " + (state.perf.manual ? "вручную" : state.perf.game || "игра")
+        : "Экономия";
+    }
+    if (ui.perfBtn) {
+      ui.perfBtn.classList.toggle("is-on", active);
+      ui.perfBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      ui.perfBtn.hidden = !state.inCall && !active;
+      ui.perfBtn.title = active
+        ? "Режим экономии включён: камера, анимации и метраж выключены. Нажмите, чтобы вернуть обычный режим."
+        : "Режим экономии: выключить камеру и анимации, чтобы не тормозила игра.";
+    }
+  }
+
+  // Игру может определить только настольная сборка: сервер комнаты у гостя в
+  // браузере — чужой компьютер, а на телефоне доступа к процессам нет.
+  function perfCanDetect() {
+    if (isNativeShell()) {
+      return true;
+    }
+    const host = String(window.location.hostname || "");
+    return host === "127.0.0.1" || host === "localhost";
+  }
+
+  async function perfDetectGame() {
+    const api = desktopApi();
+    if (api && typeof api.game_mode === "function") {
+      try {
+        const info = await api.game_mode(false);
+        return info && typeof info === "object" ? info : null;
+      } catch (error) {
+        return null;
+      }
+    }
+    if (!perfCanDetect()) {
+      return null;
+    }
+    // Резерв для браузера на самом хосте: тот же ответ отдаёт локальный сервер.
+    try {
+      const response = await window.fetch("/api/perf/game-mode", {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const info = await response.json();
+      return info && typeof info === "object" ? info : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Снижение параметров своего видео: 150 кбит/с, 5 кадров и уменьшенный кадр.
+  function perfApplyVideoParams(peer, low) {
+    if (!peer || !peer.pc) {
+      return;
+    }
+    if (!low) {
+      applyScreenEncoding(peer);
+      return;
+    }
+    const sender = findSender(peer, "video");
+    if (!sender || !sender.track || typeof sender.getParameters !== "function") {
+      return;
+    }
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || !params.encodings.length) {
+        params.encodings = [{}];
+      }
+      const encoding = params.encodings[0];
+      encoding.maxBitrate = PERF_VIDEO_BITRATE;
+      encoding.maxFramerate = PERF_VIDEO_FPS;
+      encoding.scaleResolutionDownBy = PERF_VIDEO_SCALE;
+      params.degradationPreference = "maintain-framerate";
+      const applied = sender.setParameters(params);
+      if (applied && typeof applied.catch === "function") {
+        applied.catch(() => {});
+      }
+    } catch (error) {
+      /* браузер может не поддержать параметры */
+    }
+  }
+
+  function perfApplyEncoding(low) {
+    peerList().forEach((peer) => perfApplyVideoParams(peer, low));
+  }
+
+  function perfSendState() {
+    sendSignal({ type: "perf", level: state.perf.active ? "low" : "normal" });
+  }
+
+  function onPerfMessage(message) {
+    const peer = state.peers.get(String((message && message.from) || ""));
+    if (!peer) {
+      return;
+    }
+    // Сосед экономит — снижаем качество своего видео именно к нему: голос и
+    // его приём не меняются, а кодировщик почти перестаёт работать.
+    perfApplyVideoParams(peer, String(message.level || "") === "low");
+  }
+
+  // Камера отпускается полностью: трек останавливается, собеседники видят
+  // аватар, а не «замёрзший» кадр.
+  function perfDropCamera() {
+    const videoTrack = state.localStream
+      ? state.localStream.getVideoTracks()[0] || null
+      : null;
+    if (!videoTrack) {
+      state.camOn = false;
+      return;
+    }
+    try {
+      videoTrack.stop();
+    } catch (error) {
+      /* трек уже остановлен */
+    }
+    if (state.localStream) {
+      state.localStream.removeTrack(videoTrack);
+    }
+    state.cameraTrack = null;
+    state.camOn = false;
+    attachOutgoingTrack("video", null).catch(() => {});
+    updateLocalCard();
+    sendMediaState();
+  }
+  // Полная остановка «рисующих» подсистем: метраж на кадре анимации и
+  // полноэкранный canvas фейерверка. Всё это возвращается само при выключении.
+  function perfStopEffects() {
+    if (state.meterTimer) {
+      window.cancelAnimationFrame(state.meterTimer);
+      state.meterTimer = 0;
+    }
+    if (ui.fxCanvas) {
+      ui.fxCanvas.classList.remove("is-active");
+      try {
+        const ctx =
+          typeof ui.fxCanvas.getContext === "function"
+            ? ui.fxCanvas.getContext("2d")
+            : null;
+        if (ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, ui.fxCanvas.width, ui.fxCanvas.height);
+        }
+      } catch (error) {
+        /* canvas уже освобождён */
+      }
+    }
+  }
+
+  function perfResumeMeters() {
+    if (state.inCall && state.analysers.size && !state.meterTimer) {
+      startMeterLoop();
+    }
+  }
+
+  async function applyPerfMode(game) {
+    const name = String(game || "").trim();
+    if (state.perf.active) {
+      if (name) {
+        state.perf.game = name;
+        perfRender();
+      }
+      return;
+    }
+    state.perf.active = true;
+    state.perf.reason = name ? "game" : "manual";
+    state.perf.game = name;
+    // Запоминаем шумодав: после игры вернём умный, если он был включён.
+    if (!state.perf.noiseBefore) {
+      state.perf.noiseBefore = state.noiseMode;
+    }
+    perfStopEffects();
+    perfDropCamera();
+    perfApplyEncoding(true);
+    if (state.noiseMode === "smart") {
+      // RNNoise считает нейросеть на каждом кадре — на время игры хватает
+      // базового шумодава WebAudio.
+      setNoiseMode("basic", { silent: true }).catch(() => {});
+    }
+    destroyCinemaHls();
+    perfSendState();
+    perfRender();
+    startPerfPoll();
+  }
+
+  function resetPerfMode(options) {
+    const opts = options || {};
+    if (!state.perf.active) {
+      state.perf.manual = false;
+      perfRender();
+      return;
+    }
+    state.perf.active = false;
+    state.perf.game = "";
+    state.perf.reason = "";
+    perfApplyEncoding(false);
+    perfResumeMeters();
+    const previousNoise = state.perf.noiseBefore;
+    state.perf.noiseBefore = "";
+    if (previousNoise === "smart" && state.noiseMode !== "smart") {
+      setNoiseMode("smart", { silent: true }).catch(() => {});
+    }
+    perfSendState();
+    perfRender();
+    if (!opts.keepPoll) {
+      stopPerfPoll();
+    }
+    if (!opts.silent && !state.perf.manual) {
+      showToast("Обычный режим: камера и эффекты снова доступны");
+    }
+  }
+
+  function stopPerfPoll() {
+    if (state.perf.timer) {
+      window.clearInterval(state.perf.timer);
+      state.perf.timer = 0;
+    }
+  }
+
+  // Один опрос: спрашиваем окно приложения (или локальный сервер) об игре.
+  async function perfTick() {
+    if (!state.perf.auto || !perfCanDetect()) {
+      return;
+    }
+    const info = await perfDetectGame();
+    if (!info) {
+      return;
+    }
+    const playing = Boolean(info.active);
+    const game = String(info.game || info.title || "").trim();
+    if (playing && !state.perf.active) {
+      await applyPerfMode(game || "игра");
+    } else if (!playing && state.perf.active && !state.perf.manual) {
+      resetPerfMode({ silent: true });
+    } else if (playing && state.perf.active) {
+      if (game && game !== state.perf.game) {
+        state.perf.game = game;
+        perfRender();
+      }
+    }
+  }
+
+  function startPerfPoll() {
+    if (state.perf.timer || !state.perf.auto || !perfCanDetect()) {
+      return;
+    }
+    state.perf.timer = window.setInterval(() => {
+      perfTick().catch(() => {});
+    }, PERF_POLL_INTERVAL);
+  }
+
+  // Ручное включение: работает и без игры, и на компьютере без авто-режима.
+  function togglePerfMode() {
+    if (state.perf.active) {
+      state.perf.manual = false;
+      resetPerfMode({ silent: true });
+      perfSettingsSave();
+      showToast("Режим экономии выключен");
+      return;
+    }
+    state.perf.manual = true;
+    applyPerfMode("").catch(() => {});
+    perfSettingsSave();
+    showToast("Режим экономии: камера, анимации и метраж выключены");
+  }
+
+  function setPerfAuto(enabled) {
+    const value = Boolean(enabled);
+    if (value === state.perf.auto) {
+      perfRender();
+      return;
+    }
+    state.perf.auto = value;
+    perfSettingsSave();
+    perfRender();
+    const api = desktopApi();
+    if (api && typeof api.set_perf_auto === "function") {
+      // Сервер запоминает выбор: при следующем запуске авто-режим уже включён.
+      Promise.resolve(api.set_perf_auto(value)).catch(() => {});
+    }
+    if (!value) {
+      stopPerfPoll();
+      if (state.perf.active && !state.perf.manual) {
+        resetPerfMode({ silent: true });
+      }
+      return;
+    }
+    if (state.inCall) {
+      startPerfPoll();
+      perfTick().catch(() => {});
+    }
+  }
+
+  function setupPerf() {
+    perfSettingsLoad();
+    if (ui.perfBtn) {
+      ui.perfBtn.addEventListener("click", togglePerfMode);
+    }
+    if (ui.perfAutoInput) {
+      ui.perfAutoInput.checked = Boolean(state.perf.auto);
+      ui.perfAutoInput.addEventListener("change", () => {
+        setPerfAuto(ui.perfAutoInput.checked);
+      });
+    }
+    perfRender();
+    if (state.perf.manual) {
+      applyPerfMode("").catch(() => {});
+    }
+  }
+
+  window.GarnyDS = {
+    state,
+    ui,
+    rtcConfig: RTC_CONFIG,
+    startCall,
+    endCall,
+    toggleMic,
+    applyMicMute,
+    toggleCam,
+    switchCameraFacing,
+    setNoiseMode,
+    cycleNoiseMode,
+    rename: sendRename,
+    refreshNetwork,
+    refreshVersion,
+    refreshShareInfo,
+    refreshMicrophones,
+    applyMicDevice,
+    switchToNextMic,
+    toggleScreenShare,
+    applyScreenTracks,
+    screenAudioReport,
+    measureScreenAudioLevel,
+    togglePeerMute,
+    isPeerMuted,
+    toggleChatPanel,
+    sendChat,
+    appendChatLine,
+    prepareChatCrypto,
+    encryptChatText,
+    decryptChatText,
+    moderatePeer,
+    copyText,
+    inviteLink,
+    inviteLinks,
+    inviteLinkV4,
+    ipv6Link,
+    ipv6Address,
+    hostForUrl,
+    hostFromUrl,
+    wsUrlFor,
+    wsSecureFor,
+    renderInviteLinksUi,
+    roomCode,
+    decodeRoomCode,
+    copyRoomCode,
+    isRoomCode,
+    renderRoomCode,
+    showInviteModal,
+    hideInviteModal,
+    showBrowserWarn,
+    hideBrowserWarn,
+    confirmBrowserWarn,
+    joinByCode,
+    joinByAddress,
+    applyInviteLink,
+    openUpnp,
+    closeUpnp,
+    diagnoseUpnp,
+    upnpAddress,
+    updateUpnpUi,
+    playJoinSound,
+    toggleNotifySound,
+    notifySoundEnabled,
+    toggleGameSound,
+    togglePerfMode,
+    setPerfAuto,
+    applyPerfMode,
+    resetPerfMode,
+    perfTick,
+    perfInfo() {
+      return {
+        active: Boolean(state.perf.active),
+        auto: Boolean(state.perf.auto),
+        manual: Boolean(state.perf.manual),
+        game: state.perf.game,
+        reason: state.perf.reason,
+        noiseMode: state.noiseMode,
+        camOn: Boolean(state.camOn),
+        polling: Boolean(state.perf.timer),
+      };
+    },
+    gameSoundEnabled,
+    normalizeStunUrl,
+    applyIceServers,
+    loadStunServers,
+    checkIpStatus,
+    stunServers: () => (state.stunServers || []).slice(),
+    renderAddressOptions,
+    shareFileFromPath: shareFileFromDisk,
+    openStage,
+    closeStage,
+    toggleStage,
+    toggleAppFullscreen,
+    enterAppFullscreen,
+    exitAppFullscreen,
+    toggleCinema,
+    openCinema,
+    closeCinema,
+    loadCinemaSource,
+    detectCinemaSource,
+    pickCinemaFile,
+    toggleCinemaFullscreen,
+    resolveCinemaStream,
+    finishCinemaViewing,
+    showGameRules,
+    hideGameRules,
+    applyLang,
+    cycleLang,
+    langInfo() {
+      return { choice: state.lang, resolved: state.langResolved };
+    },
+    renderGameTable,
+    celebrate,
+    peers() {
+      return peerList().map((peer) => ({
+        id: peer.id,
+        name: peer.name,
+        status: peer.status,
+        camOn: peer.camOn,
+        micOn: peer.micOn,
+        screenOn: Boolean(peer.screenOn),
+        muted: isPeerMuted(peer.id),
+        tracks: peer.remoteStream
+          ? peer.remoteStream.getTracks().map((track) => track.kind)
+          : [],
+      }));
+    },
+    info() {
+      return {
+        inCall: state.inCall,
+        mode: state.mode,
+        peerId: state.peerId,
+        name: state.name,
+        noiseMode: state.noiseMode,
+        denoiseError: state.denoiseError,
+        micOn: state.micOn,
+        camOn: state.camOn,
+        screenOn: state.screenOn,
+        screenAudio: Boolean(state.screenAudioTrack),
+        room: state.roomAddress,
+        peers: this.peers(),
+      };
+    },
+  };
+
+  init().catch(() => {
+    showToast("Не удалось инициализировать приложение");
+  });
+})();
+
