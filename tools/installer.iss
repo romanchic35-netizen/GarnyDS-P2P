@@ -3,13 +3,13 @@
 ; Компиляция: powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ; Результат:   dist\GarnyDS-<версия>-setup.exe
 ;
-; Версию передаёт скрипт сборки (/DAppVersion=3.6.0) — она берётся из
+; Версию передаёт скрипт сборки (/DAppVersion=4.0.0) — она берётся из
 ; APP_VERSION в app/main.py, чтобы установщик и сборка не разъезжались.
 ; Оформление: палитра логотипа (тёмно-синий + бирюза) и медвежонок из
 ; app/bear_ico.png; картинки рисует tools/make_installer_assets.py.
 
 #ifndef AppVersion
-  #define AppVersion "3.6.0"
+  #define AppVersion "4.0.0"
 #endif
 
 #define AppName "GarnyDS"
@@ -113,6 +113,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Автообновление запускает установщик с /SILENT (окно мастера не появляется),
+; поэтому после тихой установки программу запускаем этой записью.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{#AppExe}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe}"; Flags: uninsdeletekey

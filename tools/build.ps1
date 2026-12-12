@@ -67,6 +67,18 @@ $arguments = @(
     # пакет и его ленивые экстракторы обязаны попасть в сборку.
     '--hidden-import', 'yt_dlp',
     '--hidden-import', 'yt_dlp.extractor.lazy_extractors',
+    # Почта: приглашения по SMTP/IMAP. Модуль подключается мягко (без
+    # cryptography он просто не грузится), поэтому PyInstaller должен видеть
+    # его явно, вместе с используемыми в нём пакетами стандартной библиотеки.
+    '--hidden-import', 'email_invite',
+    '--hidden-import', 'smtplib',
+    '--hidden-import', 'imaplib',
+    '--hidden-import', 'email',
+    '--hidden-import', 'email.policy',
+    '--hidden-import', 'email.message',
+    '--hidden-import', 'email.utils',
+    # Автообновление: проверка релиза GitHub, загрузка и запуск установщика.
+    '--hidden-import', 'updater',
     'app/main.py'
 )
 

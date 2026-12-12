@@ -97,6 +97,18 @@
     localStatusDot: $("local-status-dot"),
     appVersion: $("app-version"),
     appVersionNote: $("app-version-note"),
+    updateBtn: $("update-btn"),
+    updateModal: $("update-modal"),
+    updateCloseX: $("update-close-x"),
+    updateCloseBtn: $("update-close-btn"),
+    updateInstallBtn: $("update-install-btn"),
+    updateLead: $("update-lead"),
+    updateProgress: $("update-progress"),
+    updateProgressFill: $("update-progress-fill"),
+    updateProgressText: $("update-progress-text"),
+    updateStateText: $("update-state"),
+    updateNotes: $("update-notes"),
+    updateReleaseLink: $("update-release-link"),
     brandLogo: $("brand-logo"),
     brandLogoImg: $("brand-logo-img"),
     statusPill: $("status-pill"),
@@ -274,6 +286,40 @@
     guideCloseX: $("guide-close-x"),
     guideCloseBtn: $("guide-close-btn"),
     guideStartBtn: $("guide-start-btn"),
+    // Почта: кнопки шапки и комнаты, модалки настроек и отправки друзьям.
+    mailTopBtn: $("mail-top-btn"),
+    mailTopDot: $("mail-top-dot"),
+    emailSettingsModal: $("email-settings-modal"),
+    emailSettingsCloseX: $("email-settings-close-x"),
+    emailAddressInput: $("email-address-input"),
+    emailPasswordInput: $("email-password-input"),
+    emailIncomingInput: $("email-incoming-input"),
+    emailAutoInput: $("email-auto-input"),
+    emailSaveBtn: $("email-save-btn"),
+    emailTestBtn: $("email-test-btn"),
+    emailSearchBtn: $("email-search-btn"),
+    emailSearchHomeBtn: $("email-search-home-btn"),
+    emailHelpBtn: $("email-help-btn"),
+    emailStatusText: $("email-status-text"),
+    emailStatusPill: $("email-status-pill"),
+    emailFriendsList: $("email-friends-list"),
+    emailFriendName: $("email-friend-name"),
+    emailFriendEmail: $("email-friend-email"),
+    emailFriendAddBtn: $("email-friend-add-btn"),
+    emailHelpModal: $("email-help-modal"),
+    emailHelpCloseX: $("email-help-close-x"),
+    emailHelpCloseBtn: $("email-help-close-btn"),
+    emailInviteModal: $("email-invite-modal"),
+    emailInviteFrom: $("email-invite-from"),
+    emailInviteCode: $("email-invite-code"),
+    emailInvitePassword: $("email-invite-password"),
+    emailInviteJoinBtn: $("email-invite-join-btn"),
+    emailInviteCloseBtn: $("email-invite-close-btn"),
+    emailInviteRoomBtn: $("email-invite-room-btn"),
+    emailSendModal: $("email-send-modal"),
+    emailSendCloseX: $("email-send-close-x"),
+    emailSendList: $("email-send-list"),
+    emailSendHint: $("email-send-hint"),
     homeGamesBtn: $("home-games-btn"),
   };
   // -------------------------------- Состояние ------------------------------- //
@@ -435,6 +481,15 @@
       noiseBefore: "",
       timer: 0,
     },
+    // Почта: серверные настройки (без пароля), найденное приглашение и опрос.
+    email: {
+      config: null,
+      invite: null,
+      pollTimer: 0,
+      busy: false,
+      // Поиск стоял на паузе из-за входа в комнату: после выхода продолжим.
+      roomResume: false,
+    },
     mobile: false,
     shell: false,
     lanEnabled: false,
@@ -541,6 +596,7 @@
     '<section class="guide-step"><h4><span class="guide-num">2</span> Пригласите друга</h4><p>Нажмите «Скопировать код комнаты» (или «Скопировать ссылку») и отправьте другу в любом мессенджере.</p></section>',
     '<section class="guide-step"><h4><span class="guide-num">3</span> Друг подключается</h4><p>Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться».</p></section>',
     '<section class="guide-block"><h4>Что нужно для работы</h4><ul><li>Стабильный интернет или общий домашний Wi-Fi.</li></ul></section>',
+    '<section class="guide-block"><h4>Приглашения по почте</h4><p>В окне «Почта» можно добавить адреса друзей и отправлять им приглашение письмом. Программа проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».</p></section>',
     '<section class="guide-block"><h4>Если не подключается</h4><ul><li>Создатель комнаты должен держать программу открытой — пока он в комнате, комната работает.</li><li>Проверьте, что у обоих есть интернет.</li></ul></section>',
   ].join("");
 
@@ -1604,6 +1660,148 @@
     "Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться».":
       "Your friend opens GarnyDS, enters their name, pastes your code and presses “Connect”.",
     "Проверьте, что у обоих есть интернет.": "Check that both of you have internet.",
+    // ---------- почта ----------
+    "Приглашения по почте": "Email invitations",
+    "выкл.": "off",
+    "готово": "ready",
+    "поиск": "searching",
+    "пауза": "paused",
+    "истекло": "expired",
+    "Приглашения уходят друзьям письмом и принимаются из ящика. Нужен пароль приложения почты — обычный пароль не подойдёт.":
+      "Invitations are sent to friends by email and received from the mailbox. An app password is required — a regular password will not work.",
+    "Адрес почты": "Email address",
+    "Пароль приложения": "App password",
+    "Пароль приложения, не пароль почты": "App password, not the mailbox password",
+    "Где взять пароль приложения": "Where to get an app password",
+    "Искать приглашения в письмах": "Look for invitations in mail",
+    "Входить в комнату сразу, без кнопки":
+      "Enter the room right away, without a button",
+    "Сохранить": "Save",
+    "Проверить почту": "Check email",
+    "Искать 10 минут": "Search for 10 minutes",
+    "🔍 Искать приглашение": "🔍 Find invitation",
+    "Остановить поиск": "Stop the search",
+    "Почта не настроена.": "Email is not set up.",
+    "Список друзей (отправка и приём)": "Friends list (sending and receiving)",
+    "Имя": "Name",
+    "Приглашения принимаются только от друзей из этого списка. Программа проверяет «Входящие» и «Спам»: если письма нет, откройте «Спам» в почте и нажмите «Не спам».":
+      "Invitations are accepted only from friends in this list. The app checks “Inbox” and “Spam”: if the letter is missing, open “Spam” in your mailbox and press “Not spam”.",
+    "Получить приглашение по почте": "Get an invitation by email",
+    "Пароль приложения для почты": "Email app password",
+    "Обычный пароль от почты приложение не принимает: нужен отдельный «пароль приложения». Он создаётся в настройках почты за минуту.":
+      "The app does not accept a regular mailbox password: a separate “app password” is needed. It is created in the mail settings in a minute.",
+    "Почта → «Все настройки» → «Пароли приложений» → «Создать пароль» → тип «Почтовые программы». Скопируйте выданный пароль.":
+      "Mail → “All settings” → “App passwords” → “Create password” → type “Mail programs”. Copy the issued password.",
+    "id.mail.ru → «Безопасность» → «Пароли для внешних приложений» → создайте пароль и скопируйте его. Доступ по IMAP включается там же в настройках ящика.":
+      "id.mail.ru → “Security” → “Passwords for external apps” → create a password and copy it. IMAP access is enabled there as well, in the mailbox settings.",
+    "Аккаунт Google → «Безопасность» → «Двухэтапная аутентификация» → «Пароли приложений» → «Другое (GarnyDS)».":
+      "Google account → “Security” → “Two-step verification” → “App passwords” → “Other (GarnyDS)”.",
+    "Настройки почты → «Безопасность» → «Пароли для внешних приложений».":
+      "Mail settings → “Security” → “Passwords for external apps”.",
+    "Пароль приложения хранится только на этом компьютере и зашифрован ключом Windows. В письмах его нет.":
+      "The app password is stored only on this computer and is encrypted with the Windows key. It is never in emails.",
+    "Приглашение из письма": "Invitation from email",
+    "Друг прислал приглашение в комнату.": "A friend sent a room invitation.",
+    "Приглашение проверено: программа смотрит «Входящие» и «Спам».":
+      "The invitation is checked: the app looks in “Inbox” and “Spam”.",
+    "Войти в комнату": "Enter the room",
+    "Почта готова: поиск включается кнопкой «Искать приглашение».":
+      "Email is ready: start the search with the “Find invitation” button.",
+    "Ищем приглашения в письмах…": "Looking for invitations in mail…",
+    "Ищем приглашения в письмах… осталось {time}.":
+      "Looking for invitations in mail… {time} left.",
+    "Поиск приостановлен.": "The search is paused.",
+    "Поиск на паузе, сессия истекает через {time}.":
+      "The search is paused, the session expires in {time}.",
+    "Поиск приостановлен (10 мин истекло).":
+      "The search is paused (10 minutes elapsed).",
+    "Ошибка почты.": "Email error.",
+    "Сервер не принял запрос": "The server rejected the request",
+    "Список пуст: принимаются письма только от друзей из списка.":
+      "The list is empty: only emails from friends in the list are accepted.",
+    "Убрать из списка": "Remove from the list",
+    "Убрать {email}": "Remove {email}",
+    "Пароль сохранён — введите новый, чтобы заменить":
+      "The password is saved — enter a new one to replace it",
+    "Введите адрес почты и пароль приложения, затем нажмите «Сохранить».":
+      "Enter the email address and the app password, then press “Save”.",
+    "Почта недоступна: {error}": "Email is unavailable: {error}",
+    "Почта: {error}": "Email: {error}",
+    "Почта: вход выполнен": "Email: signed in",
+    "Укажите адрес друга": "Enter the friend's address",
+    "Этот адрес уже в списке": "This address is already in the list",
+    "В списке уже 24 друга": "The list already has 24 friends",
+    "Друг добавлен: {email}": "Friend added: {email}",
+    "Адрес убран из списка": "The address was removed from the list",
+    "Проверяем вход на серверы почты…": "Signing in to the mail servers…",
+    "Почта работает: вход на SMTP и IMAP выполнен.":
+      "Email works: signed in to SMTP and IMAP.",
+    "Включаем поиск приглашений…": "Starting the invitation search…",
+    "Ищем приглашения 10 минут": "Looking for invitations for 10 minutes",
+    "Поиск приглашений остановлен": "The invitation search is stopped",
+    "Настройки почты сохранены": "Email settings saved",
+    "Сначала сохраните адрес почты и пароль приложения.":
+      "Save the email address and the app password first.",
+    "{who} приглашает в комнату.": "{who} invites you to a room.",
+    "Друг": "Friend",
+    "пароля нет": "no password",
+    "Приглашение из письма: подключаемся к комнате":
+      "Invitation from email: connecting to the room",
+    // ---------- почта: кнопки шапки и комнаты ----------
+    "Почта": "Email",
+    "Настройки почты": "Email settings",
+    "Пригласить по почте": "Invite by email",
+    "Друзья": "Friends",
+    "Пригласить друзей по почте": "Invite friends by email",
+    "Искать приглашение": "Find invitation",
+    "Искать приглашение в письмах": "Find an invitation in mail",
+    "Идёт поиск приглашений…": "Searching for invitations…",
+    "Поиск приглашений… ({time})": "Searching for invitations… ({time})",
+    "Ошибка проверки почты (повторить)": "Email check failed (retry)",
+    "Идёт поиск приглашений: нажмите, чтобы остановить":
+      "Searching for invitations: press to stop",
+    "Почта: идёт поиск приглашений": "Email: searching for invitations",
+    "Почта: идёт поиск, осталось {time}": "Email: searching, {time} left",
+    "Почта: ошибка проверки писем": "Email: mail check failed",
+    "Почта: готова к поиску приглашений": "Email: ready to search for invitations",
+    "Приглашения отправляет хост комнаты.": "Only the room host sends invitations.",
+    "Сначала укажите почту и пароль приложения: кнопка «Почта» в шапке.":
+      "Set up the email address and app password first: the “Email” button in the header.",
+    "В списке друзей пусто: добавьте адреса в настройках почты.":
+      "The friend list is empty: add addresses in the email settings.",
+    "Отправка…": "Sending…",
+    "Отправлено ✓": "Sent ✓",
+    "Повторить": "Retry",
+    "Приглашение отправлено: {who}": "Invitation sent: {who}",
+    // ---------- гайд и обновление приложения ----------
+    "В окне «Почта» можно добавить адреса друзей и отправлять им приглашение письмом. Программа проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».":
+      "In the “Email” window you can add friends' addresses and send them an invitation by mail. The app checks “Inbox” and “Spam”: a letter from a friend in the list opens the room right away. If the letter is missing, open “Spam” in your mailbox and press “Not spam”.",
+    "Приглашения по почте": "Email invitations",
+    "Обновление GarnyDS": "GarnyDS update",
+    "Доступно обновление GarnyDS": "GarnyDS update available",
+    "Обновление": "Update",
+    "Проверяю новые версии…": "Checking for new versions…",
+    "Проверяю обновление…": "Checking for an update…",
+    "Проверяю обновление": "Check for an update",
+    "Версия {version} — последняя.": "Version {version} is the latest.",
+    "Версия {from} → {to}: доступно обновление.":
+      "Version {from} → {to}: an update is available.",
+    "Скачиваю обновление… {percent}%": "Downloading the update… {percent}%",
+    "Обновление скачано — можно устанавливать.":
+      "The update is downloaded — you can install it.",
+    "Устанавливаю… приложение перезапустится.":
+      "Installing… the app will restart.",
+    "Ошибка обновления: {error}": "Update error: {error}",
+    "Позже": "Later",
+    "Обновить сейчас": "Update now",
+    "Скачать обновление": "Download the update",
+    "Страница релизов на GitHub": "Release page on GitHub",
+    "Список изменений": "Changelog",
+    "Список изменений недоступен.": "The changelog is unavailable.",
+    "Обновление доступно только в приложении GarnyDS для Windows.":
+      "The update is available only in the GarnyDS app for Windows.",
+    "Откройте страницу релизов и скачайте новую версию APK.":
+      "Open the release page and download the new APK version.",
   };
 
   // Фразы с подстановками: имя участника, число, название игры.
@@ -1983,6 +2181,8 @@
       updateUpnpUi,
       renderStunServers,
       refreshRulesModal,
+      // Тексты кнопки поиска и индикатора в шапке собираются в скрипте.
+      () => emailRender(),
     ];
     jobs.forEach((job) => {
       try {
@@ -2867,6 +3067,8 @@
       }
       state.version = await response.json();
       renderVersion(state.version);
+      // Заодно узнаём, не вышла ли новая версия приложения.
+      refreshUpdateStatus();
       return state.version;
     } catch (error) {
       state.version = null;
@@ -2896,6 +3098,256 @@
         refreshVersion();
       }
     });
+  }
+
+  // ------------------------ Обновление приложения --------------------------- //
+  // Сервер (app/updater.py) сам проверяет GitHub, скачивает установщик и
+  // запускает его. Интерфейс только показывает состояние и запускает действия:
+  // GET /api/update/status, POST /api/update/check, POST /api/update/install.
+  const UPDATE_POLL_MS = 1500;
+  let updateTimer = null;
+  let updateActionPending = false;
+
+  function updateInfo() {
+    if (!state.update || typeof state.update !== "object") {
+      state.update = {};
+    }
+    return state.update;
+  }
+
+  function updateStageText(data) {
+    const stage = String((data && data.stage) || "idle");
+    const percent = Math.max(
+      0,
+      Math.min(100, Math.round(Number(data && data.percent) || 0))
+    );
+    if (stage === "checking") {
+      return t("Проверяю обновление…");
+    }
+    if (stage === "downloading") {
+      return t("Скачиваю обновление… {percent}%", { percent });
+    }
+    if (stage === "ready") {
+      return t("Обновление скачано — можно устанавливать.");
+    }
+    if (stage === "installing") {
+      return t("Устанавливаю… приложение перезапустится.");
+    }
+    if (stage === "error") {
+      const reason = String((data && data.error) || "").trim();
+      return t("Ошибка обновления: {error}", {
+        error: reason || t("Сервер не принял запрос"),
+      });
+    }
+    return "";
+  }
+
+  function renderUpdate(data) {
+    const info = data && typeof data === "object" ? data : {};
+    state.update = info;
+    const current = String(info.current || "").trim();
+    const latest = String(info.latest || "").trim();
+    const stage = String(info.stage || "idle").trim();
+    const mode = String(info.mode || "none").trim();
+    const percent = Math.max(
+      0,
+      Math.min(100, Math.round(Number(info.percent) || 0))
+    );
+    const available = Boolean(info.available) && !state.guestView;
+    const busy =
+      stage === "checking" || stage === "downloading" || stage === "installing";
+
+    // Кнопка «Обновление» в шапке — рядом с номером версии.
+    if (ui.updateBtn) {
+      const show = available && stage !== "installing";
+      ui.updateBtn.hidden = !show;
+      ui.updateBtn.classList.toggle(
+        "is-busy",
+        stage === "checking" || stage === "downloading"
+      );
+      ui.updateBtn.classList.toggle("is-error", stage === "error");
+      const title = stage === "downloading"
+        ? t("Скачиваю обновление… {percent}%", { percent })
+        : t("Доступно обновление GarnyDS");
+      ui.updateBtn.title = title;
+      ui.updateBtn.setAttribute("aria-label", title);
+    }
+
+    const modalOpen = Boolean(ui.updateModal && !ui.updateModal.hidden);
+    if (modalOpen) {
+      if (ui.updateLead) {
+        if (available && latest && current) {
+          ui.updateLead.textContent = t("Версия {from} → {to}: доступно обновление.", {
+            from: current,
+            to: latest,
+          });
+        } else if (current) {
+          ui.updateLead.textContent = t("Версия {version} — последняя.", {
+            version: current,
+          });
+        } else {
+          ui.updateLead.textContent = t("Проверяю новые версии…");
+        }
+      }
+      if (ui.updateProgress) {
+        const active = stage === "downloading" || stage === "installing";
+        ui.updateProgress.hidden = !active;
+        if (ui.updateProgressFill) {
+          ui.updateProgressFill.style.width = `${percent}%`;
+        }
+        if (ui.updateProgressText) {
+          const downloaded = humanSize(info.downloaded);
+          const total = humanSize(info.total);
+          ui.updateProgressText.textContent = Number(info.total) > 0
+            ? `${percent}% · ${downloaded} / ${total}`
+            : `${percent}%`;
+        }
+      }
+      if (ui.updateStateText) {
+        const text = updateStageText(info);
+        ui.updateStateText.textContent = text;
+        ui.updateStateText.hidden = !text;
+      }
+      if (ui.updateNotes) {
+        let notes = String(info.notes || "").trim();
+        if (!notes) {
+          notes = mode === "apk"
+            ? t("Откройте страницу релизов и скачайте новую версию APK.")
+            : t("Список изменений недоступен.");
+        }
+        ui.updateNotes.textContent = notes;
+        ui.updateNotes.hidden = !available && stage !== "error";
+      }
+      if (ui.updateInstallBtn) {
+        const installable = info.installable !== false && mode !== "apk";
+        ui.updateInstallBtn.hidden = !installable;
+        ui.updateInstallBtn.disabled = !available || busy;
+        ui.updateInstallBtn.textContent = t("Обновить сейчас");
+      }
+      if (ui.updateReleaseLink) {
+        const url = String(info.htmlUrl || "").trim();
+        if (url) {
+          ui.updateReleaseLink.href = url;
+        }
+      }
+    }
+    syncUpdatePolling();
+  }
+
+  function updatePollNeeded() {
+    if (ui.updateModal && !ui.updateModal.hidden) {
+      return true;
+    }
+    const stage = String(updateInfo().stage || "idle");
+    return (
+      stage === "checking" ||
+      stage === "downloading" ||
+      stage === "installing" ||
+      stage === "ready"
+    );
+  }
+
+  function syncUpdatePolling() {
+    if (!updatePollNeeded()) {
+      if (updateTimer) {
+        window.clearInterval(updateTimer);
+        updateTimer = null;
+      }
+      return;
+    }
+    if (updateTimer) {
+      return;
+    }
+    updateTimer = window.setInterval(() => {
+      if (!updatePollNeeded()) {
+        syncUpdatePolling();
+        return;
+      }
+      refreshUpdateStatus();
+    }, UPDATE_POLL_MS);
+  }
+
+  async function updateRequest(action) {
+    if (updateActionPending) {
+      return null;
+    }
+    updateActionPending = true;
+    try {
+      const response = await fetch(`/api/update/${action}`, {
+        method: action === "status" ? "GET" : "POST",
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      renderUpdate(data);
+      return data;
+    } catch (error) {
+      const reason = (error && error.message) || "нет связи с сервером";
+      renderUpdate(
+        Object.assign({}, updateInfo(), { stage: "error", error: reason })
+      );
+      return null;
+    } finally {
+      updateActionPending = false;
+    }
+  }
+
+  function refreshUpdateStatus() {
+    return updateRequest("status");
+  }
+
+  function showUpdateModal() {
+    if (!ui.updateModal) {
+      return;
+    }
+    ui.updateModal.hidden = false;
+    ui.updateModal.classList.add("is-visible");
+    renderUpdate(updateInfo());
+    if (ui.updateCloseBtn) {
+      ui.updateCloseBtn.focus();
+    }
+    refreshUpdateStatus();
+  }
+
+  function hideUpdateModal() {
+    if (!ui.updateModal) {
+      return;
+    }
+    ui.updateModal.classList.remove("is-visible");
+    ui.updateModal.hidden = true;
+    syncUpdatePolling();
+  }
+
+  async function installUpdate() {
+    if (ui.updateInstallBtn) {
+      ui.updateInstallBtn.disabled = true;
+    }
+    await updateRequest("install");
+    syncUpdatePolling();
+  }
+
+  function setupUpdate() {
+    if (ui.updateBtn) {
+      ui.updateBtn.addEventListener("click", showUpdateModal);
+    }
+    if (ui.updateModal) {
+      ui.updateModal.addEventListener("click", (event) => {
+        if (event.target === ui.updateModal) {
+          hideUpdateModal();
+        }
+      });
+    }
+    if (ui.updateCloseX) {
+      ui.updateCloseX.addEventListener("click", hideUpdateModal);
+    }
+    if (ui.updateCloseBtn) {
+      ui.updateCloseBtn.addEventListener("click", hideUpdateModal);
+    }
+    if (ui.updateInstallBtn) {
+      ui.updateInstallBtn.addEventListener("click", installUpdate);
+    }
   }
 
   // --------------------------- Автопроброс UPnP ----------------------------- //
@@ -12888,6 +13340,8 @@
     state.mode = mode;
     state.inCall = true;
     state.leaving = false;
+    // Внутри комнаты почту не проверяем: поиск на паузе до выхода.
+    emailSyncRoomState(true);
     state.isHost = mode === "host";
     // Звонок начался: показываем кнопку экономии и включаем слежение за играми.
     perfRender();
@@ -13118,6 +13572,8 @@
     }
 
     state.inCall = false;
+    // Вернулись в главное меню: продолжаем 10-минутную сессию поиска.
+    emailSyncRoomState(false);
     state.peerId = null;
     state.hostId = "";
     state.bans = [];
@@ -13677,10 +14133,12 @@
     updateOwnPreview();
     setupHome();
     setupGuide();
+    setupUpdate();
     setupTheme();
     setupAvatarPicker();
     setupLang();
     setupPerf();
+    setupEmail();
     applyInviteLink();
     setupCall();
     setupMobileBackGuard();
@@ -18350,6 +18808,792 @@
     }
   }
 
+  // ------------------------- Почта: приглашения друзьям ---------------------- //
+  // Сервер держит SMTP/IMAP на стандартной библиотеке: здесь только настройки,
+  // список друзей и приём найденного приглашения. Пароль приложения наружу не
+  // отдаётся (сервер сообщает лишь hasPassword), поэтому поле всегда пустое.
+  const EMAIL_POLL_MS = 2500;
+  const EMAIL_STATUS_TEXT = {
+    off: "Почта не настроена.",
+    idle: "Почта готова: поиск включается кнопкой «Искать приглашение».",
+    searching: "Ищем приглашения в письмах…",
+    paused: "Поиск приостановлен.",
+    expired: "Поиск приостановлен (10 мин истекло).",
+    error: "Ошибка почты.",
+  };
+
+  function emailApi(path, payload) {
+    const options = {
+      method: payload === undefined ? "GET" : "POST",
+      headers: {},
+    };
+    if (payload !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(payload === null ? {} : payload);
+    }
+    return fetch(path, options).then(async (response) => {
+      let data = {};
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = {};
+      }
+      if (!response.ok || data.ok === false) {
+        const text = data.error || data.detail || "Сервер не принял запрос";
+        throw new Error(String(text));
+      }
+      return data;
+    });
+  }
+
+  function emailSetStatus(message, isError) {
+    if (ui.emailStatusText) {
+      ui.emailStatusText.textContent = String(message || "");
+      ui.emailStatusText.classList.toggle("is-warn", Boolean(isError));
+    }
+    if (ui.emailStatusPill && isError) {
+      ui.emailStatusPill.textContent = t("ошибка");
+      ui.emailStatusPill.classList.remove("is-on");
+      ui.emailStatusPill.classList.add("is-error");
+    }
+  }
+
+  function emailClock(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const minutes = Math.floor(total / 60);
+    return minutes + ":" + String(total % 60).padStart(2, "0");
+  }
+
+  function emailRenderFriends(friends) {
+    const list = ui.emailFriendsList;
+    if (!list) {
+      return;
+    }
+    list.textContent = "";
+    if (!friends.length) {
+      const empty = document.createElement("p");
+      empty.className = "email-empty";
+      empty.textContent = t("Список пуст: принимаются письма только от друзей из списка.");
+      list.appendChild(empty);
+      return;
+    }
+    friends.forEach((friend) => {
+      const row = document.createElement("div");
+      row.className = "email-friend";
+      const main = document.createElement("div");
+      main.className = "email-friend-main";
+      const name = document.createElement("span");
+      name.className = "email-friend-name";
+      name.textContent = String(friend.name || friend.email || "");
+      const address = document.createElement("span");
+      address.className = "email-friend-email";
+      address.textContent = String(friend.email || "");
+      main.append(name, address);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "email-friend-remove";
+      remove.title = t("Убрать из списка");
+      remove.setAttribute("aria-label", t("Убрать {email}", { email: String(friend.email || "") }));
+      remove.textContent = "×";
+      remove.addEventListener("click", () => {
+        emailRemoveFriend(String(friend.email || "")).catch(() => {});
+      });
+      row.append(main, remove);
+      list.appendChild(row);
+    });
+  }
+
+  function emailSearchHomeLabel(active, failed, seconds) {
+    if (active) {
+      return seconds > 0
+        ? t("Поиск приглашений… ({time})", { time: emailClock(seconds) })
+        : t("Идёт поиск приглашений…");
+    }
+    if (failed) {
+      return t("Ошибка проверки почты (повторить)");
+    }
+    return t("Искать приглашение");
+  }
+
+  function emailRenderStatus(info, configured) {
+    const status = String(info.status || "off");
+    const seconds = Number(info.remaining || 0);
+    if (ui.emailStatusPill) {
+      const labels = {
+        off: "выкл.",
+        idle: "готово",
+        searching: "поиск",
+        paused: "пауза",
+        expired: "истекло",
+        error: "ошибка",
+      };
+      ui.emailStatusPill.textContent = t(labels[status] || status);
+      ui.emailStatusPill.classList.toggle(
+        "is-on",
+        status === "searching" || status === "idle"
+      );
+      ui.emailStatusPill.classList.toggle("is-error", status === "error");
+    }
+    if (ui.emailSearchBtn) {
+      const active = status === "searching" || status === "paused";
+      ui.emailSearchBtn.textContent = active
+        ? t("Остановить поиск")
+        : t("🔍 Искать приглашение");
+      ui.emailSearchBtn.disabled = !configured;
+    }
+    // Кнопка на главном экране показывает состояние поиска и остаток времени.
+    const searching = status === "searching";
+    const failed = status === "error";
+    if (ui.emailSearchHomeBtn) {
+      ui.emailSearchHomeBtn.textContent = emailSearchHomeLabel(
+        searching,
+        failed,
+        seconds
+      );
+      ui.emailSearchHomeBtn.classList.toggle("is-searching", searching);
+      ui.emailSearchHomeBtn.classList.toggle("is-error", failed);
+      if (searching) {
+        ui.emailSearchHomeBtn.setAttribute("aria-busy", "true");
+        ui.emailSearchHomeBtn.title = t(
+          "Идёт поиск приглашений: нажмите, чтобы остановить"
+        );
+      } else {
+        ui.emailSearchHomeBtn.removeAttribute("aria-busy");
+        ui.emailSearchHomeBtn.title = configured
+          ? t("Искать приглашение в письмах")
+          : t("Настройки почты");
+      }
+    }
+    // Индикатор в шапке: точка светится, пока почта ищет приглашения.
+    if (ui.mailTopBtn) {
+      ui.mailTopBtn.classList.toggle("is-on", configured && searching);
+      ui.mailTopBtn.classList.toggle("is-error", configured && failed);
+      let tip = t("Настройки почты");
+      if (configured && searching) {
+        tip = seconds > 0
+          ? t("Почта: идёт поиск, осталось {time}", { time: emailClock(seconds) })
+          : t("Почта: идёт поиск приглашений");
+      } else if (configured && failed) {
+        tip = t("Почта: ошибка проверки писем");
+      } else if (configured) {
+        tip = t("Почта: готова к поиску приглашений");
+      }
+      ui.mailTopBtn.title = tip;
+      ui.mailTopBtn.setAttribute("aria-label", tip);
+    }
+    if (!ui.emailStatusText) {
+      return;
+    }
+    let text = t(EMAIL_STATUS_TEXT[status] || "");
+    if (status === "searching" && seconds > 0) {
+      text = t("Ищем приглашения в письмах… осталось {time}.", {
+        time: emailClock(seconds),
+      });
+    } else if (status === "paused" && seconds > 0) {
+      text = t("Поиск на паузе, сессия истекает через {time}.", {
+        time: emailClock(seconds),
+      });
+    }
+    if (status === "error" && info.lastError) {
+      text = String(info.lastError);
+    }
+    if (info.serverError) {
+      text = String(info.serverError);
+    }
+    if (!configured) {
+      text = t("Введите адрес почты и пароль приложения, затем нажмите «Сохранить».");
+    }
+    ui.emailStatusText.textContent = text;
+    ui.emailStatusText.classList.toggle(
+      "is-warn",
+      status === "error" || Boolean(info.serverError)
+    );
+  }
+
+  function emailRender(config) {
+    if (config) {
+      state.email.config = config;
+    }
+    const info = state.email.config || {};
+    const configured = Boolean(info.address) && Boolean(info.hasPassword);
+    if (ui.emailAddressInput && document.activeElement !== ui.emailAddressInput) {
+      ui.emailAddressInput.value = String(info.address || "");
+    }
+    if (ui.emailPasswordInput) {
+      ui.emailPasswordInput.placeholder = info.hasPassword
+        ? t("Пароль сохранён — введите новый, чтобы заменить")
+        : t("Пароль приложения, не пароль почты");
+    }
+    if (ui.emailIncomingInput) {
+      ui.emailIncomingInput.checked = Boolean(info.incoming && info.incoming.enabled);
+    }
+    if (ui.emailAutoInput) {
+      const mode = (info.incoming && info.incoming.mode) || "auto";
+      ui.emailAutoInput.checked = mode !== "notify";
+    }
+    emailRenderFriends(info.friends || []);
+    emailRenderStatus(info, configured);
+  }
+
+  async function emailLoad() {
+    try {
+      const info = await emailApi("/api/email/config");
+      emailRender(info);
+      return info;
+    } catch (error) {
+      emailSetStatus(t("Почта недоступна: {error}", { error: error.message }), true);
+      return null;
+    }
+  }
+
+  function emailIncomingPayload() {
+    const current = (state.email.config && state.email.config.incoming) || {};
+    const enabled = ui.emailIncomingInput
+      ? Boolean(ui.emailIncomingInput.checked)
+      : Boolean(current.enabled);
+    const auto = ui.emailAutoInput ? Boolean(ui.emailAutoInput.checked) : current.mode !== "notify";
+    return { enabled: enabled, mode: auto ? "auto" : "notify" };
+  }
+
+  async function emailSave(extra) {
+    const payload = Object.assign({}, extra || {});
+    const address = ui.emailAddressInput ? ui.emailAddressInput.value.trim() : "";
+    if (address) {
+      payload.address = address;
+    }
+    const secret = ui.emailPasswordInput ? ui.emailPasswordInput.value.trim() : "";
+    if (secret) {
+      payload.appPassword = secret;
+    }
+    payload.incoming = emailIncomingPayload();
+    try {
+      const info = await emailApi("/api/email/config", payload);
+      if (ui.emailPasswordInput) {
+        ui.emailPasswordInput.value = "";
+      }
+      emailRender(info);
+      return info;
+    } catch (error) {
+      emailSetStatus(error.message, true);
+      showToast(t("Почта: {error}", { error: error.message }));
+      return null;
+    }
+  }
+
+  async function emailAddFriend() {
+    const name = ui.emailFriendName ? ui.emailFriendName.value.trim() : "";
+    const address = ui.emailFriendEmail
+      ? ui.emailFriendEmail.value.trim().toLowerCase()
+      : "";
+    if (!address) {
+      showToast(t("Укажите адрес друга"));
+      if (ui.emailFriendEmail) {
+        ui.emailFriendEmail.focus();
+      }
+      return;
+    }
+    const friends = ((state.email.config && state.email.config.friends) || []).slice();
+    if (friends.some((item) => String(item.email || "").toLowerCase() === address)) {
+      showToast(t("Этот адрес уже в списке"));
+      return;
+    }
+    if (friends.length >= 24) {
+      showToast(t("В списке уже 24 друга"));
+      return;
+    }
+    friends.push({ name: name || address, email: address });
+    if (ui.emailFriendName) {
+      ui.emailFriendName.value = "";
+    }
+    if (ui.emailFriendEmail) {
+      ui.emailFriendEmail.value = "";
+    }
+    const info = await emailSave({ friends });
+    if (info) {
+      showToast(t("Друг добавлен: {email}", { email: address }));
+    }
+  }
+
+  async function emailRemoveFriend(address) {
+    const friends = ((state.email.config && state.email.config.friends) || []).filter(
+      (item) => String(item.email || "").toLowerCase() !== String(address || "").toLowerCase()
+    );
+    const info = await emailSave({ friends });
+    if (info) {
+      showToast(t("Адрес убран из списка"));
+    }
+  }
+
+  async function emailTest() {
+    const saved = await emailSave({});
+    if (!saved) {
+      return;
+    }
+    emailSetStatus(t("Проверяем вход на серверы почты…"));
+    try {
+      await emailApi("/api/email/test", {});
+      emailSetStatus(t("Почта работает: вход на SMTP и IMAP выполнен."));
+      showToast(t("Почта: вход выполнен"));
+    } catch (error) {
+      emailSetStatus(error.message, true);
+      showToast(t("Почта: {error}", { error: error.message }));
+    }
+  }
+
+  async function emailStartSearch() {
+    const info = state.email.config || {};
+    if (info.status === "searching" || info.status === "paused") {
+      await emailStopSearch();
+      return;
+    }
+    emailSetStatus(t("Включаем поиск приглашений…"));
+    try {
+      const fresh = await emailApi("/api/email/search/start", {});
+      emailRender(fresh);
+      showToast(t("Ищем приглашения 10 минут"));
+    } catch (error) {
+      emailSetStatus(error.message, true);
+      showToast(t("Почта: {error}", { error: error.message }));
+    }
+  }
+
+  async function emailStopSearch() {
+    try {
+      const info = await emailApi("/api/email/search/stop", {});
+      emailRender(info);
+      showToast(t("Поиск приглашений остановлен"));
+    } catch (error) {
+      emailSetStatus(error.message, true);
+    }
+  }
+
+  // Поиск приглашений работает только на главном экране: вход в комнату
+  // немедленно ставит серверный опрос на паузу, а выход продолжает сессию.
+  function emailSyncRoomState(inRoom) {
+    const config = state.email.config || {};
+    if (!config.address || !config.hasPassword) {
+      return;
+    }
+    const status = String(config.status || "");
+    if (inRoom) {
+      state.email.roomResume = status === "searching" || status === "error";
+      if (state.email.roomResume) {
+        emailApi("/api/email/search/stop", {})
+          .then((info) => emailRender(info))
+          .catch(() => {});
+      }
+      return;
+    }
+    if (!state.email.roomResume) {
+      return;
+    }
+    state.email.roomResume = false;
+    emailApi("/api/email/search/resume", {})
+      .then((info) => emailRender(info))
+      .catch(() => {});
+  }
+
+  function emailShowHelp() {
+    if (!ui.emailHelpModal) {
+      return;
+    }
+    ui.emailHelpModal.hidden = false;
+    ui.emailHelpModal.classList.add("is-visible");
+    if (ui.emailHelpCloseBtn) {
+      ui.emailHelpCloseBtn.focus();
+    }
+  }
+
+  function emailHideHelp() {
+    if (!ui.emailHelpModal) {
+      return;
+    }
+    ui.emailHelpModal.classList.remove("is-visible");
+    ui.emailHelpModal.hidden = true;
+  }
+
+  function emailShowInvite(invite) {
+    state.email.invite = invite || null;
+    if (ui.emailInviteFrom) {
+      const who = String(invite.fromName || invite.from || t("Друг"));
+      ui.emailInviteFrom.textContent = t("{who} приглашает в комнату.", { who: who });
+    }
+    if (ui.emailInviteCode) {
+      ui.emailInviteCode.value = String(invite.code || "");
+    }
+    if (ui.emailInvitePassword) {
+      ui.emailInvitePassword.value = invite.password
+        ? String(invite.password)
+        : t("пароля нет");
+    }
+    if (ui.emailInviteModal) {
+      ui.emailInviteModal.hidden = false;
+      ui.emailInviteModal.classList.add("is-visible");
+    }
+    if (ui.emailInviteJoinBtn) {
+      ui.emailInviteJoinBtn.focus();
+    }
+    playJoinSound();
+  }
+
+  function emailHideInvite() {
+    state.email.invite = null;
+    if (!ui.emailInviteModal) {
+      return;
+    }
+    ui.emailInviteModal.classList.remove("is-visible");
+    ui.emailInviteModal.hidden = true;
+  }
+
+  function emailJoinInvite(invite) {
+    const data = invite || state.email.invite;
+    if (!data || !data.code) {
+      return;
+    }
+    // Гость вводит код и пароль в те же поля, что и обычно: дальше обычный вход.
+    if (ui.joinPasswordInput) {
+      ui.joinPasswordInput.value = String(data.password || "");
+    }
+    emailHideInvite();
+    showToast(t("Приглашение из письма: подключаемся к комнате"));
+    joinByCode(String(data.code || ""));
+  }
+
+  function emailHandleInvite(invite) {
+    const info = state.email.config || {};
+    const mode = (info.incoming && info.incoming.mode) || "auto";
+    if (mode === "auto" && !state.inCall && !state.leaving) {
+      emailJoinInvite(invite);
+      return;
+    }
+    emailShowInvite(invite);
+  }
+
+  async function emailPollTick() {
+    // Во время звонка письма не проверяем: сервер сам опрашивает ящик, а
+    // приглашение дождётся выхода из комнаты и придёт следующим запросом.
+    if (state.inCall) {
+      return;
+    }
+    const config = state.email.config || {};
+    if (!config.address || !config.hasPassword) {
+      return;
+    }
+    try {
+      const info = await emailApi("/api/email/incoming");
+      emailRender(info);
+      if (info.invite) {
+        emailHandleInvite(info.invite);
+      }
+    } catch (error) {
+      /* сеть могла пропасть: следующая попытка через 2.5 секунды */
+    }
+  }
+
+  function emailPollStart() {
+    if (state.email.pollTimer) {
+      return;
+    }
+    state.email.pollTimer = window.setInterval(() => {
+      emailPollTick().catch(() => {});
+    }, EMAIL_POLL_MS);
+  }
+
+  // Модалка настроек почты: та же форма, что раньше жила в спойлере на главной.
+  function emailShowSettings() {
+    if (!ui.emailSettingsModal) {
+      return;
+    }
+    ui.emailSettingsModal.hidden = false;
+    ui.emailSettingsModal.classList.add("is-visible");
+    if (ui.emailSettingsCloseX) {
+      ui.emailSettingsCloseX.focus();
+    }
+    emailLoad().catch(() => {});
+  }
+
+  function emailHideSettings() {
+    if (!ui.emailSettingsModal) {
+      return;
+    }
+    ui.emailSettingsModal.classList.remove("is-visible");
+    ui.emailSettingsModal.hidden = true;
+  }
+
+  function emailSendHint(message, isError) {
+    if (!ui.emailSendHint) {
+      return;
+    }
+    const text = String(message || "");
+    ui.emailSendHint.hidden = !text;
+    ui.emailSendHint.textContent = text;
+    ui.emailSendHint.classList.toggle("is-warn", Boolean(isError));
+  }
+
+  function emailRenderSendList() {
+    const list = ui.emailSendList;
+    if (!list) {
+      return;
+    }
+    list.textContent = "";
+    const info = state.email.config || {};
+    const configured = Boolean(info.address) && Boolean(info.hasPassword);
+    const friends = Array.isArray(info.friends) ? info.friends : [];
+    if (!state.isHost) {
+      emailSendHint(t("Приглашения отправляет хост комнаты."), true);
+      return;
+    }
+    if (!configured) {
+      emailSendHint(
+        t("Сначала укажите почту и пароль приложения: кнопка «Почта» в шапке."),
+        true
+      );
+      return;
+    }
+    if (!friends.length) {
+      emailSendHint(
+        t("В списке друзей пусто: добавьте адреса в настройках почты."),
+        true
+      );
+      return;
+    }
+    emailSendHint("");
+    friends.forEach((friend) => {
+      const row = document.createElement("div");
+      row.className = "email-send-row";
+      const main = document.createElement("div");
+      main.className = "email-send-main";
+      const name = document.createElement("span");
+      name.className = "email-send-name";
+      name.textContent = String(friend.name || friend.email || "");
+      const address = document.createElement("span");
+      address.className = "email-send-email";
+      address.textContent = String(friend.email || "");
+      main.append(name, address);
+      const send = document.createElement("button");
+      send.type = "button";
+      send.className = "btn ghost tiny email-send-btn";
+      send.textContent = t("Отправить");
+      send.addEventListener("click", () => {
+        emailSendInvite(friend, send).catch(() => {});
+      });
+      row.append(main, send);
+      list.appendChild(row);
+    });
+  }
+
+  async function emailSendInvite(friend, button) {
+    const address = String((friend && friend.email) || "");
+    if (!address || !button) {
+      return;
+    }
+    button.disabled = true;
+    button.classList.remove("is-done");
+    button.textContent = t("Отправка…");
+    try {
+      let code = cachedRoomCode();
+      if (!code) {
+        code = await roomCode(true);
+      }
+      const payload = { to: address, name: String(state.name || "") };
+      if (code) {
+        payload.code = code;
+      }
+      const secret = String(state.e2eePassword || "");
+      if (secret) {
+        payload.password = secret;
+      }
+      await emailApi("/api/email/send", payload);
+      button.textContent = t("Отправлено ✓");
+      button.classList.add("is-done");
+      emailSendHint("");
+      showToast(
+        t("Приглашение отправлено: {who}", {
+          who: String((friend && (friend.name || friend.email)) || address),
+        })
+      );
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = t("Повторить");
+      emailSendHint(error.message, true);
+      showToast(t("Почта: {error}", { error: error.message }));
+    }
+  }
+
+  async function emailShowSend() {
+    if (!ui.emailSendModal) {
+      return;
+    }
+    ui.emailSendModal.hidden = false;
+    ui.emailSendModal.classList.add("is-visible");
+    if (ui.emailSendList) {
+      ui.emailSendList.textContent = "";
+    }
+    emailSendHint("");
+    if (ui.emailSendCloseX) {
+      ui.emailSendCloseX.focus();
+    }
+    if (state.isHost) {
+      await emailLoad();
+    }
+    emailRenderSendList();
+  }
+
+  function emailHideSend() {
+    if (!ui.emailSendModal) {
+      return;
+    }
+    ui.emailSendModal.classList.remove("is-visible");
+    ui.emailSendModal.hidden = true;
+  }
+
+  // Esc закрывает модалку почты, даже если курсор стоит в поле ввода.
+  function emailOnKeydown(event) {
+    if (!event || event.key !== "Escape") {
+      return;
+    }
+    if (ui.emailSendModal && ui.emailSendModal.classList.contains("is-visible")) {
+      event.preventDefault();
+      emailHideSend();
+      return;
+    }
+    if (ui.emailSettingsModal && ui.emailSettingsModal.classList.contains("is-visible")) {
+      event.preventDefault();
+      emailHideSettings();
+    }
+  }
+
+  function emailOpenFromHome() {
+    const config = state.email.config || {};
+    if (!config.address || !config.hasPassword) {
+      emailShowSettings();
+      emailSetStatus(t("Сначала сохраните адрес почты и пароль приложения."), true);
+      if (ui.emailAddressInput) {
+        ui.emailAddressInput.focus();
+      }
+      return;
+    }
+    emailStartSearch().catch(() => {});
+  }
+
+  function setupEmail() {
+    if (ui.emailSaveBtn) {
+      ui.emailSaveBtn.addEventListener("click", () => {
+        emailSave({}).then((info) => {
+          if (info) {
+            showToast(t("Настройки почты сохранены"));
+          }
+        });
+      });
+    }
+    if (ui.emailTestBtn) {
+      ui.emailTestBtn.addEventListener("click", () => {
+        emailTest().catch(() => {});
+      });
+    }
+    if (ui.emailSearchBtn) {
+      ui.emailSearchBtn.addEventListener("click", () => {
+        emailStartSearch().catch(() => {});
+      });
+    }
+    if (ui.emailSearchHomeBtn) {
+      ui.emailSearchHomeBtn.addEventListener("click", emailOpenFromHome);
+    }
+    if (ui.mailTopBtn) {
+      ui.mailTopBtn.addEventListener("click", emailShowSettings);
+    }
+    if (ui.emailInviteRoomBtn) {
+      ui.emailInviteRoomBtn.addEventListener("click", () => {
+        emailShowSend().catch(() => {});
+      });
+    }
+    if (ui.emailSettingsCloseX) {
+      ui.emailSettingsCloseX.addEventListener("click", emailHideSettings);
+    }
+    if (ui.emailSettingsModal) {
+      ui.emailSettingsModal.addEventListener("click", (event) => {
+        if (event.target === ui.emailSettingsModal) {
+          emailHideSettings();
+        }
+      });
+    }
+    if (ui.emailSendCloseX) {
+      ui.emailSendCloseX.addEventListener("click", emailHideSend);
+    }
+    if (ui.emailSendModal) {
+      ui.emailSendModal.addEventListener("click", (event) => {
+        if (event.target === ui.emailSendModal) {
+          emailHideSend();
+        }
+      });
+    }
+    document.addEventListener("keydown", emailOnKeydown);
+    if (ui.emailHelpBtn) {
+      ui.emailHelpBtn.addEventListener("click", emailShowHelp);
+    }
+    if (ui.emailHelpCloseX) {
+      ui.emailHelpCloseX.addEventListener("click", emailHideHelp);
+    }
+    if (ui.emailHelpCloseBtn) {
+      ui.emailHelpCloseBtn.addEventListener("click", emailHideHelp);
+    }
+    if (ui.emailHelpModal) {
+      ui.emailHelpModal.addEventListener("click", (event) => {
+        if (event.target === ui.emailHelpModal) {
+          emailHideHelp();
+        }
+      });
+    }
+    if (ui.emailInviteCloseBtn) {
+      ui.emailInviteCloseBtn.addEventListener("click", emailHideInvite);
+    }
+    if (ui.emailInviteJoinBtn) {
+      ui.emailInviteJoinBtn.addEventListener("click", () => emailJoinInvite(null));
+    }
+    if (ui.emailInviteModal) {
+      ui.emailInviteModal.addEventListener("click", (event) => {
+        if (event.target === ui.emailInviteModal) {
+          emailHideInvite();
+        }
+      });
+    }
+    if (ui.emailFriendAddBtn) {
+      ui.emailFriendAddBtn.addEventListener("click", () => {
+        emailAddFriend().catch(() => {});
+      });
+    }
+    if (ui.emailFriendName) {
+      ui.emailFriendName.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (ui.emailFriendEmail) {
+            ui.emailFriendEmail.focus();
+          }
+        }
+      });
+    }
+    if (ui.emailFriendEmail) {
+      ui.emailFriendEmail.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          emailAddFriend().catch(() => {});
+        }
+      });
+    }
+    if (ui.emailIncomingInput) {
+      ui.emailIncomingInput.addEventListener("change", () => {
+        emailSave({}).catch(() => {});
+      });
+    }
+    if (ui.emailAutoInput) {
+      ui.emailAutoInput.addEventListener("change", () => {
+        emailSave({}).catch(() => {});
+      });
+    }
+    emailLoad().catch(() => {});
+    emailPollStart();
+  }
+
   window.GarnyDS = {
     state,
     ui,
@@ -18459,6 +19703,18 @@
     hideGameRules,
     applyLang,
     cycleLang,
+    emailLoad,
+    emailSave,
+    emailTest,
+    emailAddFriend,
+    emailRemoveFriend,
+    emailStartSearch,
+    emailStopSearch,
+    emailShowInvite,
+    emailHideInvite,
+    emailShowHelp,
+    emailHideHelp,
+    setupEmail,
     langInfo() {
       return { choice: state.lang, resolved: state.langResolved };
     },

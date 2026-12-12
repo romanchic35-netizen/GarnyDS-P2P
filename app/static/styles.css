@@ -9169,6 +9169,7 @@ body.shell-android .cards {
   .home-wrap {
     padding: 5px 8px 5px;
     gap: 4px;
+    overflow-x: hidden;
   }
 
   .brand {
@@ -9660,6 +9661,351 @@ body.shell-android .home-quick .btn {
   cursor: pointer;
 }
 
+/* Спойлер «Приглашения по почте»: те же поля, что у настроек сети и IP. */
+.email-summary-state {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.email-summary-state.is-on {
+  color: var(--green);
+  border-color: rgba(35, 165, 90, 0.45);
+  background: rgba(35, 165, 90, 0.12);
+}
+
+.email-summary-state.is-error {
+  color: #ff8a8a;
+  border-color: rgba(255, 110, 110, 0.45);
+  background: rgba(255, 110, 110, 0.12);
+}
+
+.email-body {
+  gap: 8px;
+}
+
+.email-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.email-actions .btn {
+  flex: 1 1 auto;
+}
+
+.email-friends {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.email-friend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(var(--glass-rgb), 0.04);
+  font-size: 12.5px;
+}
+
+.email-friend-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.email-friend-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.email-friend-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.email-friend-remove {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.email-friend-remove:hover,
+.email-friend-remove:focus-visible {
+  color: var(--text);
+  border-color: rgba(var(--accent-rgb), 0.5);
+}
+
+.email-friend-add {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr auto;
+  gap: 6px;
+}
+
+.email-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 560px) {
+  .email-friend-add {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Кнопка «Почта» в шапке: пилюля с точкой состояния поиска писем. */
+.mail-top-btn {
+  position: relative;
+}
+
+.mail-top-btn .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent-light);
+}
+
+.mail-top-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.5;
+  transition: background 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.mail-top-btn.is-on {
+  color: var(--accent-light);
+  border-color: rgba(var(--accent-rgb), 0.65);
+  background: rgba(var(--accent-rgb), 0.16);
+}
+
+.mail-top-btn.is-on .mail-top-dot {
+  background: var(--accent-light);
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.22);
+  animation: mail-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.mail-top-btn.is-error .mail-top-dot {
+  background: #ff8a8a;
+  opacity: 1;
+}
+
+@keyframes mail-dot-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.22);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.05);
+  }
+}
+
+/* «Искать приглашение» на главном экране: видно, что поиск включён. */
+.email-search-home-btn {
+  position: relative;
+}
+
+.email-search-home-btn.is-searching {
+  color: var(--accent-light);
+  border-color: rgba(var(--accent-rgb), 0.7);
+  background: rgba(var(--accent-rgb), 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.28),
+    0 8px 22px rgba(var(--accent-rgb), 0.22);
+}
+
+.email-search-home-btn.is-searching::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid rgba(var(--accent-rgb), 0.5);
+  pointer-events: none;
+  animation: email-search-pulse 1.8s ease-out infinite;
+}
+
+.email-search-home-btn.is-error {
+  color: #ff8a8a;
+  border-color: rgba(255, 110, 110, 0.55);
+  background: rgba(218, 55, 60, 0.14);
+}
+
+@keyframes email-search-pulse {
+  0% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+/* Модалки почты: настройки и отправка приглашения друзьям из комнаты. */
+.mail-modal {
+  /* Ниже тоста и справки: уведомление об отправке должно быть видно. */
+  z-index: 68;
+}
+
+.mail-card {
+  width: min(560px, 100%);
+  max-height: 85vh;
+}
+
+.mail-send-card {
+  width: min(460px, 100%);
+  max-height: 85vh;
+}
+
+.email-send-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.email-send-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(var(--glass-rgb), 0.04);
+  font-size: 12.5px;
+}
+
+.email-send-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.email-send-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.email-send-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.email-send-btn {
+  flex: 0 0 auto;
+}
+
+.email-send-btn.is-done {
+  color: var(--green);
+  border-color: rgba(35, 165, 90, 0.45);
+  background: rgba(35, 165, 90, 0.14);
+  cursor: default;
+}
+
+.email-send-btn:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+
+@media (max-width: 768px) {
+  .mail-card,
+  .mail-send-card {
+    max-height: calc(100dvh - 24px);
+  }
+}
+
+@media (max-width: 560px) {
+  .email-send-row {
+    flex-wrap: wrap;
+  }
+
+  .email-send-btn {
+    width: 100%;
+  }
+}
+
+/* Узкий телефон (360 px): версия, «? Как пользоваться», тема, язык и почта
+   остаются в одной строке шапки — иначе появляется горизонтальная прокрутка
+   и главный экран теряет ещё 10 px высоты. */
+@media (max-width: 560px) {
+  .brand-version {
+    gap: 3px;
+  }
+
+  .version-badge {
+    padding: 2px 6px;
+    font-size: 10.5px;
+  }
+
+  .guide-btn {
+    padding: 0 8px 0 5px;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+
+  .theme-btn {
+    width: 32px;
+  }
+
+  .mail-top-btn {
+    width: 32px;
+    padding: 0;
+  }
+
+  .mail-top-btn .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .mail-top-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 6px;
+    height: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mail-top-btn.is-on .mail-top-dot,
+  .email-search-home-btn.is-searching::after {
+    animation: none;
+  }
+}
+
 /* Сам режим экономии: ни анимаций, ни переходов, ни размытия подложек —
    видеокарта и процессор заняты игрой, а не интерфейсом. */
 html.perf-throttle *,
@@ -9722,6 +10068,167 @@ html.perf-throttle .cinema-panel {
 
   .avatar-picker {
     padding: 0;
+  }
+}
+
+/* --------------------- Обновление приложения (GitHub) --------------------- */
+/* Кнопка «Обновить» в шапке: бирюзовая пилюля рядом с номером версии. */
+.update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(75, 227, 214, 0.55);
+  background: linear-gradient(135deg, #4be3d6, #22c1b4);
+  color: #04211f;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  animation: update-pulse 2.4s ease-in-out infinite;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.update-btn[hidden] {
+  display: none;
+}
+
+.update-btn:hover,
+.update-btn:focus-visible {
+  box-shadow: 0 0 0 3px rgba(75, 227, 214, 0.22);
+}
+
+.update-btn:active {
+  transform: translateY(1px);
+}
+
+.update-btn.is-busy {
+  cursor: progress;
+  opacity: 0.88;
+  animation: none;
+}
+
+.update-btn.is-error {
+  background: linear-gradient(135deg, #ff9b9b, #e05353);
+  border-color: rgba(255, 138, 138, 0.6);
+  color: #2a0505;
+  animation: none;
+}
+
+.update-btn-short {
+  display: none;
+}
+
+@keyframes update-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(75, 227, 214, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(75, 227, 214, 0);
+  }
+}
+
+/* Модалка обновления: поверх остальных модалок, но ниже тоста. */
+.update-modal {
+  z-index: 91;
+}
+
+.update-card {
+  width: min(520px, 100%);
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 2px;
+}
+
+.update-progress[hidden] {
+  display: none;
+}
+
+.update-progress-bar {
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(var(--glass-rgb), 0.12);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(135deg, #4be3d6, #22c1b4);
+  transition: width 0.2s ease;
+}
+
+.update-progress-text {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.update-notes {
+  margin-top: 6px;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: rgba(var(--glass-rgb), 0.04);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.update-notes[hidden] {
+  display: none;
+}
+
+.update-link {
+  color: var(--accent-light);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* Ссылки в гайде и в справке почты: заметный монотонный адрес сервиса. */
+.guide-scroll a,
+.guide-link a {
+  color: var(--blurple);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.guide-link {
+  margin-top: 2px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 560px) {
+  /* На узком телефоне в шапке помещается только стрелка. */
+  .update-btn {
+    min-height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .update-btn-long {
+    display: none;
+  }
+
+  .update-btn-short {
+    display: inline;
+    font-size: 13px;
+    line-height: 1;
   }
 }
 

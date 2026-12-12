@@ -1,0 +1,432 @@
+"""Автообновление GarnyDS с GitHub Releases (только стандартная библиотека).
+
+Как работает:
+
+  1. ``check()`` читает последний релиз через GitHub API, выбирает установщик
+     Windows (``GarnyDS-<версия>-setup.exe``) и запоминает его адрес; результат
+     кэшируется на ``CHECK_TTL`` секунд, чтобы не упираться в лимит GitHub;
+  2. ``status()`` отдаёт состояние без сети — его опрашивает интерфейс;
+  3. ``install()`` скачивает установщик в фоне (прогресс виден в статусе),
+     запускает его с ключами ``/SILENT /CLOSEAPPLICATIONS`` и просит приложение
+     закрыться, чтобы файлы можно было заменить. Установщик стартует с паузой
+     ``LAUNCH_DELAY``: приложение успевает освободить мьютекс GarnyDS, иначе
+     Inno Setup (AppMutex) показал бы диалог «закройте приложение». Программу
+     после тихой установки запускает запись [Run] в installer.iss.
+
+Модуль намеренно не знает про FastAPI и pywebview: пути и «как закрыться»
+передаёт ``main.py``. На телефоне (APK) установка не поддерживается — интерфейс
+показывает ссылку на страницу релизов.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+APP_NAME = "GarnyDS"
+# Репозиторий с релизами: можно переопределить переменной окружения.
+REPO = os.environ.get("GARNYDS_UPDATE_REPO", "romanchic35-netizen/GarnyDS-P2P").strip()
+RELEASES_API = "https://api.github.com/repos/%s/releases/latest" % REPO
+RELEASES_PAGE = "https://github.com/%s/releases" % REPO
+# Проверку версии кэшируем: GitHub API пускает без токена только 60 запросов в час.
+CHECK_TTL = 600
+NETWORK_TIMEOUT = 10
+DOWNLOAD_CHUNK = 262144
+SETUP_SUFFIX = "-setup.exe"
+APK_SUFFIX = ".apk"
+# Ключи Inno Setup: без окон и мастер сам закрывает занятые файлы.
+# Программу после тихой установки запускает запись [Run] с Check: WizardSilent.
+SETUP_ARGS = ["/SILENT", "/CLOSEAPPLICATIONS"]
+# Пауза перед стартом установщика (секунды). За это время приложение закрывает
+# окно и отпускает мьютекс GarnyDS: иначе Inno Setup по AppMutex показал бы
+# диалог «закройте приложение» прямо в тихом режиме.
+LAUNCH_DELAY = 3
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+_lock = threading.Lock()
+_log: Callable[[str], None] = lambda message: None
+_state: Dict[str, Any] = {
+    "stage": "idle",
+    "version": "",
+    "tag": "",
+    "notes": "",
+    "assetUrl": "",
+    "assetName": "",
+    "assetSize": 0,
+    "apkUrl": "",
+    "htmlUrl": RELEASES_PAGE,
+    "error": "",
+    "checkedAt": 0.0,
+    "downloaded": 0,
+    "total": 0,
+    "percent": 0.0,
+}
+_worker: Optional[threading.Thread] = None
+
+
+# --------------------------------------------------------------------------- #
+#  Вспомогательные функции
+# --------------------------------------------------------------------------- #
+def set_logger(func: Callable[[str], None]) -> None:
+    """Подключает журнал приложения (main.log) к сообщениям обновления."""
+    global _log
+    if callable(func):
+        _log = func
+
+
+def releases_page() -> str:
+    return RELEASES_PAGE
+
+
+def platform_mode() -> str:
+    """windows — установщик, apk — только ссылка, none — обновление не нужно."""
+    if os.environ.get("GARNYDS_ANDROID", "").strip() == "1":
+        return "apk"
+    return "windows" if os.name == "nt" else "none"
+
+
+def version_tuple(value: str) -> tuple:
+    """«1.5.2» → (1, 5, 2): сравнение версий без внешних библиотек."""
+    parts = []
+    for chunk in str(value or "").replace("-", ".").replace("_", ".").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:4])
+
+
+def is_newer(latest: str, current: str) -> bool:
+    return version_tuple(latest) > version_tuple(current)
+
+
+def _tag_version(tag: str) -> str:
+    """Тег релиза без префикса v: «v4.1.0» → «4.1.0» (мусор → пусто)."""
+    text = str(tag or "").strip().lstrip("vV")
+    return text if re.fullmatch(r"\d+(\.\d+)*", text) else ""
+
+
+def _fail(message: str) -> None:
+    text = str(message or "").strip() or "неизвестная ошибка"
+    _log("Обновление: %s" % text)
+    with _lock:
+        _state.update({"stage": "error", "error": text})
+
+
+def _fetch_release() -> Dict[str, Any]:
+    """Читает последний релиз GitHub и выбирает файлы установщика и APK."""
+    if not REPO:
+        raise RuntimeError("репозиторий обновлений не задан")
+    request = urllib.request.Request(
+        RELEASES_API,
+        headers={
+            "User-Agent": "%s updater" % APP_NAME,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=NETWORK_TIMEOUT) as response:
+        raw = response.read().decode("utf-8", "replace")
+    payload = json.loads(raw or "{}")
+    if not isinstance(payload, dict):
+        raise RuntimeError("ответ GitHub не разобран")
+    tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
+    version = _tag_version(tag)
+    if not version:
+        raise RuntimeError("в релизе нет номера версии")
+    asset_url = ""
+    asset_name = ""
+    asset_size = 0
+    apk_url = ""
+    for asset in payload.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        url = str(asset.get("browser_download_url") or "")
+        if not url:
+            continue
+        lower = name.lower()
+        if not asset_url and lower.endswith(SETUP_SUFFIX):
+            asset_url = url
+            asset_name = name
+            try:
+                asset_size = int(asset.get("size") or 0)
+            except (TypeError, ValueError):
+                asset_size = 0
+        elif not apk_url and lower.endswith(APK_SUFFIX):
+            apk_url = url
+    return {
+        "version": version,
+        "tag": tag,
+        "notes": str(payload.get("body") or "").strip(),
+        "assetUrl": asset_url,
+        "assetName": asset_name,
+        "assetSize": asset_size,
+        "apkUrl": apk_url,
+        "htmlUrl": str(payload.get("html_url") or RELEASES_PAGE).strip(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+#  Публичный интерфейс
+# --------------------------------------------------------------------------- #
+def status(current: str) -> Dict[str, Any]:
+    """Состояние обновления без обращения к сети — для опроса из интерфейса."""
+    with _lock:
+        data = dict(_state)
+    mode = platform_mode()
+    latest = str(data.get("version") or "").strip()
+    available = bool(latest) and is_newer(latest, current)
+    asset_url = str(data.get("assetUrl") or "")
+    apk_url = str(data.get("apkUrl") or "")
+    installable = mode == "windows" and bool(asset_url)
+    stage = str(data.get("stage") or "idle")
+    if not available and stage != "error":
+        # Обновления нет — незачем показывать «скачиваю» или «готово».
+        stage = "idle"
+    return {
+        "ok": True,
+        "mode": mode,
+        "current": str(current or ""),
+        "latest": latest,
+        "tag": str(data.get("tag") or ""),
+        "available": available,
+        "installable": installable,
+        "stage": stage,
+        "percent": int(round(float(data.get("percent") or 0))),
+        "downloaded": int(data.get("downloaded") or 0),
+        "total": int(data.get("total") or 0),
+        "error": str(data.get("error") or ""),
+        "notes": str(data.get("notes") or ""),
+        "checkedAt": float(data.get("checkedAt") or 0),
+        "htmlUrl": str(data.get("htmlUrl") or RELEASES_PAGE),
+        "assetName": str(data.get("assetName") or ""),
+        "apkUrl": apk_url,
+    }
+
+
+def check(current: str, force: bool = False) -> Dict[str, Any]:
+    """Проверяет последний релиз GitHub (кэш ``CHECK_TTL`` секунд)."""
+    with _lock:
+        checked = float(_state.get("checkedAt") or 0)
+        stage = str(_state.get("stage") or "idle")
+        busy = stage in ("downloading", "installing")
+        fresh = bool(checked) and (time.time() - checked) < CHECK_TTL
+        if busy or (fresh and not force):
+            return status(current)
+        _state["stage"] = "checking"
+    release: Dict[str, Any] = {}
+    error = ""
+    try:
+        release = _fetch_release()
+    except Exception as exc:  # noqa: BLE001 - сеть бывает недоступна
+        error = str(exc) or exc.__class__.__name__
+    with _lock:
+        if error:
+            _state.update(
+                {"stage": "error", "error": error, "checkedAt": time.time()}
+            )
+        else:
+            _state.update(
+                {
+                    "stage": "idle",
+                    "error": "",
+                    "version": str(release.get("version") or ""),
+                    "tag": str(release.get("tag") or ""),
+                    "notes": str(release.get("notes") or ""),
+                    "assetUrl": str(release.get("assetUrl") or ""),
+                    "assetName": str(release.get("assetName") or ""),
+                    "assetSize": int(release.get("assetSize") or 0),
+                    "apkUrl": str(release.get("apkUrl") or ""),
+                    "htmlUrl": str(release.get("htmlUrl") or RELEASES_PAGE),
+                    "checkedAt": time.time(),
+                }
+            )
+    if error:
+        _log("Обновление: проверка не удалась: %s" % error)
+    else:
+        _log(
+            "Обновление: последний релиз %s (установщик %s)"
+            % (release.get("version"), release.get("assetName") or "нет")
+        )
+    return status(current)
+
+
+def install(
+    current: str,
+    target_dir: Path,
+    before_install: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Скачивает установщик в фоне и запускает его.
+
+    ``before_install`` вызывается после запуска установщика: приложение
+    закрывает окно и серверы, чтобы Inno Setup заменил файлы.
+    """
+    global _worker
+    mode = platform_mode()
+    with _lock:
+        stage = str(_state.get("stage") or "idle")
+        if stage in ("downloading", "installing"):
+            return status(current)
+        asset_url = str(_state.get("assetUrl") or "")
+        asset_name = str(_state.get("assetName") or "")
+        version = str(_state.get("version") or "")
+        asset_size = int(_state.get("assetSize") or 0)
+    if mode != "windows":
+        _fail("Обновление доступно только в приложении GarnyDS для Windows")
+        return status(current)
+    if not asset_url or not is_newer(version, current):
+        # Ссылка на файл могла протухнуть — обновляем данные о релизе.
+        check(current, force=True)
+        with _lock:
+            asset_url = str(_state.get("assetUrl") or "")
+            asset_name = str(_state.get("assetName") or "")
+            version = str(_state.get("version") or "")
+            asset_size = int(_state.get("assetSize") or 0)
+    if not asset_url or not is_newer(version, current):
+        _fail("в последнем релизе нет установщика для Windows")
+        return status(current)
+    with _lock:
+        _state.update(
+            {
+                "stage": "downloading",
+                "error": "",
+                "downloaded": 0,
+                "total": asset_size,
+                "percent": 0.0,
+            }
+        )
+        _worker = threading.Thread(
+            target=_download_and_launch,
+            args=(
+                asset_url,
+                asset_name,
+                version,
+                Path(target_dir),
+                before_install,
+            ),
+            name="garnyds-updater",
+            daemon=True,
+        )
+        thread = _worker
+    thread.start()
+    return status(current)
+
+
+# --------------------------------------------------------------------------- #
+#  Загрузка и запуск установщика (фоновый поток)
+# --------------------------------------------------------------------------- #
+def _download(url: str, target: Path) -> None:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "%s updater" % APP_NAME}
+    )
+    temp = target.with_name(target.name + ".part")
+    with urllib.request.urlopen(request, timeout=NETWORK_TIMEOUT) as response:
+        try:
+            total = int(response.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        with _lock:
+            _state.update({"total": total, "downloaded": 0, "percent": 0.0})
+        done = 0
+        with temp.open("wb") as handle:
+            while True:
+                chunk = response.read(DOWNLOAD_CHUNK)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                done += len(chunk)
+                percent = (done * 100.0 / total) if total else 0.0
+                with _lock:
+                    _state.update(
+                        {"downloaded": done, "percent": round(percent, 1)}
+                    )
+    temp.replace(target)
+
+
+def _launch(path: Path) -> None:
+    """Запускает установщик отвязанным процессом через cmd с паузой LAUNCH_DELAY.
+
+    Пауза нужна, чтобы приложение успело закрыться: ждать внутри
+    ``_download_and_launch`` нельзя — этот поток завершается вместе с процессом.
+    Ждём через ``ping`` (``timeout`` требует отдельной консоли). Путь может
+    содержать пробелы, поэтому он в кавычках.
+    """
+    if os.name != "nt":
+        raise RuntimeError("установка доступна только в Windows")
+    if not path.is_file():
+        raise RuntimeError("файл установщика не найден: %s" % path)
+    command = 'cmd.exe /c ping -n %d 127.0.0.1 >nul & "%s" %s' % (
+        LAUNCH_DELAY + 1,
+        path,
+        " ".join(SETUP_ARGS),
+    )
+    subprocess.Popen(
+        command,
+        close_fds=True,
+        creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+    )
+
+
+def _download_and_launch(
+    asset_url: str,
+    asset_name: str,
+    version: str,
+    target_dir: Path,
+    before_install: Optional[Callable[[], None]],
+) -> None:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset_name or "")
+    if not name.lower().endswith(SETUP_SUFFIX):
+        name = "%s-%s%s" % (APP_NAME, version or "new", SETUP_SUFFIX)
+    target = target_dir / name
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _fail("нет доступа к папке загрузок: %s" % exc)
+        return
+    _log("Обновление: скачиваю %s" % asset_url)
+    try:
+        _download(asset_url, target)
+    except Exception as exc:  # noqa: BLE001 - сеть, диск, антивирус
+        _fail(str(exc) or exc.__class__.__name__)
+        return
+    try:
+        size = target.stat().st_size
+    except OSError:
+        size = 0
+    with _lock:
+        _state.update(
+            {
+                "stage": "ready",
+                "percent": 100.0,
+                "downloaded": size,
+                "total": size or int(_state.get("total") or 0),
+            }
+        )
+    _log("Обновление: файл готов (%s байт), запускаю установщик" % size)
+    try:
+        _launch(target)
+    except Exception as exc:  # noqa: BLE001
+        _fail(str(exc) or exc.__class__.__name__)
+        return
+    with _lock:
+        _state.update({"stage": "installing"})
+    _log(
+        "Обновление: установщик стартует через %d с, закрываю приложение"
+        % LAUNCH_DELAY
+    )
+    if before_install is None:
+        return
+    # Небольшая пауза: интерфейс успевает получить ответ «установка пошла».
+    time.sleep(0.3)
+    try:
+        before_install()
+    except Exception as exc:  # noqa: BLE001 - окно уже могло закрыться
+        _log("Обновление: приложение не закрылось: %s" % exc)

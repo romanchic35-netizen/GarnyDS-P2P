@@ -100,10 +100,26 @@ except Exception as exc:  # noqa: BLE001
     stun_server = None  # type: ignore[assignment]
     STUN_IMPORT_ERROR = str(exc)
 
+try:  # приглашения по почте: SMTP/IMAP из стандартной библиотеки
+    import email_invite
+
+    EMAIL_IMPORT_ERROR = ""
+except Exception as exc:  # noqa: BLE001
+    email_invite = None  # type: ignore[assignment]
+    EMAIL_IMPORT_ERROR = str(exc)
+
+try:  # автообновление с GitHub Releases: только стандартная библиотека
+    import updater
+
+    UPDATER_IMPORT_ERROR = ""
+except Exception as exc:  # noqa: BLE001
+    updater = None  # type: ignore[assignment]
+    UPDATER_IMPORT_ERROR = str(exc)
+
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "3.6.0"
+APP_VERSION = "4.0.0"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -505,6 +521,32 @@ def log(message: str) -> None:
         # Файл могли удалить или профиль стал недоступен — переоткроем позже.
         _log_handle = None
         _log_handle_size = 0
+
+
+# Журнал обновлений пишется в тот же main.log, что и остальные сообщения.
+if updater is not None:
+    try:
+        updater.set_logger(log)
+    except Exception as exc:  # noqa: BLE001 - журнал не критичен
+        print(f"Журнал обновлений не подключён: {exc}", file=sys.stderr)
+
+# Что сделать перед заменой файлов установщиком: окно закрывает main().
+_UPDATE_EXIT_HOOKS: List[Any] = []
+
+
+def register_update_exit(func: Any) -> None:
+    """Регистрирует закрытие окна и серверов перед установкой обновления."""
+    if callable(func) and func not in _UPDATE_EXIT_HOOKS:
+        _UPDATE_EXIT_HOOKS.append(func)
+
+
+def run_update_exit_hooks() -> None:
+    """Вызывается из фонового потока обновления после запуска установщика."""
+    for func in list(_UPDATE_EXIT_HOOKS):
+        try:
+            func()
+        except Exception as exc:  # noqa: BLE001 - приложение уже могло закрыться
+            log(f"Обновление: выход перед установкой не удался: {exc}")
 
 
 # --------------------------------------------------------------------------- #
@@ -1276,6 +1318,9 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "perf_auto": True,
     "perf_games": [],
     "perf_ignore": [],
+    # Приглашения по почте: схему и шифрование пароля приложения ведёт
+    # email_invite.py, здесь только место хранения в config.json.
+    "email": {},
 }
 
 _config_lock = threading.Lock()
@@ -2585,6 +2630,10 @@ class Room:
 
     def has_password(self) -> bool:
         return bool(self._password)
+
+    def password_now(self) -> str:
+        """Текущий пароль комнаты: нужен для письма-приглашения."""
+        return self._password
 
     def check_password(self, raw: Optional[str]) -> bool:
         """Пусто в настройках — пускаем всех, иначе сверяем без утечки по времени."""
@@ -4065,18 +4114,42 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             log(f"UPnP: ошибка закрытия при остановке сервера: {exc}")
 
+    # --------------------- Почта: приглашения друзьям ---------------------- #
+    # Сеть не трогается при старте: SMTP/IMAP подключаются только когда
+    # пользователь сохранил почту и включил поиск приглашений.
+    email_svc: Optional[Any] = None
+    if email_invite is not None:
+        email_svc = email_invite.EmailInviteService(
+            config_get=load_config,
+            config_set=save_config,
+            storage_dir=data_dir(),
+            logger=log,
+        )
+    else:
+        log(f"почта: модуль приглашений не загружен: {EMAIL_IMPORT_ERROR}")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         """Остановка сервера (uvicorn lifespan) закрывает правила на роутере."""
         try:
             # Копии браузерных загрузок не должны копиться на диске хоста.
             threading.Thread(target=cleanup_uploads, name="GarnyDS-Uploads", daemon=True).start()
+            if email_svc is not None:
+                try:
+                    email_svc.autostart()
+                except Exception as exc:  # noqa: BLE001
+                    log(f"почта: ошибка запуска поиска: {exc}")
             yield
         finally:
             for task in list(bot_tasks.values()):
                 if not task.done():
                     task.cancel()
             bot_tasks.clear()
+            if email_svc is not None:
+                try:
+                    email_svc.shutdown()
+                except Exception as exc:  # noqa: BLE001
+                    log(f"почта: ошибка остановки: {exc}")
             close_upnp_on_shutdown()
             if lan_vpn is not None:
                 try:
@@ -4156,6 +4229,53 @@ def create_app(
     async def api_version() -> JSONResponse:
         """Текущая версия и последняя доступная (для бейджа в главном меню)."""
         return JSONResponse(version_payload())
+
+    # ------------------------ Обновление приложения ------------------------ #
+    def update_module() -> Any:
+        """Модуль автообновления или 503, если он не загрузился."""
+        if updater is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Обновление недоступно: "
+                + (UPDATER_IMPORT_ERROR or "модуль не загружен"),
+            )
+        return updater
+
+    def update_download_dir() -> Path:
+        """Куда скачивается установщик: updates в каталоге данных."""
+        return data_dir() / "updates"
+
+    @app.get("/api/update/status")
+    async def api_update_status() -> JSONResponse:
+        """Состояние обновления без обращения к сети: его опрашивает интерфейс."""
+        return JSONResponse(update_module().status(APP_VERSION))
+
+    @app.post("/api/update/check")
+    async def api_update_check(request: Request) -> JSONResponse:
+        """Свежая проверка релиза GitHub (сеть — вне event loop)."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Проверять обновление может только хост"
+            )
+        module = update_module()
+        data = await run_blocking(module.check, APP_VERSION, True)
+        return JSONResponse(data)
+
+    @app.post("/api/update/install")
+    async def api_update_install(request: Request) -> JSONResponse:
+        """Скачивает установщик в фоне и запускает его после закрытия окна."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Устанавливать обновление может только хост"
+            )
+        module = update_module()
+        data = await run_blocking(
+            module.install,
+            APP_VERSION,
+            update_download_dir(),
+            run_update_exit_hooks,
+        )
+        return JSONResponse(data)
 
     @app.get("/api/perf/game-mode")
     async def api_game_mode(force: bool = False) -> JSONResponse:
@@ -4320,6 +4440,140 @@ def create_app(
         else:
             log("пароль комнаты снят: вход свободный")
         return JSONResponse({"ok": True, "password": room.has_password()})
+
+    # ------------------------ Почта: приглашения -------------------------- #
+    def email_service() -> Any:
+        """Сервис почты или 503, если модуль не загрузился (нет cryptography)."""
+        if email_svc is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Приглашения по почте недоступны: "
+                + (EMAIL_IMPORT_ERROR or "модуль не загружен"),
+            )
+        return email_svc
+
+    @app.get("/api/email/config")
+    async def api_email_config_get() -> JSONResponse:
+        """Настройки почты без пароля приложения (только флаг «есть пароль»)."""
+        return JSONResponse(email_service().public_config())
+
+    @app.post("/api/email/config")
+    async def api_email_config_post(
+        payload: Dict[str, Any], request: Request
+    ) -> JSONResponse:
+        """Сохраняет адрес, пароль приложения (шифруется) и список друзей."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Настройки почты можно менять только на компьютере хоста",
+            )
+        service = email_service()
+        try:
+            data = service.update_settings(payload if isinstance(payload, dict) else {})
+        except email_invite.EmailInviteError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=400)
+        return JSONResponse(data)
+
+    @app.post("/api/email/test")
+    async def api_email_test(request: Request) -> JSONResponse:
+        """Проверка входа на SMTP и IMAP (запросы идут вне event loop)."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Проверку почты делает только хост"
+            )
+        service = email_service()
+        try:
+            result = await run_blocking(service.test_now)
+        except email_invite.EmailInviteError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=400)
+        return JSONResponse(result)
+
+    @app.post("/api/email/send")
+    async def api_email_send(
+        payload: Dict[str, Any], request: Request
+    ) -> JSONResponse:
+        """Письмо-приглашение другу: код комнаты и пароль (если он задан)."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Приглашения отправляет только хост комнаты"
+            )
+        service = email_service()
+        body = payload if isinstance(payload, dict) else {}
+        to_email = str(body.get("to") or "").strip()
+        if not to_email:
+            return JSONResponse(
+                {"ok": False, "error": "Укажите адрес друга из списка"}, status_code=400
+            )
+        code = normalize_last_code(body.get("code")) or normalize_last_code(
+            load_config().get("last_code")
+        )
+        if not code:
+            try:
+                ip, port = room_code_target("", host_port)
+                code = room_code_state.code_for(ip, port)
+            except Exception:  # noqa: BLE001 - код выпустится при создании комнаты
+                code = ""
+        if not code:
+            return JSONResponse(
+                {"ok": False, "error": "Код комнаты ещё не готов — создайте комнату"},
+                status_code=400,
+            )
+        raw_secret = body.get("password")
+        password = room.password_now()
+        if isinstance(raw_secret, str) and raw_secret.strip():
+            password = raw_secret.strip()[:64]
+        name = clean_peer_name(body.get("name")) or str(
+            load_config().get("last_name") or ""
+        )
+        try:
+            result = await run_blocking(
+                service.send, to_email, code, password, name
+            )
+        except email_invite.EmailInviteError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=400)
+        return JSONResponse(result)
+
+    @app.post("/api/email/search/start")
+    async def api_email_search_start(request: Request) -> JSONResponse:
+        """Открывает 10-минутную сессию поиска писем-приглашений."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Поиск приглашений включает только хост"
+            )
+        service = email_service()
+        try:
+            data = service.start_search()
+        except email_invite.EmailInviteError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=400)
+        return JSONResponse(data)
+
+    @app.post("/api/email/search/resume")
+    async def api_email_search_resume(request: Request) -> JSONResponse:
+        """Продолжает уже открытую сессию (например, после звонка)."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Поиск приглашений включает только хост"
+            )
+        service = email_service()
+        try:
+            data = service.start_search(resume=True, silent=True)
+        except email_invite.EmailInviteError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=400)
+        return JSONResponse(data)
+
+    @app.post("/api/email/search/stop")
+    async def api_email_search_stop(request: Request) -> JSONResponse:
+        """Ставит поиск на паузу: время сессии при этом продолжает идти."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Поиск приглашений выключает только хост"
+            )
+        return JSONResponse(email_service().stop_search())
+
+    @app.get("/api/email/incoming")
+    async def api_email_incoming() -> JSONResponse:
+        """Найденное приглашение: выдаётся один раз, затем очередь чистится."""
+        return JSONResponse(email_service().incoming())
 
     # ------------------------------ Баны комнаты --------------------------- #
     def bans_payload() -> Dict[str, Any]:
@@ -7988,6 +8242,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                 log(f"LAN: ошибка остановки при закрытии окна: {exc}")
 
     window.events.closed += on_window_closed
+
+    # Автообновление: установщик заменяет файлы GarnyDS.exe, поэтому перед
+    # установкой приложение само закрывает окно, серверы и UPnP. Вызывается
+    # из фонового потока updater уже после запуска установщика.
+    def close_for_update() -> None:
+        log("Обновление: закрываю окно, сервер и UPnP для установки новой версии")
+        try:
+            server.should_exit = True  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            pass
+        stop_ipv6_servers()
+        shutdown_upnp("update")
+        if lan_vpn is not None:
+            try:
+                lan_vpn.shutdown("update")
+            except Exception as exc:  # noqa: BLE001
+                log(f"LAN: ошибка остановки перед обновлением: {exc}")
+        try:
+            window.destroy()
+        except Exception as exc:  # noqa: BLE001
+            log(f"Обновление: окно не закрылось: {exc}")
+
+    register_update_exit(close_for_update)
 
     try:
         webview.start(
