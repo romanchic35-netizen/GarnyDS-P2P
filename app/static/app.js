@@ -7890,6 +7890,9 @@
     state.hostId = String(
       message.hostId || (state.isHost && message.peerId ? message.peerId : "")
     );
+    // Роль в комнате известна: у гостя кнопки «Выбрать файл с ПК» нет —
+    // фильм с диска включает только хост, иначе сервер не сможет его открыть.
+    updateCinemaRoleUi();
     if (message.e2ee && !state.e2eeKey) {
       setChatStatus("Комната защищена паролем — нужен пароль для чтения чата");
     }
@@ -9445,11 +9448,19 @@
     return Date.now() < (state.cinemaApplyUntil || 0);
   }
 
+  // Фильм с диска включает только хост комнаты: сервер перекодирует файлы
+  // своего компьютера, поэтому фильм гостя всё равно не откроется. Гостю
+  // остаётся ссылка на видео — она включается у всех участников.
+  function cinemaCanPickFile() {
+    return Boolean(state.isHost) && !state.mobile;
+  }
+
   function updateCinemaRoleUi() {
     const locked = cinemaIsLockedViewer();
     // Гость, открывший комнату в браузере, фильмом не управляет: у него остаются
     // только просмотр, «На весь экран» и сворачивание кинозала.
     const guestViewer = !roomHost();
+    const canPickFile = cinemaCanPickFile();
     if (ui.cinemaSourceWrap) {
       ui.cinemaSourceWrap.hidden = guestViewer;
     }
@@ -9459,9 +9470,11 @@
     if (ui.cinemaEmpty) {
       ui.cinemaEmpty.textContent = guestViewer
         ? "Хост ещё не включил фильм — ждите начала показа."
-        : state.androidShell
-          ? "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
-          : "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм.";
+        : state.isHost
+          ? state.androidShell
+            ? "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
+            : "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
+          : "Фильм с компьютера включает только хост комнаты. Можно вставить ссылку на видео — она включится у всех участников.";
     }
     const video = ui.cinemaVideo;
     if (video) {
@@ -9480,9 +9493,13 @@
       ui.cinemaLoadBtn.hidden = locked || guestViewer;
     }
     if (ui.cinemaFileBtn) {
-      // Файл с диска выбирается только на компьютере: на телефоне кинозал
-      // работает по ссылке, а в браузерном гостевом виде кнопки нет вовсе.
-      ui.cinemaFileBtn.hidden = locked || guestViewer || state.mobile;
+      // Файл с диска выбирается только на компьютере хоста: гостю сервер
+      // файл не прочитает, а на телефоне кинозал работает по ссылке.
+      ui.cinemaFileBtn.hidden = locked || guestViewer || !canPickFile;
+      ui.cinemaFileBtn.disabled = !canPickFile;
+    }
+    if (ui.cinemaFileInput) {
+      ui.cinemaFileInput.disabled = !canPickFile;
     }
     if (ui.cinemaVolumeWrap) {
       ui.cinemaVolumeWrap.hidden = !state.cinemaSource.url;
@@ -10685,6 +10702,10 @@
   }
 
   async function registerCinemaFile(path, name) {
+    if (!cinemaCanPickFile()) {
+      showToast("Фильм с компьютера может включить только хост комнаты");
+      return false;
+    }
     setCinemaStatus("Готовлю файл к раздаче…");
     let payload = null;
     try {
@@ -10730,6 +10751,10 @@
 
   async function uploadCinemaFile(file) {
     if (!file) {
+      return false;
+    }
+    if (!cinemaCanPickFile()) {
+      showToast("Фильм с компьютера может включить только хост комнаты");
       return false;
     }
     setCinemaStatus("Готовлю файл к раздаче…");
@@ -10778,6 +10803,10 @@
   async function pickCinemaFile() {
     if (!state.inCall) {
       showToast("Кинозал доступен внутри звонка");
+      return;
+    }
+    if (!cinemaCanPickFile()) {
+      showToast("Фильм с компьютера может включить только хост комнаты");
       return;
     }
     const api = desktopApi();

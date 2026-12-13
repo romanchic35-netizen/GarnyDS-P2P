@@ -12,11 +12,14 @@
 ----------
 * :func:`find_ffmpeg` — поиск ``ffmpeg.exe`` (переменная окружения, папка
   сборки, ``tools/ffmpeg``, PATH);
-* :func:`probe_file` — разбор вывода ``ffmpeg -i``: длительность, кодеки,
-  пиксельный формат. По нему решается, можно ли копировать видеопоток без
-  перекодирования;
+* :func:`probe_file` — разбор вывода ``ffmpeg -i``: длительность, контейнер,
+  видеокодек с пиксельным форматом и звуковой кодек первой дорожки;
+* :func:`direct_play_safe` — можно ли отдать файл браузеру как есть. Прямой
+  проигрыш разрешён только для MP4/MOV с h264+yuv420p и понятным браузеру
+  звуком (AAC, MP3, Opus, Vorbis) либо для WebM с VP8/VP9/AV1. Иначе MKV с
+  AC-3 или DTS играл бы без звука: контейнер Chromium разбирает, а звук нет;
 * :func:`build_command` — команда перекодирования: ``-c:v copy`` для
-  h264/yuv420p (перекодирование не нужно) либо ``libx264`` с настройками
+  h264/yuv420p (видео можно не трогать) либо ``libx264`` с настройками
   «быстро и без задержек», звук всегда AAC stereo 48 кГц;
 * :class:`StreamManager` — учёт процессов по ``sid`` клиента: остановка
   потока зрителя не трогает потоки остальных, а при закрытии кинозала,
@@ -93,6 +96,18 @@ KNOWN_PIXEL_FORMATS = (
 # Только эти кодеки и формат безопасно копировать в MP4 без перекодирования.
 COPYABLE_CODECS = {"h264"}
 
+# Контейнеры, которые браузер открывает сам. Всё остальное (MKV, AVI, TS,
+# ASF) отдаём через ffmpeg: иначе фильм играл бы «наполовину» — видео есть,
+# а звук браузер не декодирует.
+DIRECT_CONTAINERS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}
+MATROSKA_CONTAINERS = {"matroska", "webm"}
+WEBM_VIDEO_CODECS = {"vp8", "vp9", "av1"}
+
+# Звук, который браузер декодирует сам. AC-3, E-AC-3, DTS, TrueHD, MP2 и PCM
+# он не понимает: из такого файла шло только видео, поэтому звук всегда
+# перекодируется в AAC.
+DIRECT_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis"}
+
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _VIDEO_RE = re.compile(
     r"Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?[^:]*: Video: ([A-Za-z0-9_]+)"
@@ -101,6 +116,7 @@ _AUDIO_RE = re.compile(
     r"Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?[^:]*: Audio: ([A-Za-z0-9_]+)"
 )
 _VIDEO_LINE_RE = re.compile(r"Stream #\d+:\d+.*?: Video:")
+_INPUT_RE = re.compile(r"^Input #\d+,\s*(.+?),\s*from\s", re.MULTILINE)
 
 _ffmpeg_cache_lock = threading.Lock()
 _ffmpeg_cache: Dict[str, Any] = {"value": None, "checked": False}
@@ -282,8 +298,13 @@ def parse_probe_text(text: str) -> Dict[str, Any]:
     match = _AUDIO_RE.search(body)
     if match:
         audio_codec = match.group(1).lower()
+    container = ""
+    match = _INPUT_RE.search(body)
+    if match:
+        container = match.group(1).strip().lower()
     return {
         "duration": _parse_clock(body),
+        "container": container,
         "videoCodec": video_codec,
         "pixelFormat": pixel_format,
         "audioCodec": audio_codec,
@@ -295,6 +316,51 @@ def copy_video_safe(probe: Dict[str, Any]) -> bool:
     codec = str((probe or {}).get("videoCodec") or "").lower()
     pixel = str((probe or {}).get("pixelFormat") or "").lower()
     return codec in COPYABLE_CODECS and pixel == "yuv420p"
+
+
+def copy_audio_safe(probe: Dict[str, Any]) -> bool:
+    """Декодирует ли браузер звук этого файла без перекодирования.
+
+    Пустой кодек означает, что звуковой дорожки нет вовсе: перекодировать
+    нечего, такой файл можно играть напрямую.
+    """
+    codec = str((probe or {}).get("audioCodec") or "").lower()
+    return not codec or codec in DIRECT_AUDIO_CODECS
+
+
+def container_tokens(probe: Dict[str, Any]) -> set:
+    """Форматы контейнера из строки ``Input #0, mov,mp4,…``.
+
+    ffmpeg перечисляет через запятую все расширения одного демуксера,
+    поэтому MP4 — это ``mov, mp4, m4a, 3gp, 3g2, mj2``.
+    """
+    raw = str((probe or {}).get("container") or "").lower()
+    return {token.strip() for token in raw.split(",") if token.strip()}
+
+
+def webm_direct_safe(probe: Dict[str, Any]) -> bool:
+    """WebM/MKV с VP8/VP9/AV1 браузер играет сам — ffmpeg не нужен."""
+    tokens = container_tokens(probe)
+    if not tokens or not tokens <= MATROSKA_CONTAINERS:
+        return False
+    codec = str((probe or {}).get("videoCodec") or "").lower()
+    return codec in WEBM_VIDEO_CODECS and copy_audio_safe(probe)
+
+
+def direct_play_safe(probe: Dict[str, Any]) -> bool:
+    """Можно ли отдать файл браузеру как есть, без перекодирования.
+
+    Проверяются все три условия сразу: контейнер, видеокодек и звук. Раньше
+    смотрели только видео, поэтому MKV с AC-3 или DTS играл без звука:
+    Chromium разбирал контейнер и H.264, а звуковую дорожку — нет.
+    """
+    info = probe or {}
+    if not copy_audio_safe(info):
+        return False
+    tokens = container_tokens(info)
+    if tokens and tokens <= DIRECT_CONTAINERS:
+        return copy_video_safe(info)
+    return webm_direct_safe(info)
 
 
 def _cache_key(path: Path, size: int, mtime: float) -> str:
@@ -338,10 +404,13 @@ def probe_file(
     result: Dict[str, Any] = {
         "ok": False,
         "duration": 0.0,
+        "container": "",
         "videoCodec": "",
         "pixelFormat": "",
         "audioCodec": "",
         "copyVideo": False,
+        "copyAudio": False,
+        "directPlay": False,
         "error": "",
     }
     if candidate is None or not candidate.is_file():
@@ -382,6 +451,8 @@ def probe_file(
     parsed = parse_probe_text(raw)
     result.update(parsed)
     result["copyVideo"] = copy_video_safe(parsed)
+    result["copyAudio"] = copy_audio_safe(parsed)
+    result["directPlay"] = direct_play_safe(parsed)
     if not parsed["videoCodec"]:
         result["error"] = "В файле нет видеодорожки"
         tail = "\n".join(raw.strip().splitlines()[-4:])

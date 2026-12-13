@@ -127,7 +127,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.2.2"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -6320,14 +6320,18 @@ def create_app(
     async def api_cinema_info(fileId: str = "") -> JSONResponse:
         """Параметры фильма: играть напрямую или отдать через ffmpeg.
 
-        MP4 с H.264/yuv420p браузер играет сам (``copyVideo``), остальное
-        (MKV, AVI, HEVC, AC-3, десять дорожек) требует ``transcode``.
+        MP4 с H.264/yuv420p и понятным браузеру звуком (AAC, MP3, Opus,
+        Vorbis) играет сам (``directPlay``), остальное (MKV, AVI, HEVC,
+        AC-3, DTS, десять дорожек) требует ``transcode``.
         """
         empty = {
             "ok": False,
             "available": False,
             "transcode": False,
             "copyVideo": False,
+            "copyAudio": False,
+            "directPlay": False,
+            "container": "",
             "duration": 0.0,
             "videoCodec": "",
             "pixelFormat": "",
@@ -6351,7 +6355,9 @@ def create_app(
             raise HTTPException(status_code=404, detail=note or "Файл не найден")
         probe = await run_blocking(cinema_transcode.probe_file, str(path), log)
         probe["available"] = True
-        probe["transcode"] = bool(probe.get("ok") and not probe.get("copyVideo"))
+        # Прямой проигрыш — только если браузер понимает файл целиком:
+        # контейнер, видео и звук. Иначе MKV с AC-3/DTS шёл без звука.
+        probe["transcode"] = bool(probe.get("ok") and not probe.get("directPlay"))
         return JSONResponse(probe)
 
     @app.get("/api/cinema/stream")
@@ -7011,6 +7017,12 @@ def create_app(
                     # сам сервер (/api/files/<id>/...), поэтому чужой адрес из
                     # приглашения в чат больше не попадает (отсюда были 404).
                     kind = str(message.get("kind") or "chat")[:16]
+                    # Фильм с диска включает только хост комнаты: сервер
+                    # перекодирует файлы своего компьютера, поэтому фильм гостя
+                    # всё равно не откроется — объявление отклоняем.
+                    if kind == "cinema" and not is_host:
+                        log(f"peer {peer_id}: фильм с диска гостя отклонён")
+                        continue
                     announced_hosts = room.set_hosts(peer_id, message.get("hosts"))
                     entry = room_files.announce(
                         str(message.get("fileId") or "").strip()[:64],
@@ -7060,6 +7072,19 @@ def create_app(
                     # Отправителя подставляет сервер: клиент не подделает ведущего.
                     message["from"] = peer_id
                     if message_type == "cinema_load":
+                        source = (
+                            message.get("source")
+                            if isinstance(message.get("source"), dict)
+                            else {}
+                        )
+                        if (
+                            str(source.get("provider") or "") == "room"
+                            and not is_host
+                        ):
+                            # Файл гостя лежит на его компьютере: ffmpeg сервера
+                            # его не прочитает, поэтому фильм не включаем.
+                            log(f"peer {peer_id}: фильм с диска гостя не включён")
+                            continue
                         room.set_cinema(message)
                     elif message_type == "cinema_sync":
                         room.merge_cinema_sync(message)

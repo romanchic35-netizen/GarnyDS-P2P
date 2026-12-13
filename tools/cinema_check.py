@@ -5,7 +5,9 @@
   * раздатчик файлов: /media/<id> отдаёт видео с MIME и Range (206 Partial Content);
   * сервер комнаты: /api/media/proxy?src=... пробрасывает Range-запрос;
   * WebSocket: cinema_load / cinema_sync / cinema_stop рассылаются участникам,
-    а новый участник получает текущий фильм в welcome (позднее подключение).
+    а новый участник получает текущий фильм в welcome (позднее подключение);
+  * фильм с диска включает только хост комнаты: проверяются запреты в app.js
+    (cinemaCanPickFile) и в main.py (объявление фильма и cinema_load гостя).
 
 Запуск: python tools/cinema_check.py
 """
@@ -19,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -84,6 +87,7 @@ def static_checks() -> None:
         ("/api/media/proxy", "app.js: прокси http-видео"),
         ("function resolveCinemaStream", "app.js: серверный разбор ссылки"),
         ("function updateCinemaRoleUi", "app.js: роли ведущего и зрителя"),
+        ("function cinemaCanPickFile", "app.js: фильм с диска только у хоста"),
         ("function syncCinemaSoundUi", "app.js: кнопка «Включить звук» в кинозале"),
         ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
@@ -113,6 +117,8 @@ def static_checks() -> None:
         ("CINEMA_USER_AGENT", "main.py: User-Agent для CDN"),
         ("def set_fullscreen", "main.py: нативный полный экран окна"),
         ('"cinema": room.cinema_now()', "main.py: фильм в welcome"),
+        ('if kind == "cinema" and not is_host', "main.py: фильм гостя не объявляется"),
+        ("фильм с диска гостя не включён", "main.py: cinema_load гостя отклоняется"),
     ):
         report(f"{name}: {'есть' if needle in server else 'ОТСУТСТВУЕТ'}", needle in server)
 
@@ -135,12 +141,12 @@ def wait_port(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
-def start_uvicorn(app: Any, port: int) -> Any:
+def start_uvicorn(app: Any, port: int, host: str = "127.0.0.1") -> Any:
     import uvicorn
 
     config = uvicorn.Config(
         app,
-        host="127.0.0.1",
+        host=host,
         port=port,
         log_level="warning",
         access_log=False,
@@ -152,6 +158,16 @@ def start_uvicorn(app: Any, port: int) -> Any:
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     return server
+
+
+def lan_address() -> str:
+    """Адрес этого компьютера в локальной сети: по нему гость не «хост»."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            return str(probe.getsockname()[0])
+    except OSError:
+        return ""
 
 
 def http_get(
@@ -187,7 +203,7 @@ def run_server_checks() -> None:
         registry=registry,
         share_port=share_port,
     )
-    app_server = start_uvicorn(app, app_port)
+    app_server = start_uvicorn(app, app_port, host="0.0.0.0")
 
     try:
         share_ready = wait_port(share_port)
@@ -253,6 +269,7 @@ def run_server_checks() -> None:
         )
 
         asyncio.run(ws_flow(app_port))
+        asyncio.run(ws_guest_restrictions(app_port, lan_address()))
     finally:
         for server in (app_server, share_server):
             server.should_exit = True
@@ -436,17 +453,107 @@ async def ws_flow(port: int) -> None:
         await socket.close()
 
 
+async def ws_guest_restrictions(port: int, lan: str) -> None:
+    """Гость по сети не включает фильм с диска: сервер читает только свой диск.
+
+    Проверка идёт по сетевому адресу компьютера: для сервера «хост» — это
+    подключение с localhost, поэтому такой гость получает настоящую роль гостя.
+    Если Windows не пускает соединение по LAN (брандмауэр), проверка
+    пропускается, а не падает.
+    """
+    import websockets
+
+    if not lan or lan.startswith("127."):
+        report("фильм гостя: сетевой адрес не найден, проверка пропущена", None)
+        return
+
+    local = f"ws://127.0.0.1:{port}/ws"
+    remote = f"ws://{lan}:{port}/ws"
+    host = await websockets.connect(f"{local}?name=%D0%A5%D0%BE%D1%81%D1%82")
+    welcome_host = json.loads(await asyncio.wait_for(host.recv(), timeout=10))
+    guest = None
+    try:
+        try:
+            guest = await asyncio.wait_for(websockets.connect(remote), timeout=6)
+        except (OSError, asyncio.TimeoutError) as exc:  # noqa: BLE001
+            report(f"фильм гостя: {lan} недоступен ({exc}), проверка пропущена", None)
+            return
+        welcome_guest = json.loads(await asyncio.wait_for(guest.recv(), timeout=10))
+        report(
+            "гость по сети не считается хостом",
+            welcome_guest.get("type") == "welcome"
+            and welcome_guest.get("isHost") is False,
+        )
+
+        local_file = {
+            "kind": "video",
+            "provider": "room",
+            "fileId": "abcdef1234567890",
+            "url": "/api/files/abcdef1234567890/stream",
+            "title": "Фильм гостя",
+        }
+        await guest.send(
+            json.dumps(
+                {
+                    "type": "cinema_load",
+                    "source": local_file,
+                    "time": 0.0,
+                    "paused": False,
+                }
+            )
+        )
+        report(
+            "фильм с диска гостя не включается",
+            await recv_type(host, "cinema_load", timeout=1.5) is None,
+        )
+
+        stream = {
+            "kind": "video",
+            "provider": "internet",
+            "url": "http://127.0.0.1:9/stream.mp4",
+            "title": "Интернет-поток гостя",
+        }
+        await guest.send(
+            json.dumps(
+                {
+                    "type": "cinema_load",
+                    "source": stream,
+                    "time": 0.0,
+                    "paused": False,
+                }
+            )
+        )
+        loaded = await recv_type(host, "cinema_load", timeout=6.0)
+        report(
+            "ссылку на видео гость по-прежнему включает",
+            bool(loaded)
+            and loaded.get("source", {}).get("provider") == "internet"
+            and loaded.get("from") == welcome_guest.get("peerId")
+            and welcome_host.get("type") == "welcome",
+        )
+    finally:
+        if guest is not None:
+            await guest.close()
+        await host.close()
+
+
 # ---------------------------------- итог ---------------------------------- #
 def main() -> int:
     report("=== Проверка «Кинозала» GarnyDS ===")
-    static_checks()
-    run_server_checks()
-    summary = "все проверки пройдены" if not FAILED else f"ошибок: {FAILED}"
-    report(f"=== ИТОГ: {summary} ===", FAILED == 0)
     try:
-        OUT.write_text("\n".join(REPORT) + "\n", encoding="utf-8")
-    except OSError:
-        pass
+        static_checks()
+        run_server_checks()
+    except Exception as exc:  # noqa: BLE001
+        # Проверка не должна терять отчёт: печатаем причину и всё равно пишем итог.
+        report(f"проверка прервана ошибкой: {exc}", False)
+        traceback.print_exc()
+    finally:
+        summary = "все проверки пройдены" if not FAILED else f"ошибок: {FAILED}"
+        report(f"=== ИТОГ: {summary} ===", FAILED == 0)
+        try:
+            OUT.write_text("\n".join(REPORT) + "\n", encoding="utf-8")
+        except OSError:
+            pass
     return 0 if FAILED == 0 else 1
 
 
