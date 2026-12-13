@@ -197,6 +197,70 @@ async def check_ui(page: Page) -> None:
         == "Проверка",
     )
 
+    # Автозапуск со звуком запрещён: Chromium и WebView2 внутри приложения
+    # разрешают play() со звуком только сразу после действия пользователя.
+    # Кинозал обязан показать кнопку «Включить звук» и не обнулять громкость.
+    await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " if (!window.__garnyRealPlay) { window.__garnyRealPlay = v.play.bind(v); }"
+        " v.play = () => Promise.reject("
+        "   Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));"
+        " window.GarnyDS.state.cinemaVolume = 0.7;"
+        " window.GarnyDS.state.cinemaSource = {"
+        "   kind: 'video', provider: 'local', fileId: '',"
+        "   url: 'http://127.0.0.1:8001/movie.mp4', link: '', localUrl: '',"
+        "   title: 'Проверка', transcode: false, duration: 0 };"
+        " window.GarnyDS.tryPlayRemote(v);"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.7)
+    blocked = await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " const button = document.getElementById('cinema-sound-btn');"
+        " return { hidden: button.hidden, blocked: window.GarnyDS.cinemaSoundBlocked(),"
+        "   volume: window.GarnyDS.state.cinemaVolume, muted: v.muted,"
+        "   slider: document.getElementById('cinema-volume').value };"
+        "})()"
+    ) or {}
+    report(
+        "автозапуск без звука: кнопка видна, громкость цела "
+        "(muted=%s, volume=%s, slider=%s)"
+        % (blocked.get("muted"), blocked.get("volume"), blocked.get("slider")),
+        blocked.get("hidden") is False
+        and blocked.get("blocked") is True
+        and blocked.get("muted") is True
+        and abs(float(blocked.get("volume") or 0) - 0.7) < 0.01
+        and abs(float(blocked.get("slider") or 0) - 0.7) < 0.01,
+    )
+    await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " if (window.__garnyRealPlay) { v.play = window.__garnyRealPlay; }"
+        " document.getElementById('cinema-sound-btn').click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.6)
+    enabled = await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " return { muted: v.muted, volume: v.volume,"
+        "   hidden: document.getElementById('cinema-sound-btn').hidden,"
+        "   blocked: window.GarnyDS.cinemaSoundBlocked() };"
+        "})()"
+    ) or {}
+    report(
+        "клик по кнопке вернул звук (muted=%s, volume=%s)"
+        % (enabled.get("muted"), enabled.get("volume")),
+        enabled.get("muted") is False
+        and abs(float(enabled.get("volume") or 0) - 0.7) < 0.01
+        and enabled.get("hidden") is True
+        and enabled.get("blocked") is False,
+    )
+
     await page.eval(
         "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', bubbles: true})); true"
     )

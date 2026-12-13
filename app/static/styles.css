@@ -5186,6 +5186,16 @@ button.cvet-card.is-playable:hover {
   flex-wrap: wrap;
 }
 
+/* Мини-окно (Picture-in-Picture): кнопка в шапке кинозала. */
+#cinema-pip-btn[hidden] {
+  display: none !important;
+}
+
+#cinema-pip-btn.is-active {
+  background: rgba(var(--accent-rgb), 0.22);
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
 .cinema-now {
   max-width: 320px;
   padding: 5px 10px;
@@ -5417,6 +5427,49 @@ body.is-guest-view .cinema-now {
 .cinema-flash.is-visible {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+/* Кнопка «Включить звук». Chromium и WebView2 разрешают воспроизведение со
+   звуком только сразу после действия пользователя: если фильм включил ведущий,
+   поток стартует беззвучно, и без этой кнопки звук не вернуть. */
+.cinema-sound-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: linear-gradient(135deg, var(--accent), #3f8cff);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.cinema-sound-btn .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.cinema-sound-btn:hover {
+  filter: brightness(1.08);
+}
+
+.cinema-sound-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.75);
+  outline-offset: 2px;
+}
+
+.cinema-sound-btn[hidden] {
+  display: none !important;
 }
 
 .cinema-foot {
@@ -5711,6 +5764,22 @@ body.is-cinema-fullscreen .chat-panel {
 body.is-guest-view #card-host,
 body.is-guest-view #net-memo {
   display: none;
+}
+
+/* Гостю в браузере почта и обновления не нужны: кнопки шапки, кнопка поиска
+   приглашений на главном экране и обе модалки скрыты целиком. */
+body.is-guest-view #mail-top-btn,
+body.is-guest-view #update-btn,
+body.is-guest-view #email-search-home-btn,
+body.is-guest-view #email-settings-modal,
+body.is-guest-view #update-modal {
+  display: none !important;
+}
+
+/* Кнопка «Друзья» в нижней панели комнаты нужна только хосту: гость
+   подключился к чужой комнате и рассылать приглашения не должен. */
+body.is-room-guest #email-invite-room-btn {
+  display: none !important;
 }
 
 body.is-guest-view .home-wrap {

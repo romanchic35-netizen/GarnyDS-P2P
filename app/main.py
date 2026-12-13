@@ -127,7 +127,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.1.1"
+APP_VERSION = "4.2.0"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -328,10 +328,10 @@ UPLOADS_MAX_AGE = 24 * 60 * 60
 # свободного места (что меньше), поэтому 413 приходит только при реальной
 # нехватке.
 UPLOAD_FREE_RESERVE = 64 * 1024 * 1024
-# Перетаскивание в окно ограничено 512 МБ: файл копируется на диск хоста, и
-# случайно перетащенный образ игры (десятки гигабайт) надолго занимал диск и
-# рвал отправку. Скрепка в чате лимита не имеет — файл раздаётся с диска
-# участника и на сервере не копируется.
+# Предел 512 МБ относится только к запасному пути через браузер
+# (/api/files/upload): там файл копируется в uploads, и такой размер ещё
+# помещается на диск хоста. В окне программы перетащенные файлы регистрируются
+# по исходному пути на диске (/api/files/register) и лимита не имеют.
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 # Сколько ждём ответа от компьютера участника при проксировании его файла.
 # Адреса проверяются параллельно, поэтому таймаут — общий на весь перебор:
@@ -5260,7 +5260,7 @@ def create_app(
             raise HTTPException(status_code=500, detail=f"Нет доступа: {exc}") from exc
         safe_name = clean_file_name(name or "file")
         target = target_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-        # Перетаскивание в окне программы копирует файл в data_dir/uploads,
+        # Запасной путь для браузера: файл копируется в data_dir/uploads,
         # поэтому перед приёмом проверяем свободное место: иначе диск можно
         # заполнить целиком и приложение перестанет работать.
         try:
@@ -5271,15 +5271,16 @@ def create_app(
             expected = max(0, int(request.headers.get("content-length") or 0))
         except (TypeError, ValueError):
             expected = 0
-        # Перетаскивание в окно — только до 512 МБ: копия такого файла ещё
-        # помещается на диск хоста, а многогигабайтные перетаскивания рвали
-        # отправку. Скрепка в чате лимита не имеет.
+        # Браузерная отправка — только до 512 МБ: копия такого файла ещё
+        # помещается на диск хоста. В окне программы перетаскивание идёт по
+        # исходному пути и лимита не имеет.
         if expected > MAX_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=413,
                 detail=(
-                    "Файл %s больше 512 МБ — перетаскивать такие нельзя. "
-                    "Выберите файл через скрепку в чате." % human_size(expected)
+                    "Файл %s больше 512 МБ — через браузер такие не отправляются. "
+                    "В окне программы перетащите его ещё раз или выберите через "
+                    "скрепку в чате." % human_size(expected)
                 ),
             )
         if free_space and expected + upload_free_reserve(free_space) > free_space:
@@ -5301,8 +5302,8 @@ def create_app(
                         raise HTTPException(
                             status_code=413,
                             detail=(
-                                "Файл больше 512 МБ — перетаскивание отменено. "
-                                "Выберите файл через скрепку в чате."
+                                "Файл больше 512 МБ — браузерная отправка отменена. "
+                                "В окне программы перетащите файл ещё раз."
                             ),
                         )
                     if free_space and written + upload_free_reserve(free_space) > free_space:
@@ -7974,6 +7975,12 @@ def _first_path(value: Any) -> str:
     return ""
 
 
+# Пути последнего перетаскивания живут в буфере не дольше 3 секунд: JS
+# забирает их сразу после события drop, а старые пути не должны попасть
+# в следующую отправку.
+DROP_PATHS_TTL = 3.0
+
+
 class DesktopApi:
     """JS-мост окна: системный диалог выбора файла и скачивание по ссылке."""
 
@@ -7981,6 +7988,12 @@ class DesktopApi:
         self._downloads = downloads or (data_dir() / "downloads")
         self._lock = threading.Lock()
         self._fullscreen = False
+        # Реальные пути файлов из нативного drop окна pywebview. Буфер
+        # заполняет обработчик DOM-события, а JS забирает его через
+        # consume_dropped_paths(), поэтому доступ закрыт отдельным замком.
+        self._dropped_paths: List[str] = []
+        self._dropped_at: float = 0.0
+        self._drop_lock = threading.Lock()
 
     def toggle_fullscreen(self) -> bool:
         """Переключает полноэкранный режим окна Windows (без рамки и панели задач).
@@ -8032,6 +8045,44 @@ class DesktopApi:
         self._fullscreen = desired
         log(f"set_fullscreen: {'полный экран' if desired else 'обычное окно'}")
         return self._fullscreen
+
+    def remember_dropped_paths(self, paths: List[str]) -> int:
+        """Запоминает реальные пути файлов из нативного drop окна pywebview.
+
+        Вызывается из обработчика DOM-события ``drop`` (см. ``main``), а не из
+        JS. Пустые пути и дубликаты отбрасываются, буфер заменяется целиком:
+        перетаскивание всегда относится к последнему событию.
+        """
+        cleaned: List[str] = []
+        for item in paths or []:
+            value = str(item or "").strip()
+            if value and value not in cleaned:
+                cleaned.append(value)
+        if not cleaned:
+            return 0
+        with self._drop_lock:
+            self._dropped_paths = cleaned
+            self._dropped_at = time.monotonic()
+        log(f"drop: запомнено путей {len(cleaned)}")
+        return len(cleaned)
+
+    def consume_dropped_paths(self) -> List[str]:
+        """Отдаёт пути последнего drop (не старше 3 секунд) и очищает буфер.
+
+        Вызывается из JS через ``window.pywebview.api.consume_dropped_paths()``.
+        Пустой список означает обычный браузер, смартфон или старый pywebview —
+        тогда файл отправляется прежним путём через /api/files/upload.
+        """
+        with self._drop_lock:
+            fresh = bool(self._dropped_paths) and (
+                time.monotonic() - self._dropped_at
+            ) <= DROP_PATHS_TTL
+            paths = list(self._dropped_paths) if fresh else []
+            self._dropped_paths = []
+            self._dropped_at = 0.0
+        if paths:
+            log(f"drop: отдано путей {len(paths)}")
+        return paths
 
     def pick_file(self) -> str:
         """Открывает системный диалог и возвращает реальный путь к файлу."""
@@ -8538,6 +8589,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         confirm_close=False,
         js_api=api,
     )
+
+    def on_dom_drop(event: Dict[str, Any]) -> None:
+        """Нативный drop pywebview: реальные пути файлов с диска (WebView2)."""
+        try:
+            transfer = (event or {}).get("dataTransfer") or {}
+            paths: List[str] = []
+            for item in transfer.get("files") or []:
+                if not isinstance(item, dict):
+                    continue
+                value = str(item.get("pywebviewFullPath") or "").strip()
+                if value:
+                    paths.append(value)
+            api.remember_dropped_paths(paths)
+        except Exception as exc:  # noqa: BLE001
+            log(f"drop: не удалось прочитать пути ({exc})")
+
+    def attach_dom_drop() -> None:
+        """Подписка на drop в DOM: реальные пути перетащенных файлов.
+
+        Слушатель нужен pywebview, чтобы WebView2 прислал пути файлов
+        (``pywebviewFullPath``): без него файлы приходят только как File без
+        пути, и пришлось бы копировать их в uploads. В старых версиях pywebview
+        модуля ``webview.dom`` нет — тогда окно работает по-прежнему.
+        """
+        try:
+            from webview.dom import DOMEventHandler
+        except Exception as exc:  # noqa: BLE001
+            log(f"drop: DOM-события недоступны ({exc})")
+            return
+        try:
+            window.dom.document.events.drop += DOMEventHandler(
+                on_dom_drop, prevent_default=False, stop_propagation=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            log(f"drop: подписка не удалась ({exc})")
+            return
+        log("drop: реальные пути файлов с диска включены")
+
+    window.events.loaded += attach_dom_drop
+
     # Разрешения камеры/микрофона и штатный диалог выбора источника экрана
     # выдаём после загрузки страницы, когда CoreWebView2 уже создан.
     def bootstrap_media() -> None:

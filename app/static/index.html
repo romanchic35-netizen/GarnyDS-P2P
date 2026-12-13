@@ -180,6 +180,10 @@
       <path d="M20 9h-5V4"></path>
       <path d="M4 15h5v5"></path>
     </symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+      <rect x="12" y="11" width="6" height="5" rx="1"></rect>
+    </symbol>
     <symbol id="i-files" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
     </symbol>
@@ -623,6 +627,10 @@
                   <svg class="icon"><use href="#i-expand"></use></svg>
                   <span id="cinema-fullscreen-label">На весь экран</span>
                 </button>
+                <button id="cinema-pip-btn" class="btn ghost tiny" type="button" title="Картинка в картинке (P)" hidden>
+                  <svg class="icon"><use href="#i-pip"></use></svg>
+                  <span>Мини-окно</span>
+                </button>
                 <button id="cinema-close-btn" class="btn ghost tiny" type="button" title="Свернуть кинозал (Esc)">
                   <svg class="icon"><use href="#i-collapse"></use></svg>
                   <span>Свернуть</span>
@@ -670,6 +678,10 @@
                 </div>
               </div>
               <div id="cinema-flash" class="cinema-flash" aria-live="polite"></div>
+              <button id="cinema-sound-btn" class="cinema-sound-btn" type="button" hidden>
+                <svg class="icon"><use href="#i-volume"></use></svg>
+                <span>Включить звук</span>
+              </button>
             </div>
             <footer class="cinema-foot">
               <span id="cinema-status">Пауза, запуск и перемотка синхронизируются у всех участников.</span>
@@ -1263,7 +1275,7 @@
       <div class="drop-zone-card">
         <svg class="icon"><use href="#i-files"></use></svg>
         <span class="drop-zone-title">Отпустите файлы — отправлю в чат</span>
-        <span class="drop-zone-hint" id="chat-drop-hint">До 5 файлов, до 512 МБ каждый</span>
+        <span class="drop-zone-hint" id="chat-drop-hint">До 5 файлов, до 512 МБ каждый (в окне программы без предела)</span>
       </div>
     </div>
 

@@ -82,6 +82,10 @@ MAX_SEEN_UIDS = 300
 FETCH_LIMIT = 25
 NETWORK_TIMEOUT = 20.0
 LAST_CHECK_FILE = "last_checked.json"
+# Ключ установки Android: PID/MAC и имя хоста там меняются (Wi-Fi ↔ 4G),
+# поэтому идентификатор устройства хранится в постоянной папке приложения.
+DEVICE_KEY_FILE = ".device_key"
+DEVICE_KEY_LEN = 32
 KEY_PURPOSE = "email-invite-v1"
 # Резервный формат Android: «py1:» + urlsafe_b64(nonce | шифртекст | HMAC).
 FALLBACK_PREFIX = "py1:"
@@ -268,8 +272,118 @@ def friend_emails(settings: Dict[str, Any]) -> List[str]:
 # --------------------------------------------------------------------------- #
 #  Шифрование пароля приложения (ключ привязан к компьютеру)
 # --------------------------------------------------------------------------- #
+def _android_sandbox_root() -> str:
+    """Постоянный корень песочницы пакета Android из пути к этому файлу.
+
+    Chaquopy кладёт исходники в ``/data/user/0/<пакет>/files/...`` (или
+    ``/data/data/<пакет>/...``), поэтому путь к пакету одинаков при каждом
+    запуске и не зависит от сети.
+    """
+    try:
+        parts = Path(os.path.abspath(__file__)).parts
+    except Exception:  # noqa: BLE001 - путь недоступен
+        return ""
+    for index in range(len(parts) - 2):
+        if parts[index] != "data":
+            continue
+        if parts[index + 1] == "user" and len(parts) > index + 3:
+            return str(Path(*parts[: index + 4]))
+        if parts[index + 1] == "data" and len(parts) > index + 2:
+            return str(Path(*parts[: index + 3]))
+    return ""
+
+
+def _android_key_dirs() -> List[Path]:
+    """Постоянные папки приложения Android для файла .device_key."""
+    raw: List[str] = []
+    for name in ("ANDROID_PRIVATE", "GARNYDS_DATA_DIR", "HOME"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            raw.append(value)
+    root = _android_sandbox_root()
+    if root:
+        raw.append(os.path.join(root, "files"))
+        raw.append(root)
+    folders: List[Path] = []
+    seen = set()
+    for item in raw:
+        try:
+            folder = Path(item)
+        except Exception:  # noqa: BLE001 - некорректный путь
+            continue
+        if not folder.is_absolute():
+            continue
+        key = str(folder)
+        if key in seen:
+            continue
+        seen.add(key)
+        folders.append(folder)
+    return folders
+
+
+def _read_device_key(path: Path) -> str:
+    """Читает сохранённый ключ установки (пустая строка, если его нет)."""
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return ""
+    if len(text) != DEVICE_KEY_LEN:
+        return ""
+    if any(ch not in "0123456789abcdef" for ch in text):
+        return ""
+    return text
+
+
+def _store_device_key(path: Path, value: str) -> str:
+    """Пишет ключ установки; возвращает ключ с диска (свой или уже имевшийся)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        with open(path, "x", encoding="ascii") as handle:
+            handle.write(value)
+    except FileExistsError:
+        saved = _read_device_key(path)
+        if saved:
+            return saved
+        try:  # повреждённый файл заменяем новым ключом
+            path.unlink()
+            with open(path, "x", encoding="ascii") as handle:
+                handle.write(value)
+        except OSError:
+            return ""
+    except OSError:
+        return ""
+    try:  # ключ не должен читаться другими приложениями
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return value
+
+
+def _android_device_id() -> str:
+    """Идентификатор установки Android, не зависящий от MAC и имени сети.
+
+    При первом обращении генерируется uuid4 и сохраняется в .device_key в
+    постоянной папке приложения; дальше читается оттуда. Если запись
+    невозможна, ключом служит стабильный путь песочницы пакета.
+    """
+    folders = _android_key_dirs()
+    for folder in folders:
+        saved = _read_device_key(folder / DEVICE_KEY_FILE)
+        if saved:
+            return "android|" + saved
+    generated = uuid.uuid4().hex
+    for folder in folders:
+        stored = _store_device_key(folder / DEVICE_KEY_FILE, generated)
+        if stored:
+            return "android|" + stored
+    return "android-root|" + (_android_sandbox_root() or "garnyds")
+
+
 def machine_id() -> str:
-    """Идентификатор компьютера: MachineGuid, иначе MAC-адрес и имя хоста."""
+    """Идентификатор компьютера: MachineGuid, ключ установки Android, MAC и хост."""
     if winreg is not None:
         try:
             key = winreg.OpenKey(
@@ -283,6 +397,10 @@ def machine_id() -> str:
                 winreg.CloseKey(key)
         except OSError:
             pass
+    # Android: MAC-адрес (uuid.getnode) и socket.gethostname() меняются при
+    # переключении Wi-Fi/4G, поэтому берём ключ установки из постоянной папки.
+    if _IS_ANDROID:
+        return _android_device_id()
     try:
         node = "%012x" % uuid.getnode()
     except Exception:  # noqa: BLE001 - идентификатор не критичен
@@ -634,19 +752,31 @@ def message_text(message: email.message.Message) -> str:
 
 
 def internaldate(header: bytes, message: email.message.Message) -> Optional[datetime]:
-    """Дата получения письма: INTERNALDATE сервера, иначе заголовок Date."""
+    """Дата получения письма: INTERNALDATE сервера, иначе заголовок Date.
+
+    Время всегда с часовым поясом: раньше наивный ``datetime`` сравнивался с
+    ``datetime.now(timezone.utc)``, вызов падал с ``TypeError``, и письмо
+    молча пропускалось (его UID при этом попадал в кэш обработанных).
+    """
+    value: Optional[datetime] = None
     match = INTERNALDATE_RE.search(header or b"")
     if match:
         try:
-            return email.utils.parsedate_to_datetime(
+            value = email.utils.parsedate_to_datetime(
                 match.group(1).decode("ascii", "replace")
             )
         except (TypeError, ValueError, IndexError):
-            pass
-    try:
-        return email.utils.parsedate_to_datetime(str(message.get("Date") or ""))
-    except (TypeError, ValueError):
+            value = None
+    if value is None:
+        try:
+            value = email.utils.parsedate_to_datetime(str(message.get("Date") or ""))
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(value, datetime):
         return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def clean_invite_password(value: str) -> str:
@@ -876,14 +1006,20 @@ def _folder_from_list_line(line: str) -> str:
     return re.sub(r"\\(.)", r"\1", name).strip()
 
 
+# Стандартные имена папки спама: флаг \\Junk есть не у всех серверов, а
+# Mail.ru отдаёт имя в mUTF-7 ("&BCEEPwQwBDw-" — это «Спам»).
+JUNK_FOLDER_NAMES = ("Spam", "Junk", "&BCEEPwQwBDw-", "[Gmail]/Spam")
+
+
 def junk_folder_name(mailbox: imaplib.IMAP4) -> str:
-    """Папка «Спам»: ищем флаг \\Junk в ответе LIST (Gmail, Mail.ru, Яндекс)."""
+    """Папка «Спам»: сначала флаг \\Junk в ответе LIST, затем известные имена."""
     try:
         status, data = mailbox.list()
     except Exception:  # noqa: BLE001 - список папок не критичен
         return ""
     if status != "OK" or not data:
         return ""
+    names: List[str] = []
     for item in data:
         if not item:
             continue
@@ -893,11 +1029,18 @@ def junk_folder_name(mailbox: imaplib.IMAP4) -> str:
             end = line.find(")")
             if end > 0:
                 flags = line[1:end]
-        if "\\JUNK" not in flags.upper():
-            continue
         name = _folder_from_list_line(line)
-        if name:
+        if not name:
+            continue
+        if "\\JUNK" in flags.upper():
             return name
+        names.append(name)
+    # Сервер не пометил спам флагом \\Junk: ищем стандартное имя папки.
+    lowered = {name.casefold(): name for name in names}
+    for candidate in JUNK_FOLDER_NAMES:
+        found = lowered.get(candidate.casefold())
+        if found:
+            return found
     return ""
 
 
@@ -932,7 +1075,9 @@ def _scan_folder(
     if isinstance(raw, tuple):
         raw = raw[0]
     listing = raw.decode("ascii", "ignore") if isinstance(raw, bytes) else str(raw or "")
-    uids = [item for item in listing.split() if item]
+    # UID — числа: сортировка строками поставила бы «9» после «10», и срез
+    # uids[-FETCH_LIMIT:] взял бы не самые свежие письма.
+    uids = sorted([item for item in listing.split() if item.isdigit()], key=int)
     known = cache.known(uidvalidity)
     fresh = [uid for uid in uids[-FETCH_LIMIT:] if uid not in known]
     handled: List[str] = []
@@ -951,13 +1096,14 @@ def _scan_folder(
                 break
         if not body:
             continue
-        # Письмо прочитано — запоминаем UID даже если оно старое или чужое,
-        # иначе один и тот же мусор будет разбираться на каждом опросе.
-        handled.append(uid)
         try:
             message = email.message_from_bytes(body, policy=email.policy.default)
         except Exception:  # noqa: BLE001 - битое письмо пропускаем
             continue
+        # Письмо разобрано — только теперь запоминаем UID (старое или чужое
+        # письмо тоже, иначе оно разбирается на каждом опросе). При сбое
+        # декодирования UID не запоминается: письмо проверим ещё раз.
+        handled.append(uid)
         # Из ящика убираем только письма-приглашения GarnyDS от друзей и
         # только в режиме auto: в notify письмо остаётся у пользователя.
         letter = is_invite_letter(message, allowed)
@@ -965,7 +1111,12 @@ def _scan_folder(
             to_delete.append(uid)
         received = internaldate(header, message)
         if received is None:
-            continue
+            if letter:
+                # Письмо от друга из белого списка, но заголовок даты потерян:
+                # считаем его свежим, иначе приглашение пропадёт молча.
+                received = moment
+            else:
+                continue
         try:
             age = (moment - received).total_seconds()
         except TypeError:
@@ -1126,15 +1277,15 @@ class EmailInviteService:
                 thread.join(timeout=2.5)
 
     def autostart(self) -> None:
-        """После запуска приложения: включённый поиск стартует сразу."""
+        """После запуска приложения поиск ждёт кнопки «Искать приглашение»."""
         settings = self._read_settings()
         if not settings["incoming"]["enabled"]:
             return
         if not self._configured(settings):
             return
-        # Поток запускает start_search() — здесь только открываем сессию.
-        self.start_search(resume=False, silent=True)
-        self._log("почта: поиск приглашений включён (10 минут)")
+        # Автозапуска нет: при открытии программы сессия не открывается.
+        # Поток опроса поднимет start_search() по нажатию кнопки на главной.
+        self._log("почта: поиск приглашений ждёт кнопки «Искать приглашение»")
 
     def _worker(self) -> None:
         while True:
@@ -1199,8 +1350,14 @@ class EmailInviteService:
             self._next_poll = time.time() + POLL_INTERVAL
             if self._status == "error":
                 self._status = "searching"
-            if invites and self._invite is None:
-                self._invite = invites[0]
+            if invites:
+                if self._invite is None:
+                    self._invite = invites[0]
+                # Приглашение получено: фоновый опрос больше не нужен —
+                # сессия закрывается сразу, кнопка на главной возвращается
+                # в состояние «Искать приглашение».
+                self._status = "idle"
+                self._deadline = 0.0
         if invites:
             self._log(
                 "почта: приглашение от %s (код комнаты получен)"

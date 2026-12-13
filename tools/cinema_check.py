@@ -66,6 +66,7 @@ def static_checks() -> None:
         ("cinema-stop-btn", "index.html: кнопка «Завершить просмотр»"),
         ("cinema-file-input", "index.html: выбор файла с ПК"),
         ("cinema-waiting", "index.html: экран ожидания потока"),
+        ("cinema-sound-btn", "index.html: кнопка «Включить звук»"),
         ("cinema-volume", "index.html: громкость фильма"),
         ("/static/vendor/hls/hls.min.js", "index.html: локальный hls.js"),
     ):
@@ -83,6 +84,8 @@ def static_checks() -> None:
         ("/api/media/proxy", "app.js: прокси http-видео"),
         ("function resolveCinemaStream", "app.js: серверный разбор ссылки"),
         ("function updateCinemaRoleUi", "app.js: роли ведущего и зрителя"),
+        ("function syncCinemaSoundUi", "app.js: кнопка «Включить звук» в кинозале"),
+        ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
         ("function startCinemaHeartbeat", "app.js: heartbeat ведущего"),
         ("set_fullscreen", "app.js: нативный полный экран окна"),
@@ -94,6 +97,7 @@ def static_checks() -> None:
     report("styles.css: .cinema-panel.is-fullscreen",
            ".cinema-panel.is-fullscreen" in css)
     report("styles.css: .cinema-flash", ".cinema-flash" in css)
+    report("styles.css: .cinema-sound-btn", ".cinema-sound-btn" in css)
     report("styles.css: .cinema-waiting", ".cinema-waiting" in css)
     report("styles.css: body.is-cinema-fullscreen", "body.is-cinema-fullscreen" in css)
 

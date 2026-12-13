@@ -213,12 +213,14 @@
     cinemaCloseBtn: $("cinema-close-btn"),
     cinemaFullscreenBtn: $("cinema-fullscreen-btn"),
     cinemaFullscreenLabel: $("cinema-fullscreen-label"),
+    cinemaPipBtn: $("cinema-pip-btn"),
     cinemaUrlInput: $("cinema-url-input"),
     cinemaLoadBtn: $("cinema-load-btn"),
     cinemaStopBtn: $("cinema-stop-btn"),
     cinemaFileBtn: $("cinema-file-btn"),
     cinemaFileInput: $("cinema-file-input"),
     cinemaVideo: $("cinema-video"),
+    cinemaSoundBtn: $("cinema-sound-btn"),
     cinemaEmpty: $("cinema-empty"),
     cinemaFlash: $("cinema-flash"),
     cinemaStatus: $("cinema-status"),
@@ -484,6 +486,10 @@
     cinemaLeaderName: "",
     cinemaApplyUntil: 0,
     cinemaVolume: 1,
+    // Автозапуск со звуком заблокирован браузером (WebView2 в приложении тоже):
+    // показываем кнопку «Включить звук», громкость зрителя при этом не трогаем.
+    cinemaSoundBlocked: false,
+    cinemaSoundWatch: false,
     guestView: false,
     // Экономия ресурсов: auto — следить за играми, manual — включено вручную,
     // active — режим реально работает сейчас.
@@ -586,6 +592,8 @@
       document.body.classList.toggle("is-room-host", host);
       document.body.classList.toggle("is-room-guest", !host);
     }
+    // Кнопка «Друзья» зависит от роли в комнате, а не только от окна.
+    syncEmailRoomButton();
     if (host) {
       return;
     }
@@ -937,7 +945,8 @@
     "Выберите игру и создайте стол — свободные места займут боты.":
       "Pick a game and create a table — bots take the free seats.",
     "Отпустите файлы — отправлю в чат": "Drop the files — they will go to the chat",
-    "До 5 файлов, до 512 МБ каждый": "Up to 5 files, up to 512 MB each",
+    "До 5 файлов, до 512 МБ каждый (в окне программы без предела)":
+      "Up to 5 files, up to 512 MB each (no limit in the desktop app)",
     "Доступ к камере и микрофону": "Camera and microphone access",
     "Повторить": "Retry",
     "Продолжить без устройств": "Continue without devices",
@@ -3091,8 +3100,11 @@
       }
       state.version = await response.json();
       renderVersion(state.version);
-      // Заодно узнаём, не вышла ли новая версия приложения.
-      refreshUpdateStatus();
+      // Заодно узнаём, не вышла ли новая версия приложения. Браузерному
+      // гостю обновления хоста не нужны — статус не запрашиваем.
+      if (!state.guestView) {
+        refreshUpdateStatus();
+      }
       return state.version;
     } catch (error) {
       state.version = null;
@@ -3287,6 +3299,10 @@
   }
 
   function updatePollNeeded() {
+    // Браузерный гость не проверяет обновления: опрос не запускаем.
+    if (state.guestView) {
+      return false;
+    }
     if (ui.updateModal && !ui.updateModal.hidden) {
       return true;
     }
@@ -3409,6 +3425,15 @@
   }
 
   function setupUpdate() {
+    if (state.guestView) {
+      // Браузерный гость: «Обновить» и окно обновлений ему не показываем.
+      if (ui.updateBtn) {
+        ui.updateBtn.hidden = true;
+      }
+      if (ui.updateModal) {
+        ui.updateModal.hidden = true;
+      }
+    }
     if (ui.updateBtn) {
       ui.updateBtn.addEventListener("click", showUpdateModal);
     }
@@ -4915,6 +4940,28 @@
     }
     if (ui.localStatusDot) {
       ui.localStatusDot.className = "status-dot ok";
+    }
+    // Гостю в браузере почта и обновления не нужны: кнопки «Почта»,
+    // «Обновить» и «Искать приглашение», а также вход в комнату по почте
+    // скрыты, модалки закрыты.
+    const guestButtons = [
+      ui.mailTopBtn,
+      ui.updateBtn,
+      ui.emailSearchHomeBtn,
+      ui.emailInviteRoomBtn,
+    ];
+    guestButtons.forEach((button) => {
+      if (button) {
+        button.hidden = true;
+      }
+    });
+    if (ui.emailSettingsModal) {
+      ui.emailSettingsModal.hidden = true;
+      ui.emailSettingsModal.classList.remove("is-visible");
+    }
+    if (ui.updateModal) {
+      ui.updateModal.hidden = true;
+      ui.updateModal.classList.remove("is-visible");
     }
   }
 
@@ -7826,6 +7873,8 @@
     state.peerId = message.peerId;
     state.maxPeers = Number(message.maxPeers) || MAX_PEERS;
     state.isHost = Boolean(message.isHost);
+    // Роль пришла с сервера: гость кнопку «Друзья» не видит.
+    syncEmailRoomButton();
     // Хост передаёт актуальный список iceServers (встроенный STUN хоста первым).
     if (Array.isArray(message.iceServers) && message.iceServers.length) {
       applyServerIceServers(message.iceServers);
@@ -9438,6 +9487,10 @@
     if (ui.cinemaVolumeWrap) {
       ui.cinemaVolumeWrap.hidden = !state.cinemaSource.url;
     }
+    // Кнопка «Включить звук» нужна только пока автозапуск был заглушён.
+    syncCinemaSoundUi();
+    // «Мини-окно» показываем на ПК, когда фильм уже загружен.
+    syncCinemaPipUi();
     if (ui.cinemaStopBtn) {
       // Кнопка «Завершить просмотр» нужна, когда фильм уже включён.
       ui.cinemaStopBtn.hidden = !state.cinemaSource.url || guestViewer;
@@ -9758,6 +9811,8 @@
 
   function clearCinemaSource(options) {
     const opts = options || {};
+    // Фильм закрыт — плавающее окно мини-плеера тоже должно исчезнуть.
+    closeCinemaPip();
     destroyCinemaHls();
     // Фильм закрыт: ffmpeg зрителя больше не нужен (процесс читал файл).
     stopCinemaTranscode(false);
@@ -9779,7 +9834,10 @@
       video.hidden = true;
       video.playbackRate = 1;
       video.muted = false;
+      video.volume = cinemaSoundLevel();
     }
+    state.cinemaSoundBlocked = false;
+    syncCinemaSoundUi();
     if (ui.cinemaEmpty) {
       ui.cinemaEmpty.hidden = false;
     }
@@ -9857,6 +9915,11 @@
     video.hidden = false;
     video.playbackRate = 1;
     video.muted = false;
+    // Громкость зрителя применяем к каждому новому источнику и не теряем её,
+    // если автозапуск был заглушён браузером.
+    video.volume = cinemaSoundLevel();
+    state.cinemaSoundBlocked = false;
+    syncCinemaSoundUi();
     const url = cinemaStreamUrl(state.cinemaSource);
     const startAt = Math.max(0, Number(opts.time) || 0);
     const start = () => {
@@ -9924,8 +9987,79 @@
     return true;
   }
 
-  // Автозапуск браузер часто запрещает: тогда включаем беззвучно и просим
-  // нажать кнопку звука, вместо того чтобы показывать чёрный экран.
+  // Звук фильма. Chromium (и WebView2 внутри приложения) разрешает play() со
+  // звуком только сразу после действия пользователя. Если фильм включил
+  // ведущий, зритель в этот момент ничего не нажимал — поток стартует
+  // беззвучно. Кнопка «Включить звук» даёт нужное действие, а громкость
+  // зрителя при этом остаётся прежней (раньше она обнулялась).
+  function syncCinemaSoundUi() {
+    const button = ui.cinemaSoundBtn;
+    if (!button) {
+      return;
+    }
+    const show = Boolean(state.cinemaSoundBlocked && state.cinemaSource.url);
+    button.hidden = !show;
+    button.setAttribute("aria-hidden", show ? "false" : "true");
+  }
+
+  function cinemaSoundLevel() {
+    const level = Number(state.cinemaVolume);
+    return Number.isFinite(level) && level > 0 ? Math.min(1, level) : 1;
+  }
+
+  function markCinemaSoundBlocked() {
+    state.cinemaSoundBlocked = true;
+    if (ui.cinemaVolumeWrap) {
+      ui.cinemaVolumeWrap.hidden = !state.cinemaSource.url;
+    }
+    syncCinemaSoundUi();
+    setCinemaStatus("Звук выключен браузером — нажмите «Включить звук».");
+    flashCinema("🔊 Нажмите «Включить звук», чтобы слышать фильм");
+    clientLog("кинозал: автозапуск со звуком заблокирован (NotAllowedError)");
+  }
+
+  // Включаем звук внутри действия пользователя: в этот момент play() разрешён.
+  function cinemaEnableSound() {
+    const video = ui.cinemaVideo;
+    if (!video) {
+      return false;
+    }
+    video.muted = false;
+    video.volume = cinemaSoundLevel();
+    state.cinemaVolume = video.volume;
+    if (ui.cinemaVolume) {
+      ui.cinemaVolume.value = String(video.volume);
+    }
+    const attempt = video.play();
+    if (attempt && typeof attempt.catch === "function") {
+      attempt.catch(() => {});
+    }
+    state.cinemaSoundBlocked = false;
+    syncCinemaSoundUi();
+    setCinemaStatus("Звук включён.");
+    flashCinema("🔊 Звук включён");
+    return true;
+  }
+
+  // Первое действие в окне (клик, тап, клавиша) снимает запрет автозапуска:
+  // WebView2 выдаёт разрешение на звук только на короткое время после него.
+  function watchCinemaSoundGesture() {
+    if (state.cinemaSoundWatch) {
+      return;
+    }
+    state.cinemaSoundWatch = true;
+    const unlock = () => {
+      if (!state.cinemaSoundBlocked || !state.cinemaSource.url) {
+        return;
+      }
+      cinemaEnableSound();
+    };
+    document.addEventListener("pointerdown", unlock, true);
+    document.addEventListener("keydown", unlock, true);
+  }
+
+  // Автозапуск браузер часто запрещает: тогда включаем беззвучно и показываем
+  // кнопку звука, вместо того чтобы показывать чёрный экран.
   function tryPlayRemote(video, options) {
     const opts = options || {};
     const attempt = video.play();
@@ -9934,6 +10068,10 @@
     }
     attempt.then(
       () => {
+        if (state.cinemaSoundBlocked) {
+          state.cinemaSoundBlocked = false;
+          syncCinemaSoundUi();
+        }
         if (opts.onOk) {
           opts.onOk();
         }
@@ -9941,19 +10079,11 @@
       (error) => {
         if (error && error.name === "NotAllowedError") {
           video.muted = true;
-          state.cinemaVolume = 0;
-          if (ui.cinemaVolume) {
-            ui.cinemaVolume.value = "0";
-          }
           const muted = video.play();
           if (muted && typeof muted.catch === "function") {
             muted.catch(() => {});
           }
-          if (ui.cinemaVolumeWrap) {
-            ui.cinemaVolumeWrap.hidden = false;
-          }
-          setCinemaStatus("Звук выключен браузером — поднимите громкость на панели.");
-          flashCinema("🔊 Поднимите громкость на панели кинозала");
+          markCinemaSoundBlocked();
           return;
         }
         setCinemaStatus("Нажмите Play, чтобы присоединиться к просмотру.");
@@ -10326,7 +10456,10 @@
       ui.cinemaToggleBtn.classList.remove("is-active");
     }
     const video = ui.cinemaVideo;
-    if (video && !video.paused) {
+    // Если фильм уже показывается в мини-окне, пауза не нужна: панель кинозала
+    // сворачивается, а просмотр продолжается в плавающем окне.
+    const pipActive = Boolean(video) && document.pictureInPictureElement === video;
+    if (video && !video.paused && !pipActive) {
       // Пауза при сворачивании не должна рассылаться как команда всем.
       cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
       video.pause();
@@ -10454,6 +10587,87 @@
 
   function toggleCinemaFullscreen() {
     return state.cinemaFullscreen ? exitCinemaFullscreen() : enterCinemaFullscreen();
+  }
+
+  // Мини-окно (Picture-in-Picture): только ПК и только браузеры, где это API
+  // есть. В Android-оболочке и на узком мобильном экране кнопка не нужна.
+  function cinemaPipSupported() {
+    return (
+      typeof document !== "undefined" &&
+      Boolean(document.pictureInPictureEnabled) &&
+      !state.androidShell &&
+      !state.mobile
+    );
+  }
+
+  function cinemaPipActive() {
+    return Boolean(
+      ui.cinemaVideo && document.pictureInPictureElement === ui.cinemaVideo
+    );
+  }
+
+  function syncCinemaPipUi() {
+    const btn = ui.cinemaPipBtn;
+    if (!btn) {
+      return;
+    }
+    const video = ui.cinemaVideo;
+    // Кнопка полезна, только когда фильм уже загружен и кадр готов к показу.
+    const loaded =
+      Boolean(state.cinemaSource.url) && Boolean(video) && video.readyState >= 1;
+    btn.hidden = !cinemaPipSupported() || !loaded;
+    const on = cinemaPipActive();
+    btn.classList.toggle("is-active", on);
+    btn.title = on ? "Выйти из мини-окна (P)" : "Картинка в картинке (P)";
+    const label = btn.querySelector("span");
+    if (label) {
+      label.textContent = on ? "Обычное окно" : "Мини-окно";
+    }
+  }
+
+  // Выход из мини-окна при закрытии фильма и звонка: иначе плавающее окно
+  // осталось бы на экране поверх других программ.
+  function closeCinemaPip() {
+    if (!document.pictureInPictureElement) {
+      return;
+    }
+    try {
+      const result = document.exitPictureInPicture();
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {});
+      }
+    } catch (error) {
+      /* окно уже закрыто */
+    }
+    syncCinemaPipUi();
+  }
+
+  async function toggleCinemaPip() {
+    const video = ui.cinemaVideo;
+    if (!cinemaPipSupported() || !video) {
+      return false;
+    }
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (state.cinemaSource.url && video.readyState >= 1) {
+        video.disablePictureInPicture = false;
+        await video.requestPictureInPicture();
+      } else {
+        return false;
+      }
+    } catch (error) {
+      showToast("Мини-окно недоступно для этого видео");
+      clientLog(
+        "кинозал: мини-окно не открылось (" +
+          String((error && error.message) || error) +
+          ")"
+      );
+      syncCinemaPipUi();
+      return false;
+    }
+    syncCinemaPipUi();
+    return true;
   }
 
   function buildMediaUrl(fileId) {
@@ -10652,6 +10866,11 @@
     if (ui.cinemaFullscreenBtn) {
       ui.cinemaFullscreenBtn.addEventListener("click", toggleCinemaFullscreen);
     }
+    if (ui.cinemaPipBtn) {
+      ui.cinemaPipBtn.addEventListener("click", () => {
+        toggleCinemaPip();
+      });
+    }
     if (ui.cinemaStopBtn) {
       ui.cinemaStopBtn.addEventListener("click", () => {
         finishCinemaViewing();
@@ -10691,6 +10910,16 @@
         }
       });
     }
+    if (ui.cinemaSoundBtn) {
+      ui.cinemaSoundBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        cinemaEnableSound();
+      });
+    }
+    // Клик мимо кнопки тоже включает звук: в приложении (WebView2) разрешение
+    // на звук действует только сразу после действия пользователя.
+    watchCinemaSoundGesture();
     if (ui.cinemaSeek) {
       ui.cinemaSeek.addEventListener("input", () => {
         if (!ui.cinemaTime) {
@@ -10737,12 +10966,30 @@
         }
       });
       video.addEventListener("volumechange", () => {
-        state.cinemaVolume = video.muted ? 0 : video.volume;
+        // Временное заглушение автозапуском не должно обнулять громкость:
+        // иначе после «Включить звук» фильм остался бы еле слышным.
+        if (!video.muted && video.volume > 0) {
+          state.cinemaVolume = video.volume;
+          if (state.cinemaSoundBlocked) {
+            state.cinemaSoundBlocked = false;
+            syncCinemaSoundUi();
+          }
+          if (ui.cinemaVolume) {
+            ui.cinemaVolume.value = String(video.volume);
+          }
+          return;
+        }
         if (ui.cinemaVolume) {
-          ui.cinemaVolume.value = String(state.cinemaVolume);
+          ui.cinemaVolume.value = String(cinemaSoundLevel());
         }
       });
       video.addEventListener("dblclick", () => toggleCinemaFullscreen());
+      // Мини-окно: состояние кнопки меняется и при закрытии окна системой
+      // (крестик на плавающем окне), не только по клику.
+      video.addEventListener("enterpictureinpicture", () => syncCinemaPipUi());
+      video.addEventListener("leavepictureinpicture", () => syncCinemaPipUi());
+      video.addEventListener("loadedmetadata", () => syncCinemaPipUi());
+      video.addEventListener("emptied", () => syncCinemaPipUi());
       video.addEventListener("error", () => {
         if (!state.cinemaSource.url) {
           return;
@@ -12050,14 +12297,18 @@
 
   // --------------------- Перетаскивание файлов в чат ----------------------- //
   const DROP_FILES_MAX = 5;
-  // Перетащенные файлы копируются в папку загрузок сервера, поэтому предел
-  //  512 МБ: такой файл ещё помещается на диск хоста, а многогигабайтные
-  // перетаскивания надолго занимали диск и рвали отправку. Ограничение
-  // проверяет и сервер (/api/files/upload → 413) — подсказка появляется сразу.
+  // Предел 512 МБ относится только к запасному пути через браузер: там файл
+  // копируется в папку загрузок сервера (/api/files/upload → 413), и такой
+  // размер ещё помещается на диск хоста. В окне программы перетащенные файлы
+  // регистрируются по исходному пути на диске и лимита не имеют.
   // Скрепка в чате лимита не имеет: файл раздаётся с диска участника.
   const DROP_FILE_LIMIT = 512 * 1024 * 1024;
   const DROP_FILE_HINT =
     "Перетаскивание файлов больше 512 МБ запрещено — выберите файл через кнопку скрепки в чате";
+  // pywebview заполняет пути в Python чуть позже JS-события drop, поэтому
+  // буфер опрашивается несколько раз с короткой паузой.
+  const DROP_NATIVE_TRIES = 8;
+  const DROP_NATIVE_DELAY = 40;
 
   function draggingFiles(event) {
     const dt = event.dataTransfer;
@@ -12142,6 +12393,100 @@
     }
   }
 
+  // Пути файлов из нативного drop окна pywebview (main.py: DesktopApi).
+  // В обычном браузере и на смартфоне метода нет — вернётся пустой массив.
+  async function consumeNativeDroppedPaths(api) {
+    for (let attempt = 0; attempt < DROP_NATIVE_TRIES; attempt += 1) {
+      let paths = null;
+      try {
+        paths = await api.consume_dropped_paths();
+      } catch (error) {
+        return [];
+      }
+      const list = (Array.isArray(paths) ? paths : [])
+        .map((item) => String(item || "").trim())
+        .filter(Boolean);
+      if (list.length) {
+        return list;
+      }
+      if (attempt + 1 < DROP_NATIVE_TRIES) {
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, DROP_NATIVE_DELAY)
+        );
+      }
+    }
+    return [];
+  }
+
+  // Отправка перетащенных файлов по исходным путям на диске: файл не
+  // копируется в uploads, поэтому лимит 512 МБ здесь не действует.
+  async function sendDroppedPaths(paths) {
+    const list = (paths || []).filter(Boolean);
+    if (!list.length) {
+      return false;
+    }
+    if (!state.inCall) {
+      showToast("Файлами можно делиться внутри звонка");
+      return true;
+    }
+    const accepted = list.slice(0, DROP_FILES_MAX);
+    if (list.length > DROP_FILES_MAX) {
+      showToast(`За один раз можно отправить не больше ${DROP_FILES_MAX} файлов`);
+    }
+    if (!state.chatOpen) {
+      setChatOpen(true, false);
+    }
+    const counter = () =>
+      ui.chatLog ? ui.chatLog.querySelectorAll(".chat-line.is-file").length : 0;
+    const before = counter();
+    for (const path of accepted) {
+      await shareFileFromDisk(path, "");
+    }
+    const added = Math.max(0, counter() - before);
+    if (added > 0) {
+      showToast(added === 1 ? "Файл отправлен в чат" : `Отправлено файлов: ${added}`);
+    }
+    return true;
+  }
+
+  // Запасной путь для браузера: файл уходит на сервер в uploads с лимитом.
+  function dropBrowserFiles(files) {
+    if (!files.length) {
+      // WebView2 иногда не отдаёт dataTransfer.files (например, файл
+      // перетащен из окна проводника с другими правами): без подсказки это
+      // выглядело как «программа отказывается принимать файлы».
+      showToast(
+        "Не удалось прочитать перетащенный файл — выберите его через скрепку в чате"
+      );
+      return;
+    }
+    // Файл больше лимита даже не начинает загружаться: иначе пользователь
+    // ждёт передачу, которой не будет (сервер всё равно ответит 413).
+    const tooBig = files.some(
+      (file) => (Number(file && file.size) || 0) > DROP_FILE_LIMIT
+    );
+    if (tooBig) {
+      showToast(DROP_FILE_HINT);
+      const small = files.filter(
+        (file) => (Number(file && file.size) || 0) <= DROP_FILE_LIMIT
+      );
+      if (!small.length) {
+        return;
+      }
+      sendDroppedFiles(small).catch((error) => {
+        showToast(
+          `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
+        );
+      });
+      return;
+    }
+    sendDroppedFiles(files).catch((error) => {
+      showToast(
+        `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
+      );
+    });
+  }
+
   function setupChatDrop() {
     let depth = 0;
     const reset = () => {
@@ -12184,40 +12529,28 @@
       event.stopPropagation();
       const files = dragFileList(event);
       reset();
-      if (!files.length) {
-        // WebView2 иногда не отдаёт dataTransfer.files (например, файл
-        // перетащен из окна проводника с другими правами): без подсказки это
-        // выглядело как «программа отказывается принимать файлы».
-        showToast(
-          "Не удалось прочитать перетащенный файл — выберите его через скрепку в чате"
-        );
+      const api = desktopApi();
+      if (api && typeof api.consume_dropped_paths === "function") {
+        // Окно программы: main.py запоминает реальные пути файлов, поэтому
+        // регистрируем их напрямую — без копии в uploads и без лимита 512 МБ.
+        consumeNativeDroppedPaths(api)
+          .then((paths) => {
+            if (paths.length) {
+              return sendDroppedPaths(paths);
+            }
+            // Пути не пришли (старый pywebview или другой движок) — обычная
+            // отправка файлов через сервер, как в браузере.
+            dropBrowserFiles(files);
+            return false;
+          })
+          .catch((error) => {
+            showToast(
+              `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
+            );
+          });
         return;
       }
-      // Файл больше лимита даже не начинает загружаться: иначе пользователь
-      // ждёт передачу, которой не будет (сервер всё равно ответит 413).
-      const tooBig = files.some(
-        (file) => (Number(file && file.size) || 0) > DROP_FILE_LIMIT
-      );
-      if (tooBig) {
-        showToast(DROP_FILE_HINT);
-        const small = files.filter(
-          (file) => (Number(file && file.size) || 0) <= DROP_FILE_LIMIT
-        );
-        if (!small.length) {
-          return;
-        }
-        sendDroppedFiles(small).catch((error) => {
-          showToast(
-            `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
-          );
-        });
-        return;
-      }
-      sendDroppedFiles(files).catch((error) => {
-        showToast(
-          `Не удалось отправить файл: ${(error && error.message) || "ошибка"}`
-        );
-      });
+      dropBrowserFiles(files);
     });
     document.addEventListener("dragend", reset);
     window.addEventListener("blur", reset);
@@ -12650,6 +12983,7 @@
         peer.hostBadge.hidden = !isHostPeer;
       }
     });
+    syncEmailRoomButton();
   }
 
   function updateBansUi() {
@@ -13897,6 +14231,8 @@
     // Внутри комнаты почту не проверяем: поиск на паузе до выхода.
     emailSyncRoomState(true);
     state.isHost = mode === "host";
+    // Создатель комнаты приглашает друзей, гость — нет.
+    syncEmailRoomButton();
     // Звонок начался: показываем кнопку экономии и включаем слежение за играми.
     perfRender();
     if (state.perf.auto && perfCanDetect()) {
@@ -14083,6 +14419,7 @@
     state.screenOn = false;
     state.cameraTrack = null;
     closeStage();
+    closeCinemaPip();
     closeCinema();
     clearCinemaSource({ silent: true });
     state.cinemaPending = null;
@@ -14140,6 +14477,8 @@
     closeBansModal();
     updateHostBadges();
     updateBansUi();
+    // После выхода из комнаты кнопка «Друзья» возвращается только хосту.
+    syncEmailRoomButton();
     state.roomAddress = "";
     if (state.isHost) {
       // Комната закрыта: встроенный STUN хоста останавливается, UDP-порт
@@ -14567,6 +14906,11 @@
     if (key === "f" && state.cinemaOpen) {
       event.preventDefault();
       toggleCinemaFullscreen();
+      return;
+    }
+    if (key === "p" && state.cinemaOpen) {
+      event.preventDefault();
+      toggleCinemaPip();
       return;
     }
     if (key === "escape" && state.bansOpen) {
@@ -19814,11 +20158,28 @@
       ui.joinPasswordInput.value = String(data.password || "");
     }
     emailHideInvite();
+    emailMarkInviteFound();
     showToast(t("Приглашение из письма: подключаемся к комнате"));
     joinByCode(String(data.code || ""));
   }
 
+  // Приглашение получено: сервер уже остановил сессию поиска, кнопка на
+  // главном экране возвращается в состояние «Искать приглашение», а после
+  // выхода из комнаты поиск не возобновляется.
+  function emailMarkInviteFound() {
+    state.email.roomResume = false;
+    const config = state.email.config || {};
+    config.status = "idle";
+    config.remaining = 0;
+    state.email.config = config;
+    emailRenderStatus(
+      config,
+      Boolean(config.address) && Boolean(config.hasPassword)
+    );
+  }
+
   function emailHandleInvite(invite) {
+    emailMarkInviteFound();
     const info = state.email.config || {};
     const mode = (info.incoming && info.incoming.mode) || "auto";
     if (mode === "auto" && !state.inCall && !state.leaving) {
@@ -20006,6 +20367,24 @@
     ui.emailSendModal.hidden = true;
   }
 
+  // Кнопка «Друзья» в нижней панели комнаты нужна только хосту: гость
+  // подключился к чужой комнате и рассылать приглашения не должен.
+  function syncEmailRoomButton() {
+    if (!ui.emailInviteRoomBtn) {
+      return;
+    }
+    const allowed = state.isHost === true && !state.guestView;
+    ui.emailInviteRoomBtn.hidden = !allowed;
+    if (allowed) {
+      ui.emailInviteRoomBtn.removeAttribute("aria-hidden");
+      return;
+    }
+    ui.emailInviteRoomBtn.setAttribute("aria-hidden", "true");
+    if (ui.emailSendModal && ui.emailSendModal.classList.contains("is-visible")) {
+      emailHideSend();
+    }
+  }
+
   // Esc закрывает модалку почты, даже если курсор стоит в поле ввода.
   function emailOnKeydown(event) {
     if (!event || event.key !== "Escape") {
@@ -20150,7 +20529,10 @@
       });
     }
     emailLoad().catch(() => {});
-    emailPollStart();
+    // Браузерный гость не опрашивает почту хоста: кнопка «Почта» скрыта.
+    if (!state.guestView) {
+      emailPollStart();
+    }
   }
 
   window.GarnyDS = {
@@ -20256,8 +20638,12 @@
     detectCinemaSource,
     pickCinemaFile,
     toggleCinemaFullscreen,
+    toggleCinemaPip,
     resolveCinemaStream,
     finishCinemaViewing,
+    tryPlayRemote,
+    cinemaEnableSound,
+    cinemaSoundBlocked: () => Boolean(state.cinemaSoundBlocked),
     showGameRules,
     hideGameRules,
     applyLang,
