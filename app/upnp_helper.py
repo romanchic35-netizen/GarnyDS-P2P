@@ -51,6 +51,10 @@ MAX_GATEWAYS = 4
 # Временный порт для пробного правила диагностики: берётся из этого диапазона,
 # если порты комнаты уже заняты активными правилами.
 TRIAL_PORT_BASE = 49152
+# Если внешний порт комнаты занят чужим правилом другого устройства в этой же
+# сети (SOAP 718), проброс повторяется с резервным внешним портом: внутренний
+# порт сервера не меняется, а гость получает ссылку с фактическим внешним портом.
+ALTERNATE_EXTERNAL_PORTS = (8010, 8020, 8080, 8443, 8880)
 
 try:  # резервный проброс портов: NAT-PMP (RFC 6886) и PCP (RFC 6887)
     import natpmp
@@ -1187,6 +1191,67 @@ def detect_external_ip(
 # --------------------------------------------------------------------------- #
 #  Менеджер проброса портов комнаты
 # --------------------------------------------------------------------------- #
+def _mapping_owner(
+    gateway: Gateway,
+    external_port: int,
+    protocol: str,
+    timeout: float,
+) -> str:
+    """Адрес устройства, которому принадлежит правило; пусто — правила нет."""
+    existing = get_specific_mapping(gateway, external_port, protocol, timeout)
+    if not existing:
+        return ""
+    return str(existing.get("internalClient") or "")
+
+
+def _open_mapping(
+    gateway: Gateway,
+    internal_port: int,
+    protocol: str,
+    local_ip: str,
+    description: str,
+    timeout: float,
+    skip: Sequence[int] = (),
+) -> Tuple[bool, int, str, str]:
+    """AddPortMapping с запасными внешними портами при конфликте (718).
+
+    Если внешний порт занят правилом другого устройства в этой же сети,
+    трогать чужое правило нельзя — проброс повторяется с резервным внешним
+    портом. Внутренний порт сервера при этом не меняется. ``skip`` — внешние
+    порты, уже занятые правилами этой комнаты (их перезаписывать нельзя).
+
+    Возвращает ``(ok, external_port, variant, error)``.
+    """
+    candidates: List[int] = []
+    for value in (int(internal_port),) + ALTERNATE_EXTERNAL_PORTS:
+        port = int(value)
+        if port in skip:
+            continue
+        if 0 < port < 65536 and port not in candidates:
+            candidates.append(port)
+    errors: List[str] = []
+    for external in candidates:
+        ok, variant, error = add_port_mapping_variants(
+            gateway,
+            external,
+            local_ip,
+            internal_port,
+            protocol=protocol,
+            description=description,
+            timeout=timeout,
+        )
+        if ok:
+            return True, external, variant, ""
+        errors.append("%d: %s" % (external, error))
+        owner = _mapping_owner(gateway, external, protocol, timeout)
+        if owner and owner not in ("", str(local_ip)):
+            # Порт занят другим устройством: пробуем следующий внешний порт.
+            continue
+        # Ошибка не связана с чужим правилом: перебор дальше бесполезен.
+        break
+    return False, int(internal_port), "", "; ".join(errors) or "проброс отклонён"
+
+
 def _map_ports_once(
     gateway: Gateway,
     planned: Sequence[Tuple[int, str]],
@@ -1197,24 +1262,32 @@ def _map_ports_once(
     """Одна попытка открыть все порты на одном IGD-сервисе."""
     added: List[Dict[str, Any]] = []
     errors: List[str] = []
+    used: List[int] = []
     for port, protocol in planned:
         label_port = "%s-%d%s" % (description, int(port), "" if protocol == "TCP" else "-udp")
-        ok, variant, error = add_port_mapping_variants(
+        ok, external_port, variant, error = _open_mapping(
             gateway,
-            port,
+            int(port),
+            protocol,
             local_ip,
-            port,
-            protocol=protocol,
-            description=label_port,
-            timeout=timeout,
+            label_port,
+            timeout,
+            skip=used,
         )
-        if ok and not mapping_exists(gateway, port, protocol, local_ip, timeout=timeout):
+        if ok and not mapping_exists(
+            gateway, external_port, protocol, local_ip, timeout=timeout
+        ):
             ok = False
             error = "роутер не подтвердил правило (GetSpecificPortMappingEntry)"
         if ok:
+            used.append(int(external_port))
             added.append(
                 {
-                    "port": int(port),
+                    # port — внешний порт: по нему удаляется правило и его же
+                    # получает гость в ссылке; internalPort — порт сервера.
+                    "port": int(external_port),
+                    "externalPort": int(external_port),
+                    "internalPort": int(port),
                     "protocol": str(protocol).upper(),
                     "internalIp": local_ip,
                     "description": label_port,
@@ -1367,6 +1440,11 @@ class PortMapper:
             "localIp": "",
             "ports": [],
             "stunPort": 0,
+            # Фактический внешний порт комнаты: отличается от порта сервера,
+            # если на роутере он занят чужим правилом (см. _open_mapping).
+            "roomPort": 0,
+            "roomMapped": False,
+            "roomExternalPort": 0,
             "description": APP_TAG,
             "message": "",
             "error": "",
@@ -1551,6 +1629,20 @@ class PortMapper:
             if item.get("protocol") == "UDP":
                 stun_port = int(item.get("port") or 0)
                 break
+        # Внешний порт комнаты (сигналинг/HTTP): по нему строятся ссылка и код.
+        room_internal = wanted[0] if wanted else 0
+        room_port = 0
+        for item in added:
+            if str(item.get("protocol") or "").upper() != "TCP":
+                continue
+            inner = int(item.get("internalPort") or item.get("port") or 0)
+            if room_internal and inner != room_internal:
+                continue
+            room_port = int(item.get("port") or 0)
+            break
+        base["roomPort"] = room_port
+        base["roomMapped"] = bool(room_port)
+        base["roomExternalPort"] = room_port
         base["stunPort"] = stun_port
         base["method"] = method
         base["gateway"] = gateway_ip or base.get("gateway") or ""
@@ -1574,6 +1666,13 @@ class PortMapper:
         base["whiteIp"] = True
         base["kind"] = "white"
         base["message"] = MESSAGE_OPEN if method == "upnp" else MESSAGE_OPEN_NATPMP
+        if room_port and room_internal and room_port != room_internal:
+            # Внешний порт на роутере занят чужим правилом: открыт резервный,
+            # поэтому ссылка и код комнаты выдаются с другим внешним портом.
+            base["message"] = (
+                "%s (внешний порт %d: порт %d на роутере занят другим устройством)"
+                % (base["message"], room_port, room_internal)
+            )
         base["ports"] = added
         return self._store(base)
 
@@ -1614,6 +1713,11 @@ class PortMapper:
                 self._gateways_by_host = {}
             if removed:
                 self._state.update({"ok": False, "ports": []})
+            if not failed:
+                # Комната закрыта: внешний порт больше не действует.
+                self._state.update(
+                    {"roomPort": 0, "roomMapped": False, "roomExternalPort": 0}
+                )
             self._state["active"] = bool(failed)
         return {
             "ok": not failed,

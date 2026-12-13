@@ -127,7 +127,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.1.1"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -2194,6 +2194,31 @@ class UpnpController:
             port = self._stun_port
         return [port] if 0 < port < 65536 else []
 
+    @property
+    def probe_ports(self) -> List[int]:
+        """Внешние TCP-порты комнаты: снаружи проверяются именно они.
+
+        Если порт сервера на роутере занят чужим правилом, UPnP открывает
+        резервный внешний порт — проверять надо его, а не порт сервера.
+        """
+        if self._mapper is None:
+            return []
+        try:
+            state = self._mapper.status()
+        except Exception:  # noqa: BLE001
+            return []
+        ports: List[int] = []
+        for item in state.get("ports") or []:
+            if str(item.get("protocol") or "TCP").upper() != "TCP":
+                continue
+            try:
+                port = int(item.get("port") or 0)
+            except (TypeError, ValueError):
+                continue
+            if 0 < port < 65536 and port not in ports:
+                ports.append(port)
+        return ports
+
     def _failed(self, message: str, error: str = "") -> Dict[str, Any]:
         return {
             "tried": True,
@@ -2213,6 +2238,9 @@ class UpnpController:
             "localIp": "",
             "ports": [],
             "stunPort": 0,
+            "roomPort": 0,
+            "roomMapped": False,
+            "roomExternalPort": 0,
             "description": APP_NAME,
             "message": message,
             "error": error or UPNP_IMPORT_ERROR,
@@ -2257,6 +2285,10 @@ class UpnpController:
                 result.get("error") or "-",
             )
         )
+        # Внутренние порты сервера: по ним интерфейс понимает, что ссылка
+        # указывает на этот же сервер (внешний порт может отличаться).
+        result["hostPort"] = ports[0] if ports else 0
+        result["sharePort"] = ports[1] if len(ports) > 1 else 0
         return result
 
     def close(self) -> Dict[str, Any]:
@@ -4071,8 +4103,9 @@ def create_app(
         if not target:
             return {"ok": False, "error": "нет внешнего адреса"}
         try:
+            ports = upnp_ctl.probe_ports or upnp_ctl.ports
             return await run_blocking(
-                probe_external_ports, target, upnp_ctl.ports, EXTERNAL_PROBE_TIMEOUT
+                probe_external_ports, target, ports, EXTERNAL_PROBE_TIMEOUT
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}

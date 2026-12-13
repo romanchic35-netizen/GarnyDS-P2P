@@ -3462,11 +3462,11 @@
   function upnpAddress() {
     const data = state.upnp || {};
     if (data.ok && data.whiteIp && data.publicIp) {
-      return `${data.publicIp}:${serverPort()}`;
+      return `${data.publicIp}:${externalPort()}`;
     }
     const status = state.ipStatus || {};
     if (status.kind === "white" && status.ip && status.mapped === true) {
-      return `${status.ip}:${serverPort()}`;
+      return `${status.ip}:${externalPort()}`;
     }
     return "";
   }
@@ -4286,6 +4286,18 @@
     );
   }
 
+  // Внешний порт комнаты: если порт сервера на роутере занят чужим правилом,
+  // UPnP открывает резервный внешний порт — ссылка и код указывают на него.
+  // Порт сервера при этом не меняется (гость проходит через проброс роутера).
+  function externalPort() {
+    const upnp = state.upnp || {};
+    const raw = Number(upnp.roomExternalPort || 0);
+    if (Number.isFinite(raw) && raw > 0 && raw < 65536) {
+      return Math.floor(raw);
+    }
+    return serverPort();
+  }
+
   // ------------------- Адреса IPv4/IPv6 в ссылках и кодах ------------------ //
   // IPv6-адрес в ссылке всегда в квадратных скобках: https://[2a02::1]:8000/,
   // иначе двоеточия адреса сливаются с разделителем порта.
@@ -4339,7 +4351,7 @@
     }
     const status = state.ipStatus || {};
     if (status.kind === "white" && status.ip) {
-      return `${status.ip}:${serverPort()}`;
+      return `${status.ip}:${externalPort()}`;
     }
     return "";
   }
@@ -7373,11 +7385,18 @@
     const secure = wsSecureFor(target);
     return attemptSignaling(target, password, secure).catch((error) => {
       // Хост без TLS (нет библиотеки cryptography) — пробуем обычный ws.
-      if (!secure || !error || !error.wsFallback) {
+      // С https-страницы браузер блокирует ws:// (mixed content), поэтому
+      // запасная попытка там только запутает и даст SecurityError.
+      if (!secure || !error || !error.wsFallback || isSecurePage()) {
         throw error;
       }
       return attemptSignaling(target, password, false);
     });
+  }
+
+  // Страница открыта по https: браузер разрешает только wss.
+  function isSecurePage() {
+    return Boolean(window.location && window.location.protocol === "https:");
   }
 
   function signalingError(text, fallback) {
@@ -7399,7 +7418,16 @@
       try {
         socket = new WebSocket(url);
       } catch (error) {
-        reject(error);
+        // Браузер бросает SecurityError, если ws:// открывается с https-
+        // страницы: вместо голого имени ошибки показываем понятный текст.
+        reject(
+          error && error.name === "SecurityError"
+            ? signalingError(
+                "Браузер блокирует незашифрованное подключение с https-страницы — откройте комнату по ссылке с https",
+                false
+              )
+            : error
+        );
         return;
       }
       state.ws = socket;

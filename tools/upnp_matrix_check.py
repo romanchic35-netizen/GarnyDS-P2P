@@ -12,6 +12,7 @@
   * роутер принимает только AddAnyPortMapping (IGD v2);
   * таблица проброса переполнена (501) — помогает очистка своих правил;
   * первое найденное устройство «мёртвое», второе рабочее;
+  * внешний порт занят чужим правилом — открывается резервный внешний порт;
   * роутер без UPnP, но с NAT-PMP (5351/UDP) или с PCP;
   * нет ни UPnP, ни NAT-PMP/PCP — понятное сообщение пользователю;
   * роутер принимает правило, но не подтверждает его;
@@ -44,6 +45,8 @@ import upnp_helper  # noqa: E402
 REPORT = ROOT / "tools" / "upnp_matrix_report.txt"
 PUBLIC_IP = "93.184.216.34"
 LOCAL_IP = "192.168.0.50"
+# Адрес чужого устройства в этой же сети: его правило занимает порт комнаты.
+FOREIGN_IP = "192.168.0.210"
 
 lines: List[str] = []
 
@@ -101,6 +104,7 @@ class FakeIgd:
         liar: bool = False,
         limit: int = 0,
         stale_rules: int = 0,
+        conflict_foreign: bool = False,
     ) -> None:
         self.name = name
         self.service_types = service_types or [
@@ -117,6 +121,14 @@ class FakeIgd:
                 "internalClient": LOCAL_IP,
                 "internalPort": 41000 + index,
                 "description": "GarnyDS-%d" % (41000 + index),
+                "enabled": True,
+            }
+        if conflict_foreign:
+            # Порт комнаты уже занят правилом другого устройства в этой сети.
+            self.mappings[("TCP", 8000)] = {
+                "internalClient": FOREIGN_IP,
+                "internalPort": 8000,
+                "description": "other-device",
                 "enabled": True,
             }
         self.calls: List[str] = []
@@ -246,6 +258,14 @@ class FakeIgd:
         key = (protocol, port)
         if self.limit and key not in self.mappings and len(self.mappings) >= self.limit:
             return 500, fault_xml("501", "ActionFailed")
+        existing = self.mappings.get(key)
+        current_client = args.get("NewInternalClient") or LOCAL_IP
+        if (
+            existing is not None
+            and str(existing.get("internalClient") or "") not in ("", current_client)
+        ):
+            # Порт занят правилом другого устройства — как настоящий IGD.
+            return 500, fault_xml("718", "ConflictInMappingEntry")
         self.mappings[key] = {
             "internalClient": args.get("NewInternalClient") or LOCAL_IP,
             "internalPort": int(args.get("NewInternalPort") or port),
@@ -576,6 +596,60 @@ def run_scenarios() -> bool:
     return ok
 
 
+def run_conflict_checks() -> bool:
+    """Порт комнаты занят чужим правилом: открывается резервный внешний порт."""
+    ok = True
+    report("--- Чужое правило на порту комнаты ---")
+    router = FakeIgd("Занятый порт", conflict_foreign=True).start()
+    try:
+        result = open_ports([router.gateway()])
+        external = int(result.get("roomExternalPort") or 0)
+        ok &= check(
+            result.get("ok") is True,
+            "порт 8000 занят чужим правилом: проброс всё равно открыт",
+            "ok=%s, message=%s"
+            % (result.get("ok"), str(result.get("message") or "")[:120]),
+        )
+        ok &= check(
+            str((router.mappings.get(("TCP", 8000)) or {}).get("internalClient") or "")
+            == FOREIGN_IP,
+            "чужое правило не перезаписано",
+            "mappings=%s" % sorted(router.mappings),
+        )
+        entry = router.mappings.get(("TCP", external)) or {}
+        ok &= check(
+            external == upnp_helper.ALTERNATE_EXTERNAL_PORTS[0]
+            and int(entry.get("internalPort") or 0) == 8000,
+            "открыт резервный внешний порт и ведёт на порт сервера 8000",
+            "external=%d, internal=%s" % (external, entry.get("internalPort")),
+        )
+        ok &= check(
+            result.get("roomMapped") is True
+            and int(result.get("roomPort") or 0) == external,
+            "состояние комнаты: гость получит внешний порт",
+            "roomPort=%s, roomMapped=%s, roomExternalPort=%s"
+            % (
+                result.get("roomPort"),
+                result.get("roomMapped"),
+                result.get("roomExternalPort"),
+            ),
+        )
+        ok &= check(
+            "внешний порт %d" % external in str(result.get("message") or ""),
+            "сообщение объясняет резервный внешний порт",
+            str(result.get("message") or "")[:160],
+        )
+        ports = [item.get("port") for item in result.get("ports") or []]
+        ok &= check(
+            external in ports,
+            "правило удаления указывает на внешний порт",
+            "ports=%s" % ports,
+        )
+    finally:
+        router.stop()
+    return ok
+
+
 def run_natpmp_scenarios() -> bool:
     """NAT-PMP и PCP: проброс без UPnP и понятное сообщение при полном отказе."""
     ok = True
@@ -782,7 +856,12 @@ def static_checks() -> bool:
     index_html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
     styles_css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
 
-    ok &= check('APP_VERSION = "3.3.4"' in main_py, "main.py: версия 3.3.4")
+    version = re.search(r'^APP_VERSION = "(\d+\.\d+\.\d+)"', main_py, re.M)
+    ok &= check(
+        version is not None,
+        "main.py: версия приложения указана",
+        version.group(1) if version else "APP_VERSION не найден",
+    )
     ok &= check(
         '"/api/upnp/diagnose"' in main_py, "main.py: маршрут /api/upnp/diagnose"
     )
@@ -889,8 +968,9 @@ def ip_status_messages() -> bool:
         dict(upnp_state), dict(stun_state), mapped=False, attempted=True
     )
     failed_message = str(failed.get("message"))
+    failed_lower = failed_message.lower()
     ok &= check(
-        "порт не открыт" in failed_message and "Перезагрузите роутер" in failed_message,
+        "зависли или" in failed_lower and "перезагрузите роутер" in failed_lower,
         "проброс не удался: совет перезагрузить роутер сохраняется",
         failed_message,
     )
@@ -899,7 +979,7 @@ def ip_status_messages() -> bool:
     app_js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
     ok &= check(
         "async with ip_refresh_lock:" in main_py
-        and "attempted=bool(upnp_state.get(\"tried\"))" in main_py,
+        and 'attempted = bool(upnp_state.get("tried"))' in main_py,
         "main.py: опросы IP сериализованы, статус берёт «пытались ли» из UPnP",
     )
     ok &= check(
@@ -934,6 +1014,8 @@ def main() -> int:
             ok &= run_scenarios()
         elif "natpmp" in sections:
             ok &= run_natpmp_scenarios()
+        if not sections or "conflict" in sections:
+            ok &= run_conflict_checks()
         if "cleanup" in sections:
             ok &= run_cleanup_checks()
         if not sections or "static" in sections:
