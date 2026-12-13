@@ -3,7 +3,7 @@
 # Предварительно один раз: powershell -ExecutionPolicy Bypass -File tools\android_setup.ps1
 # Запуск:                 powershell -ExecutionPolicy Bypass -File tools\build_android.ps1
 #
-# Результат: dist\GarnyDS-3.6.0-android.apk
+# Результат: dist\GarnyDS-<версия>-android.apk (версия — из APP_VERSION)
 # Лог:       tools\android_build_log.txt
 
 $ErrorActionPreference = 'Stop'
@@ -30,7 +30,12 @@ $GradleExe = Join-Path $GradleDir 'bin\gradle.bat'
 $AndroidDir = Join-Path $Root 'android'
 $DistDir = Join-Path $Root 'dist'
 $ApkSource = Join-Path $AndroidDir 'app\build\outputs\apk\debug\app-debug.apk'
-$ApkTarget = Join-Path $DistDir 'GarnyDS-3.6.0-android.apk'
+# Версия APK берётся из APP_VERSION, чтобы имя файла не расходилось с приложением.
+$MainPy = Join-Path $Root 'app\main.py'
+$VersionMatch = Select-String -LiteralPath $MainPy -Pattern '^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1
+if (-not $VersionMatch) { throw "APP_VERSION не найден в app\main.py" }
+$AppVersion = $VersionMatch.Matches[0].Groups[1].Value
+$ApkTarget = Join-Path $DistDir ('GarnyDS-{0}-android.apk' -f $AppVersion)
 
 if (Test-Path -LiteralPath $LogFile) { Remove-Item -LiteralPath $LogFile -Force }
 
@@ -124,5 +129,5 @@ if (-not (Test-Path -LiteralPath $DistDir)) {
 Copy-Item -LiteralPath $ApkSource -Destination $ApkTarget -Force
 $size = [math]::Round((Get-Item -LiteralPath $ApkTarget).Length / 1MB, 1)
 Write-Log ("APK готов: {0} ({1} МБ)" -f $ApkTarget, $size)
-Write-Log 'установка на телефон: adb install -r "dist\GarnyDS-3.6.0-android.apk"'
+Write-Log ('установка на телефон: adb install -r "dist\GarnyDS-{0}-android.apk"' -f $AppVersion)
 exit 0

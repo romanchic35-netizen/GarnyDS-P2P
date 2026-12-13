@@ -96,6 +96,24 @@ if (Test-Path $outLog) {
 $exe = Join-Path $root 'dist\GarnyDS\GarnyDS.exe'
 $internal = Join-Path $root 'dist\GarnyDS\_internal'
 if ((Test-Path $exe) -and (Test-Path $internal) -and $code -eq 0) {
+    # Кинозал: ffmpeg.exe кладётся рядом с GarnyDS.exe (см. app/cinema_transcode.py),
+    # поэтому MKV/HEVC/AC-3 играются без установки чего-либо в систему.
+    $ffmpegSrc = Join-Path $root 'tools\ffmpeg'
+    $ffmpegDst = Join-Path $root 'dist\GarnyDS'
+    $ffmpegExe = Join-Path $ffmpegSrc 'ffmpeg.exe'
+    if (Test-Path -LiteralPath $ffmpegExe) {
+        Copy-Item -LiteralPath $ffmpegExe -Destination $ffmpegDst -Force
+        Add-Content -LiteralPath $log -Value 'ffmpeg.exe скопирован в папку сборки (перекодирование кинозала)' -Encoding utf8
+    } else {
+        Add-Content -LiteralPath $log -Value 'ПРЕДУПРЕЖДЕНИЕ: tools\ffmpeg\ffmpeg.exe не найден — кинозал сыграет только MP4/H.264' -Encoding utf8
+    }
+    # GPL v3: рядом с ffmpeg.exe должна лежать лицензия и памятка об источнике.
+    foreach ($extra in @('LICENSE.txt', 'README.txt')) {
+        $extraSrc = Join-Path $ffmpegSrc $extra
+        if (Test-Path -LiteralPath $extraSrc) {
+            Copy-Item -LiteralPath $extraSrc -Destination $ffmpegDst -Force
+        }
+    }
     $info = Get-Item $exe
     $total = (Get-ChildItem -LiteralPath (Join-Path $root 'dist\GarnyDS') -Recurse -File |
         Measure-Object -Property Length -Sum).Sum

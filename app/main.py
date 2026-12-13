@@ -116,10 +116,18 @@ except Exception as exc:  # noqa: BLE001
     updater = None  # type: ignore[assignment]
     UPDATER_IMPORT_ERROR = str(exc)
 
+try:  # кинозал: перекодирование фильмов через ffmpeg.exe (MKV, HEVC, AC-3…)
+    import cinema_transcode
+
+    CINEMA_TRANSCODE_IMPORT_ERROR = ""
+except Exception as exc:  # noqa: BLE001
+    cinema_transcode = None  # type: ignore[assignment]
+    CINEMA_TRANSCODE_IMPORT_ERROR = str(exc)
+
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.1.0"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -234,7 +242,19 @@ CINEMA_DIRECT_EXTENSIONS = (
     ".ogg",
     ".flv",
     ".ts",
+    ".avi",
+    ".wmv",
+    ".mpg",
+    ".mpeg",
+    ".m2ts",
+    ".mts",
+    ".vob",
+    ".3gp",
+    ".divx",
 )
+# Технический идентификатор потока зрителя: по нему сервер гасит только его
+# ffmpeg (перемотка, закрытие кинозала), не трогая потоки остальных.
+CINEMA_SID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 CINEMA_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
@@ -2568,6 +2588,10 @@ class Room:
         self._password = ""
         self._cinema: Optional[Dict[str, Any]] = None
         self._host_id = ""
+        # Последнее media-state участника (камера/микрофон/экран и id потока
+        # экрана). Новый или перезашедший клиент получает снимок в welcome и
+        # сразу рисует плитку демонстрации, не дожидаясь отдельного сообщения.
+        self._media: Dict[str, Dict[str, Any]] = {}
         # Баны комнаты: IP -> сведения о забаненном (имя, id, время).
         self._bans: Dict[str, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
@@ -2673,6 +2697,14 @@ class Room:
             position = max(0.0, float(payload.get("time") or 0))
         except (TypeError, ValueError):
             position = 0.0
+        try:
+            duration = max(0.0, float(source.get("duration") or 0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        # Клиент ведущего уже проверил файл через ffmpeg: флаг ``transcode``
+        # говорит зрителям, что играть нужно через /api/cinema/stream, а не
+        # напрямую (иначе MKV/HEVC у них не откроется).
+        transcode = bool(source.get("transcode"))
         self._cinema = {
             "kind": str(source.get("kind") or "video")[:16],
             "provider": provider,
@@ -2686,6 +2718,8 @@ class Room:
             "fromId": str(payload.get("from") or "").strip()[:32]
             if provider in {"internet", "room"}
             else "",
+            "transcode": transcode,
+            "duration": duration,
             "updated": time.time(),
         }
 
@@ -2735,6 +2769,36 @@ class Room:
         leader = str(self._cinema.get("fromId") or "")
         return not leader or leader == str(peer_id)
 
+    def set_media_state(self, peer_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Запоминает cam/mic/screen и метаданные экрана участника.
+
+        Вызывается на каждом media-state: сервер не доверяет полю ``from``
+        (его подставляет сам), а значения приводит к bool/строке, чтобы в
+        welcome не попал мусор от клиента.
+        """
+        key = str(peer_id or "")
+        if not key:
+            return {}
+        if not isinstance(payload, dict):
+            return dict(self._media.get(key, {}))
+        current = dict(self._media.get(key) or {})
+        if isinstance(payload.get("cam"), bool):
+            current["cam"] = payload["cam"]
+        if isinstance(payload.get("mic"), bool):
+            current["mic"] = payload["mic"]
+        if isinstance(payload.get("screen"), bool):
+            current["screen"] = payload["screen"]
+        screen_on = bool(current.get("screen"))
+        screen_id = str(payload.get("screenId") or "").strip()[:64]
+        current["screenId"] = screen_id if screen_on else ""
+        current["screenAudio"] = bool(payload.get("screenAudio")) if screen_on else False
+        self._media[key] = current
+        return dict(current)
+
+    def media_of(self, peer_id: str) -> Dict[str, Any]:
+        """Снимок медиа-состояния участника (пустой словарь — ещё не сообщал)."""
+        return dict(self._media.get(str(peer_id), {}))
+
     async def add(
         self,
         peer_id: str,
@@ -2756,6 +2820,9 @@ class Room:
                     "id": pid,
                     "name": self._names.get(pid, DEFAULT_PEER_NAME),
                     "avatar": self._avatars.get(pid, 0),
+                    # Снимок медиа-состояния: вошедший сразу узнаёт, что у
+                    # соседа включён экран, и создаёт плитку просмотра.
+                    "media": dict(self._media.get(pid, {})),
                 }
                 for pid in self._peers
             ]
@@ -2858,6 +2925,9 @@ class Room:
             self._ips.pop(peer_id, None)
             self._lan_ips.pop(peer_id, None)
             self._hosts.pop(peer_id, None)
+            # Состояние экрана не должно переживать выход: иначе перезашедший
+            # получил бы в welcome чужой screenId уже не существующего потока.
+            self._media.pop(peer_id, None)
             return self._peers.pop(peer_id, None)
 
     async def others(self, peer_id: str) -> Dict[str, WebSocket]:
@@ -3871,6 +3941,13 @@ def create_app(
     room_files = RoomFileIndex()
     # Резервный путь: поток файла через WS комнаты (без копий на диске).
     file_tunnels = FileTunnelHub()
+    # Кинозал: процессы ffmpeg по sid зрителя. Без ffmpeg.exe кинозал
+    # работает как раньше — прямыми ссылками на MP4/WebM.
+    cinema_streams = (
+        cinema_transcode.StreamManager(logger=log)
+        if cinema_transcode is not None
+        else None
+    )
     files_port = int(share_port or 0)
     upnp_ctl = upnp if upnp is not None else UpnpController()
     upnp_ctl.configure(host_port, files_port)
@@ -4150,6 +4227,13 @@ def create_app(
                     email_svc.shutdown()
                 except Exception as exc:  # noqa: BLE001
                     log(f"почта: ошибка остановки: {exc}")
+            # ffmpeg кинозала не должен пережить сервер: процессы-сироты
+            # продолжали бы читать фильм с диска.
+            if cinema_streams is not None:
+                try:
+                    cinema_streams.stop_all("остановка сервера")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"кинозал: ошибка остановки ffmpeg: {exc}")
             close_upnp_on_shutdown()
             if lan_vpn is not None:
                 try:
@@ -4245,10 +4329,33 @@ def create_app(
         """Куда скачивается установщик: updates в каталоге данных."""
         return data_dir() / "updates"
 
+    _update_auto_lock = threading.Lock()
+    _update_auto_started = False
+
+    def start_update_check(module: Any) -> None:
+        """Первая проверка релиза — в фоне, чтобы не тормозить старт программы."""
+        nonlocal _update_auto_started
+        with _update_auto_lock:
+            if _update_auto_started:
+                return
+            _update_auto_started = True
+
+        def worker() -> None:
+            try:
+                module.check(APP_VERSION, True)
+            except Exception as exc:  # noqa: BLE001 - сеть может быть недоступна
+                log("Обновление: фоновая проверка не удалась: %s" % exc)
+
+        threading.Thread(
+            target=worker, name="garnyds-update-check", daemon=True
+        ).start()
+
     @app.get("/api/update/status")
     async def api_update_status() -> JSONResponse:
-        """Состояние обновления без обращения к сети: его опрашивает интерфейс."""
-        return JSONResponse(update_module().status(APP_VERSION))
+        """Состояние обновления; при первом обращении запускает фоновую проверку."""
+        module = update_module()
+        start_update_check(module)
+        return JSONResponse(module.status(APP_VERSION))
 
     @app.post("/api/update/check")
     async def api_update_check(request: Request) -> JSONResponse:
@@ -5083,6 +5190,10 @@ def create_app(
                 "sharePort": files_port,
                 "roomPort": int(host_port or 0),
                 "roomFiles": room_files.public(),
+                # Кинозал: доступно ли перекодирование (без ffmpeg.exe — нет).
+                "cinema": cinema_transcode.status()
+                if cinema_transcode is not None
+                else {"available": False, "hint": CINEMA_TRANSCODE_IMPORT_ERROR},
             }
         )
 
@@ -6130,6 +6241,171 @@ def create_app(
             )
         return remote_stream_response(remote, request.method)
 
+    # ------------------- Кинозал: перекодирование фильмов ------------------ #
+    def cinema_local_video(file_id: str) -> Tuple[Optional[Path], str]:
+        """Ищет фильм на диске этого компьютера: перекодировать можно только его.
+
+        Файл участника лежит на его компьютере: сервер не хранит байты, поэтому
+        ffmpeg здесь его не прочитает. Для такого случая возвращается понятная
+        причина, а не «вечная загрузка» в интерфейсе.
+        """
+        entry = files.get(file_id)
+        if entry is not None:
+            path = Path(str(entry.get("path") or ""))
+            if path.is_file():
+                return path, ""
+            files.forget(file_id)
+            return None, ""
+        if room_files.get(file_id) is not None:
+            return None, (
+                "Фильм лежит на компьютере участника: перекодирование на сервере "
+                "недоступно. Откройте его как MP4 (H.264) или передайте файл "
+                "через сервер комнаты."
+            )
+        return None, ""
+
+    @app.get("/api/cinema/ffmpeg")
+    async def api_cinema_ffmpeg() -> JSONResponse:
+        """Доступно ли перекодирование: клиент решает, нужен ли поток."""
+        if cinema_transcode is None:
+            return JSONResponse(
+                {
+                    "available": False,
+                    "path": "",
+                    "hint": "Модуль перекодирования не загружен: %s"
+                    % (CINEMA_TRANSCODE_IMPORT_ERROR or "нет cinema_transcode.py"),
+                    "streams": 0,
+                    "maxStreams": 0,
+                }
+            )
+        info = cinema_transcode.status()
+        info["streams"] = cinema_streams.count() if cinema_streams is not None else 0
+        return JSONResponse(info)
+
+    @app.get("/api/cinema/info")
+    async def api_cinema_info(fileId: str = "") -> JSONResponse:
+        """Параметры фильма: играть напрямую или отдать через ffmpeg.
+
+        MP4 с H.264/yuv420p браузер играет сам (``copyVideo``), остальное
+        (MKV, AVI, HEVC, AC-3, десять дорожек) требует ``transcode``.
+        """
+        empty = {
+            "ok": False,
+            "available": False,
+            "transcode": False,
+            "copyVideo": False,
+            "duration": 0.0,
+            "videoCodec": "",
+            "pixelFormat": "",
+            "audioCodec": "",
+            "error": "",
+            "cached": False,
+        }
+        if cinema_transcode is None:
+            empty["error"] = "Модуль перекодирования не загружен: %s" % (
+                CINEMA_TRANSCODE_IMPORT_ERROR or "нет cinema_transcode.py"
+            )
+            return JSONResponse(empty)
+        if not cinema_transcode.find_ffmpeg():
+            empty["error"] = cinema_transcode.ffmpeg_hint()
+            return JSONResponse(empty)
+        clean_id = str(fileId or "").strip()
+        if not FILE_ID_RE.match(clean_id):
+            raise HTTPException(status_code=400, detail="Некорректный идентификатор файла")
+        path, note = cinema_local_video(clean_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail=note or "Файл не найден")
+        probe = await run_blocking(cinema_transcode.probe_file, str(path), log)
+        probe["available"] = True
+        probe["transcode"] = bool(probe.get("ok") and not probe.get("copyVideo"))
+        return JSONResponse(probe)
+
+    @app.get("/api/cinema/stream")
+    async def api_cinema_stream(
+        fileId: str = "", start: float = 0.0, sid: str = ""
+    ) -> Response:
+        """Отдаёт любой фильм как MP4 (H.264 + AAC) без кодеков в браузере.
+
+        Браузер не понимает MKV/HEVC/AC-3, поэтому сервер комнаты читает файл
+        с диска и отдаёт fragmented MP4. Процесс ffmpeg живёт ровно столько,
+        сколько идёт ответ; при перемотке клиент присылает новый ``start`` с
+        тем же ``sid`` — прежний процесс гасится здесь же и не остаётся
+        читать диск.
+        """
+        if cinema_transcode is None or cinema_streams is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Перекодирование недоступно: модуль не загружен",
+            )
+        ffmpeg = cinema_transcode.find_ffmpeg()
+        if not ffmpeg:
+            raise HTTPException(status_code=503, detail=cinema_transcode.ffmpeg_hint())
+        clean_id = str(fileId or "").strip()
+        if not FILE_ID_RE.match(clean_id):
+            raise HTTPException(status_code=400, detail="Некорректный идентификатор файла")
+        path, note = cinema_local_video(clean_id)
+        if path is None:
+            raise HTTPException(
+                status_code=409 if note else 404,
+                detail=note or "Файл не найден",
+            )
+        key = str(sid or "").strip()
+        if key and not CINEMA_SID_RE.match(key):
+            raise HTTPException(status_code=400, detail="Некорректный идентификатор зрителя")
+        try:
+            offset = max(0.0, float(start or 0.0))
+        except (TypeError, ValueError):
+            offset = 0.0
+        probe = await run_blocking(cinema_transcode.probe_file, str(path), log)
+        if not probe.get("ok"):
+            raise HTTPException(
+                status_code=415,
+                detail=str(probe.get("error") or "Формат файла не читается"),
+            )
+        if key:
+            # Перемотка того же зрителя: старый поток останавливаем до запуска
+            # нового, иначе на каждый seek накапливался бы лишний ffmpeg.
+            await run_blocking(cinema_streams.stop, key)
+        try:
+            handle = await run_blocking(
+                cinema_streams.start,
+                key,
+                ffmpeg,
+                str(path),
+                clean_id,
+                path.name,
+                offset,
+                probe,
+            )
+        except RuntimeError as exc:
+            log("кинозал: не удалось запустить ffmpeg: %s" % exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return StreamingResponse(
+            cinema_transcode.stream_chunks(handle),
+            media_type="video/mp4",
+            headers={
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*",
+                "X-Cinema-Copy": "1" if handle.copy_video else "0",
+                "X-Cinema-Sid": key,
+            },
+        )
+
+    @app.post("/api/cinema/stream/stop")
+    async def api_cinema_stream_stop(request: Request) -> JSONResponse:
+        """Клиент закрыл кинозал или вышел из него: его ffmpeg гасится сразу."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 — пустое тело допустимо
+            payload = {}
+        sid = ""
+        if isinstance(payload, dict):
+            sid = str(payload.get("sid") or "").strip()
+        if cinema_streams is None or not sid or not CINEMA_SID_RE.match(sid):
+            return JSONResponse({"stopped": 0})
+        stopped = await run_blocking(cinema_streams.stop, sid)
+        return JSONResponse({"stopped": int(stopped or 0)})
+
     # ----------------------------- Игры ----------------------------------- #
     tables = GameTables()
 
@@ -6680,6 +6956,14 @@ def create_app(
                     )
                     continue
 
+                if message_type == "media-state":
+                    # Состояние камеры/микрофона/экрана запоминаем: участник,
+                    # который перезашёл в комнату, получит снимок в welcome и
+                    # сразу увидит плитку демонстрации. Поле from подставляет
+                    # сервер — подделать чужой экран нельзя.
+                    message["from"] = peer_id
+                    message.update(room.set_media_state(peer_id, message))
+
                 if message_type == "chat":
                     text = str(message.get("text") or "")[:MAX_CHAT_LENGTH].strip()
                     if not text:
@@ -6747,6 +7031,12 @@ def create_app(
                         room.merge_cinema_sync(message)
                     else:
                         room.set_cinema(None)
+                        # Просмотр завершён для всех: ffmpeg-потоки зрителей
+                        # больше не нужны и не должны читать диск.
+                        if cinema_streams is not None:
+                            await run_blocking(
+                                cinema_streams.stop_all, "просмотр завершён"
+                            )
                 for other_ws in (await room.others(peer_id)).values():
                     await _safe_send(other_ws, message)
 
@@ -6770,6 +7060,10 @@ def create_app(
             # Ведущий потока вышел: фильм снимаем у всех, иначе зрители
             # остаются с «вечным» чужим ведущим и без управления.
             cinema_left = room.clear_cinema_leader(peer_id)
+            if cinema_left and cinema_streams is not None:
+                # Ведущий ушёл вместе с фильмом: его ffmpeg на сервере
+                # останавливаем, иначе процесс читает файл без зрителей.
+                await run_blocking(cinema_streams.stop_all, "ведущий вышел")
             if lan_ctl is not None:
                 await run_blocking(lan_ctl.drop_peer, peer_id)
                 lan_ctl.set_room_ips(list(room.lan_ips_now().values()))

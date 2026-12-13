@@ -29,6 +29,7 @@ import email
 import email.policy
 import email.utils
 import hashlib
+import hmac
 import imaplib
 import json
 import os
@@ -36,6 +37,7 @@ import re
 import smtplib
 import socket
 import ssl
+import sys
 import threading
 import time
 import uuid
@@ -52,6 +54,15 @@ except Exception as _crypto_exc:  # noqa: BLE001 - модуль остаётся
     _CRYPTO_ERROR = str(_crypto_exc)
 else:
     _CRYPTO_ERROR = ""
+
+# Android-сборка идёт без пакета cryptography: только там включается резервное
+# шифрование на стандартной библиотеке (см. encrypt_secret/decrypt_secret).
+# На Windows и в браузере поведение прежнее — исключительно Fernet.
+_IS_ANDROID = (
+    sys.platform == "android"
+    or hasattr(sys, "getandroidapilevel")
+    or bool(os.environ.get("ANDROID_ROOT"))
+)
 
 try:  # Windows: стабильный идентификатор компьютера
     import winreg
@@ -72,6 +83,10 @@ FETCH_LIMIT = 25
 NETWORK_TIMEOUT = 20.0
 LAST_CHECK_FILE = "last_checked.json"
 KEY_PURPOSE = "email-invite-v1"
+# Резервный формат Android: «py1:» + urlsafe_b64(nonce | шифртекст | HMAC).
+FALLBACK_PREFIX = "py1:"
+FALLBACK_NONCE = 16
+FALLBACK_TAG = 16
 
 ROOM_CODE_RE = re.compile(r"(?<![0-9A-Za-z])([0-9A-Za-z]{15}|[0-9A-Za-z]{31})(?![0-9A-Za-z])")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -289,24 +304,108 @@ def fernet_key(salt: str) -> bytes:
     return base64.urlsafe_b64encode(digest)
 
 
+def _fallback_keypair(salt: str) -> Tuple[bytes, bytes]:
+    """Ключи резервного шифрования: один материал, два независимых ключа."""
+    material = "%s|%s|%s" % (machine_id(), KEY_PURPOSE, str(salt or ""))
+    base = hashlib.sha256(material.encode("utf-8")).digest()
+    enc_key = hashlib.sha256(base + b"|enc").digest()
+    mac_key = hashlib.sha256(base + b"|mac").digest()
+    return enc_key, mac_key
+
+
+def _fallback_stream(key: bytes, nonce: bytes, length: int) -> bytes:
+    """Ключевой поток: SHA-256(ключ | nonce | счётчик) до нужной длины."""
+    chunks: List[bytes] = []
+    counter = 0
+    ready = 0
+    while ready < length:
+        chunks.append(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+        ready += 32
+        counter += 1
+    return b"".join(chunks)[:length]
+
+
+def _fallback_encrypt(secret: str, salt: str) -> str:
+    """Android без cryptography: XOR на SHA-256 + HMAC-SHA256, префикс «py1:»."""
+    enc_key, mac_key = _fallback_keypair(salt)
+    nonce = os.urandom(FALLBACK_NONCE)
+    plain = secret.encode("utf-8")
+    stream = _fallback_stream(enc_key, nonce, len(plain))
+    cipher = bytes(left ^ right for left, right in zip(plain, stream))
+    tag = hmac.new(
+        mac_key, FALLBACK_PREFIX.encode("ascii") + nonce + cipher, hashlib.sha256
+    ).digest()[:FALLBACK_TAG]
+    packed = nonce + cipher + tag
+    return FALLBACK_PREFIX + base64.urlsafe_b64encode(packed).decode("ascii")
+
+
+def _fallback_decrypt(token: str, salt: str) -> str:
+    """Обратная операция к _fallback_encrypt с проверкой тега целостности."""
+    enc_key, mac_key = _fallback_keypair(salt)
+    raw = base64.urlsafe_b64decode(str(token).encode("ascii"))
+    if len(raw) < FALLBACK_NONCE + FALLBACK_TAG:
+        raise ValueError("слишком короткий блок")
+    nonce = raw[:FALLBACK_NONCE]
+    cipher = raw[FALLBACK_NONCE:-FALLBACK_TAG]
+    tag = raw[-FALLBACK_TAG:]
+    expected = hmac.new(
+        mac_key, FALLBACK_PREFIX.encode("ascii") + nonce + cipher, hashlib.sha256
+    ).digest()[:FALLBACK_TAG]
+    if not hmac.compare_digest(tag, expected):
+        raise ValueError("тег целостности не совпал")
+    stream = _fallback_stream(enc_key, nonce, len(cipher))
+    plain = bytes(left ^ right for left, right in zip(cipher, stream))
+    return plain.decode("utf-8")
+
+
 def encrypt_secret(secret: str, salt: str) -> str:
     if not secret:
         return ""
-    return Fernet(fernet_key(salt)).encrypt(secret.encode("utf-8")).decode("ascii")
+    if Fernet is not None:
+        return Fernet(fernet_key(salt)).encrypt(secret.encode("utf-8")).decode("ascii")
+    if _IS_ANDROID:
+        return _fallback_encrypt(secret, salt)
+    raise EmailInviteError(
+        "Модуль шифрования недоступен: " + (_CRYPTO_ERROR or "cryptography")
+    )
 
 
 def decrypt_secret(token: str, salt: str) -> str:
     if not token:
         return ""
-    try:
-        return Fernet(fernet_key(salt)).decrypt(str(token).encode("ascii")).decode("utf-8")
-    except InvalidToken:
+    if Fernet is not None:
+        try:
+            return (
+                Fernet(fernet_key(salt))
+                .decrypt(str(token).encode("ascii"))
+                .decode("utf-8")
+            )
+        except InvalidToken:
+            raise EmailInviteError(
+                "Сохранённый пароль приложения не расшифровывается на этом компьютере — "
+                "введите пароль заново"
+            ) from None
+        except (ValueError, binascii.Error) as exc:
+            raise EmailInviteError(
+                "Сохранённый пароль приложения повреждён: %s" % exc
+            ) from None
+    if not _IS_ANDROID:
         raise EmailInviteError(
-            "Сохранённый пароль приложения не расшифровывается на этом компьютере — "
+            "Модуль шифрования недоступен: " + (_CRYPTO_ERROR or "cryptography")
+        )
+    text = str(token).strip()
+    if not text.startswith(FALLBACK_PREFIX):
+        raise EmailInviteError(
+            "Сохранённый пароль приложения не расшифровывается на этом устройстве — "
+            "введите пароль заново"
+        )
+    try:
+        return _fallback_decrypt(text[len(FALLBACK_PREFIX):], salt)
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        raise EmailInviteError(
+            "Сохранённый пароль приложения не расшифровывается на этом устройстве — "
             "введите пароль заново"
         ) from None
-    except (ValueError, binascii.Error) as exc:
-        raise EmailInviteError("Сохранённый пароль приложения повреждён: %s" % exc) from None
 
 
 def settings_password(settings: Dict[str, Any]) -> str:
@@ -1142,7 +1241,7 @@ class EmailInviteService:
                 status = "idle"
         return {
             "ok": True,
-            "available": Fernet is not None,
+            "available": bool(Fernet is not None or _IS_ANDROID),
             "address": settings["address"],
             "hasPassword": bool(settings["appPassword"]),
             "provider": endpoints["provider"],

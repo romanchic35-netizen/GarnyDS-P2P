@@ -1,7 +1,7 @@
 """Статическая проверка смартфонной сборки GarnyDS (APK + мобильная оболочка).
 
 Проверяет без запуска телефона и Gradle:
-  * единую версию 3.6.0 / versionCode 360 в main.py и android/app/build.gradle.kts;
+  * единую версию 4.1.0 / versionCode 410 в main.py и android/app/build.gradle.kts;
   * обязательные элементы интерфейса гайда и кнопки «Игры без комнаты»;
   * что текст гайда понятен без техножаргона (нет IPv4/IPv6/STUN/UPnP/портов);
   * что мобильные ограничения включаются только классом body.shell-android;
@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "3.6.0"
-EXPECTED_CODE = 360
+EXPECTED_VERSION = "4.1.0"
+EXPECTED_CODE = 410
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.
@@ -166,8 +166,10 @@ def check_versions() -> None:
     )
     script = read(BUILD_SCRIPT)
     report(
-        f"build_android.ps1: GarnyDS-{EXPECTED_VERSION}-android.apk",
-        f"GarnyDS-{EXPECTED_VERSION}-android.apk" in script,
+        "build_android.ps1: имя APK из APP_VERSION",
+        "APP_VERSION" in script
+        and "GarnyDS-{0}-android.apk" in script
+        and "app\\main.py" in script,
     )
 
 
@@ -185,6 +187,12 @@ def check_ui() -> None:
     report(
         "index.html: блок «Игры без комнаты»",
         "home-quick" in html and "Игры без комнаты" in html,
+    )
+    report(
+        "index.html: кнопка и окно обновления",
+        'id="update-btn"' in html
+        and 'id="update-modal"' in html
+        and 'id="update-install-btn"' in html,
     )
 
     js = read(APP_JS)

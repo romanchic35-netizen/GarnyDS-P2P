@@ -7,11 +7,11 @@
      кэшируется на ``CHECK_TTL`` секунд, чтобы не упираться в лимит GitHub;
   2. ``status()`` отдаёт состояние без сети — его опрашивает интерфейс;
   3. ``install()`` скачивает установщик в фоне (прогресс виден в статусе),
-     запускает его с ключами ``/SILENT /CLOSEAPPLICATIONS`` и просит приложение
-     закрыться, чтобы файлы можно было заменить. Установщик стартует с паузой
-     ``LAUNCH_DELAY``: приложение успевает освободить мьютекс GarnyDS, иначе
-     Inno Setup (AppMutex) показал бы диалог «закройте приложение». Программу
-     после тихой установки запускает запись [Run] в installer.iss.
+     сверяет SHA-256 (digest из API или файл ``SHA256SUMS.txt`` релиза) и
+     запускает его с ключами ``/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS``.
+     Сразу после запуска приложение закрывается: Inno Setup сам освобождает
+     занятые файлы, а программу после тихой установки запускает [Run] из
+     installer.iss.
 
 Модуль намеренно не знает про FastAPI и pywebview: пути и «как закрыться»
 передаёт ``main.py``. На телефоне (APK) установка не поддерживается — интерфейс
@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 APP_NAME = "GarnyDS"
 # Репозиторий с релизами: можно переопределить переменной окружения.
@@ -37,17 +38,18 @@ RELEASES_API = "https://api.github.com/repos/%s/releases/latest" % REPO
 RELEASES_PAGE = "https://github.com/%s/releases" % REPO
 # Проверку версии кэшируем: GitHub API пускает без токена только 60 запросов в час.
 CHECK_TTL = 600
-NETWORK_TIMEOUT = 10
+# Таймаут сети: проверка идёт в фоне и не должна задерживать интерфейс.
+NETWORK_TIMEOUT = 6
 DOWNLOAD_CHUNK = 262144
 SETUP_SUFFIX = "-setup.exe"
 APK_SUFFIX = ".apk"
-# Ключи Inno Setup: без окон и мастер сам закрывает занятые файлы.
-# Программу после тихой установки запускает запись [Run] с Check: WizardSilent.
-SETUP_ARGS = ["/SILENT", "/CLOSEAPPLICATIONS"]
-# Пауза перед стартом установщика (секунды). За это время приложение закрывает
-# окно и отпускает мьютекс GarnyDS: иначе Inno Setup по AppMutex показал бы
-# диалог «закройте приложение» прямо в тихом режиме.
-LAUNCH_DELAY = 3
+SUMS_SUFFIX = "sha256sums.txt"
+# Версия релиза: тег бывает нечисловым («P2P») или с префиксом v («v4.1.0»),
+# поэтому X.Y.Z ищем без привязки к границе слова, но и не внутри числа.
+VERSION_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)")
+# Ключи Inno Setup: без окон, мастер сам закрывает занятые файлы и возвращает
+# приложение после установки. Программу дополнительно запускает [Run].
+SETUP_ARGS = ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
@@ -62,6 +64,7 @@ _state: Dict[str, Any] = {
     "assetName": "",
     "assetSize": 0,
     "apkUrl": "",
+    "sha256": "",
     "htmlUrl": RELEASES_PAGE,
     "error": "",
     "checkedAt": 0.0,
@@ -108,10 +111,54 @@ def is_newer(latest: str, current: str) -> bool:
     return version_tuple(latest) > version_tuple(current)
 
 
-def _tag_version(tag: str) -> str:
-    """Тег релиза без префикса v: «v4.1.0» → «4.1.0» (мусор → пусто)."""
-    text = str(tag or "").strip().lstrip("vV")
-    return text if re.fullmatch(r"\d+(\.\d+)*", text) else ""
+def _version_from_text(value: Any) -> str:
+    """Первый номер X.Y.Z в строке: «GarnDS 4.0.0 release» → «4.0.0»."""
+    match = VERSION_RE.search(str(value or ""))
+    return match.group(1) if match else ""
+
+
+def _release_version(tag: str, name: str, assets: List[Dict[str, Any]]) -> str:
+    """Версия релиза: тег, затем название, затем имена файлов установщика/APK.
+
+    Тег бывает нечисловым («P2P»), поэтому одного тега недостаточно: версия
+    берётся из названия релиза или из ``GarnyDS-4.0.0-setup.exe``.
+    """
+    version = _version_from_text(tag) or _version_from_text(name)
+    if version:
+        return version
+    for asset in assets:
+        if isinstance(asset, dict):
+            found = _version_from_text(asset.get("name"))
+            if found:
+                return found
+    return ""
+
+
+def _asset_sha256(asset: Dict[str, Any]) -> str:
+    """SHA-256 из поля digest GitHub API вида «sha256:...» (иначе пусто)."""
+    digest = str(asset.get("digest") or "").strip().lower()
+    if digest.startswith("sha256:"):
+        value = digest.split(":", 1)[1].strip()
+        if re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+    return ""
+
+
+def _read_sums(url: str) -> Dict[str, str]:
+    """Разбирает SHA256SUMS.txt релиза: имя файла → контрольная сумма."""
+    if not url:
+        return {}
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "%s updater" % APP_NAME}
+    )
+    with urllib.request.urlopen(request, timeout=NETWORK_TIMEOUT) as response:
+        text = response.read(262144).decode("utf-8", "replace")
+    sums: Dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.replace("*", " ").split()
+        if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            sums[parts[1].strip().lower()] = parts[0].lower()
+    return sums
 
 
 def _fail(message: str) -> None:
@@ -122,7 +169,7 @@ def _fail(message: str) -> None:
 
 
 def _fetch_release() -> Dict[str, Any]:
-    """Читает последний релиз GitHub и выбирает файлы установщика и APK."""
+    """Читает последний релиз GitHub: версия, установщик, APK и SHA-256."""
     if not REPO:
         raise RuntimeError("репозиторий обновлений не задан")
     request = urllib.request.Request(
@@ -137,22 +184,27 @@ def _fetch_release() -> Dict[str, Any]:
     payload = json.loads(raw or "{}")
     if not isinstance(payload, dict):
         raise RuntimeError("ответ GitHub не разобран")
-    tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
-    version = _tag_version(tag)
+    tag = str(payload.get("tag_name") or "").strip()
+    title = str(payload.get("name") or "").strip()
+    assets = [item for item in (payload.get("assets") or []) if isinstance(item, dict)]
+    version = _release_version(tag, title, assets)
     if not version:
         raise RuntimeError("в релизе нет номера версии")
     asset_url = ""
     asset_name = ""
     asset_size = 0
+    asset_sha = ""
     apk_url = ""
-    for asset in payload.get("assets") or []:
-        if not isinstance(asset, dict):
-            continue
+    sums_url = ""
+    for asset in assets:
         name = str(asset.get("name") or "")
         url = str(asset.get("browser_download_url") or "")
         if not url:
             continue
         lower = name.lower()
+        if lower.endswith(SUMS_SUFFIX):
+            sums_url = url
+            continue
         if not asset_url and lower.endswith(SETUP_SUFFIX):
             asset_url = url
             asset_name = name
@@ -160,8 +212,14 @@ def _fetch_release() -> Dict[str, Any]:
                 asset_size = int(asset.get("size") or 0)
             except (TypeError, ValueError):
                 asset_size = 0
+            asset_sha = _asset_sha256(asset)
         elif not apk_url and lower.endswith(APK_SUFFIX):
             apk_url = url
+    if asset_name and not asset_sha and sums_url:
+        try:
+            asset_sha = _read_sums(sums_url).get(asset_name.lower(), "")
+        except Exception as exc:  # noqa: BLE001 - файл сумм не обязателен
+            _log("Обновление: SHA256SUMS.txt не прочитан: %s" % exc)
     return {
         "version": version,
         "tag": tag,
@@ -169,6 +227,7 @@ def _fetch_release() -> Dict[str, Any]:
         "assetUrl": asset_url,
         "assetName": asset_name,
         "assetSize": asset_size,
+        "sha256": asset_sha,
         "apkUrl": apk_url,
         "htmlUrl": str(payload.get("html_url") or RELEASES_PAGE).strip(),
     }
@@ -208,6 +267,8 @@ def status(current: str) -> Dict[str, Any]:
         "checkedAt": float(data.get("checkedAt") or 0),
         "htmlUrl": str(data.get("htmlUrl") or RELEASES_PAGE),
         "assetName": str(data.get("assetName") or ""),
+        "assetUrl": asset_url,
+        "sha256": str(data.get("sha256") or ""),
         "apkUrl": apk_url,
     }
 
@@ -244,6 +305,7 @@ def check(current: str, force: bool = False) -> Dict[str, Any]:
                     "assetUrl": str(release.get("assetUrl") or ""),
                     "assetName": str(release.get("assetName") or ""),
                     "assetSize": int(release.get("assetSize") or 0),
+                    "sha256": str(release.get("sha256") or ""),
                     "apkUrl": str(release.get("apkUrl") or ""),
                     "htmlUrl": str(release.get("htmlUrl") or RELEASES_PAGE),
                     "checkedAt": time.time(),
@@ -259,6 +321,24 @@ def check(current: str, force: bool = False) -> Dict[str, Any]:
     return status(current)
 
 
+def _open_apk(current: str) -> Dict[str, Any]:
+    """Android: установка внутри приложения недоступна — отдаём ссылку на APK."""
+    with _lock:
+        apk_url = str(_state.get("apkUrl") or "")
+        html_url = str(_state.get("htmlUrl") or RELEASES_PAGE)
+    if not apk_url:
+        # Данные могли устареть — перечитываем релиз.
+        check(current, force=True)
+        with _lock:
+            apk_url = str(_state.get("apkUrl") or "")
+            html_url = str(_state.get("htmlUrl") or RELEASES_PAGE)
+    url = apk_url or html_url
+    _log("Обновление: APK — открываю ссылку %s" % url)
+    data = status(current)
+    data.update({"ok": True, "action": "open", "url": url})
+    return data
+
+
 def install(
     current: str,
     target_dir: Path,
@@ -268,9 +348,12 @@ def install(
 
     ``before_install`` вызывается после запуска установщика: приложение
     закрывает окно и серверы, чтобы Inno Setup заменил файлы.
+    На Android вместо загрузки возвращается ссылка на APK (``action=open``).
     """
     global _worker
     mode = platform_mode()
+    if mode == "apk":
+        return _open_apk(current)
     with _lock:
         stage = str(_state.get("stage") or "idle")
         if stage in ("downloading", "installing"):
@@ -279,6 +362,7 @@ def install(
         asset_name = str(_state.get("assetName") or "")
         version = str(_state.get("version") or "")
         asset_size = int(_state.get("assetSize") or 0)
+        asset_sha = str(_state.get("sha256") or "")
     if mode != "windows":
         _fail("Обновление доступно только в приложении GarnyDS для Windows")
         return status(current)
@@ -290,6 +374,7 @@ def install(
             asset_name = str(_state.get("assetName") or "")
             version = str(_state.get("version") or "")
             asset_size = int(_state.get("assetSize") or 0)
+            asset_sha = str(_state.get("sha256") or "")
     if not asset_url or not is_newer(version, current):
         _fail("в последнем релизе нет установщика для Windows")
         return status(current)
@@ -310,6 +395,7 @@ def install(
                 asset_name,
                 version,
                 Path(target_dir),
+                asset_sha,
                 before_install,
             ),
             name="garnyds-updater",
@@ -351,25 +437,29 @@ def _download(url: str, target: Path) -> None:
     temp.replace(target)
 
 
-def _launch(path: Path) -> None:
-    """Запускает установщик отвязанным процессом через cmd с паузой LAUNCH_DELAY.
+def _sha256_file(path: Path) -> str:
+    """SHA-256 файла: контрольная сумма скачанного установщика."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(DOWNLOAD_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
-    Пауза нужна, чтобы приложение успело закрыться: ждать внутри
-    ``_download_and_launch`` нельзя — этот поток завершается вместе с процессом.
-    Ждём через ``ping`` (``timeout`` требует отдельной консоли). Путь может
-    содержать пробелы, поэтому он в кавычках.
+
+def _launch(path: Path) -> None:
+    """Запускает установщик отдельным процессом — он переживёт закрытие окна.
+
+    ``/CLOSEAPPLICATIONS`` позволяет Inno Setup самому закрыть GarnyDS и
+    освободить файлы, ``/RESTARTAPPLICATIONS`` — вернуть приложение после
+    установки. Процесс отвязан от консоли и группы процессов, поэтому
+    закрытие приложения не прерывает установку.
     """
     if os.name != "nt":
         raise RuntimeError("установка доступна только в Windows")
     if not path.is_file():
         raise RuntimeError("файл установщика не найден: %s" % path)
-    command = 'cmd.exe /c ping -n %d 127.0.0.1 >nul & "%s" %s' % (
-        LAUNCH_DELAY + 1,
-        path,
-        " ".join(SETUP_ARGS),
-    )
     subprocess.Popen(
-        command,
+        [str(path)] + SETUP_ARGS,
         close_fds=True,
         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
     )
@@ -380,6 +470,7 @@ def _download_and_launch(
     asset_name: str,
     version: str,
     target_dir: Path,
+    expected_sha: str,
     before_install: Optional[Callable[[], None]],
 ) -> None:
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset_name or "")
@@ -397,6 +488,20 @@ def _download_and_launch(
     except Exception as exc:  # noqa: BLE001 - сеть, диск, антивирус
         _fail(str(exc) or exc.__class__.__name__)
         return
+    if expected_sha:
+        try:
+            actual_sha = _sha256_file(target)
+        except OSError as exc:
+            _fail("не удалось прочитать скачанный файл: %s" % exc)
+            return
+        if actual_sha != str(expected_sha).strip().lower():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            _fail("контрольная сумма установщика не совпала — файл удалён")
+            return
+        _log("Обновление: SHA-256 совпала (%s)" % actual_sha[:16])
     try:
         size = target.stat().st_size
     except OSError:
@@ -418,10 +523,7 @@ def _download_and_launch(
         return
     with _lock:
         _state.update({"stage": "installing"})
-    _log(
-        "Обновление: установщик стартует через %d с, закрываю приложение"
-        % LAUNCH_DELAY
-    )
+    _log("Обновление: установщик запущен, закрываю приложение")
     if before_install is None:
         return
     # Небольшая пауза: интерфейс успевает получить ответ «установка пошла».

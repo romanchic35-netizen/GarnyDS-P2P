@@ -2,7 +2,7 @@
 
 Скрипт читает архив PyInstaller внутри dist\\GarnyDS\\GarnyDS.exe (байткод main
 и PYZ) и файлы _internal (статика static\\...) и проверяет:
-  * версию приложения внутри байткода (APP_VERSION = 4.0.0, старых 3.6.0, 3.5.5, 3.5.4, 3.2.7,
+  * версию приложения внутри байткода (APP_VERSION = 4.1.0, старых 4.0.0, 3.6.0, 3.5.5, 3.5.4, 3.2.7,
     3.2.4, 3.2.3, 3.2.2, 3.1.0 и 2.11.1 нет);
   * настройку pywebview IGNORE_SSL_ERRORS (иначе окно показывает ошибку TLS);
   * скачивание файлов с пиров (open_peer_url: повтор без проверки сертификата);
@@ -39,7 +39,8 @@ ONEDIR_EXE = APP_DIR / "GarnyDS.exe"
 ONEFILE_EXE = DIST / "GarnyDS.exe"
 OUT = ROOT / "tools" / "exe_version_report.txt"
 
-EXPECTED_VERSION = "4.0.0"
+EXPECTED_VERSION = "4.1.0"
+PREV_VERSION = "4.0.0"
 OLD_VERSION = "3.6.0"
 OLD_VERSION2 = "3.2.7"
 OLDER_VERSION = "3.2.4"
@@ -311,6 +312,8 @@ def main() -> int:
             numbers = _number_constants(code)
             report(f"APP_VERSION={EXPECTED_VERSION} в байткоде",
                    EXPECTED_VERSION in constants)
+            report(f"старой версии {PREV_VERSION} в байткоде нет",
+                   PREV_VERSION not in constants)
             report(f"старой версии {OLD_VERSION} в байткоде нет",
                    OLD_VERSION not in constants)
             report(f"старой версии {OLD_VERSION2} в байткоде нет",

@@ -202,6 +202,12 @@
       <rect x="3" y="5" width="18" height="14" rx="2.5"></rect>
       <path d="m3.6 7.4 8.4 5.6 8.4-5.6"></path>
     </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20.5 12a8.5 8.5 0 0 1-14.6 5.9"></path>
+      <path d="M3.5 12a8.5 8.5 0 0 1 14.6-5.9"></path>
+      <path d="M18.1 2.6v3.5h-3.5"></path>
+      <path d="M5.9 21.4v-3.5h3.5"></path>
+    </symbol>
     <symbol id="i-lan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="9" y="2.5" width="6" height="5" rx="1.5"></rect>
       <rect x="2.5" y="16.5" width="6" height="5" rx="1.5"></rect>
@@ -251,17 +257,6 @@
               <span class="version-badge" id="app-version" title="Версия приложения">v—</span>
               <span class="version-note" id="app-version-note" hidden></span>
               <button
-                id="update-btn"
-                class="update-btn"
-                type="button"
-                title="Доступно обновление GarnyDS"
-                aria-label="Доступно обновление GarnyDS"
-                hidden
-              >
-                <span class="update-btn-long">Обновить</span>
-                <span class="update-btn-short" aria-hidden="true">↓</span>
-              </button>
-              <button
                 id="guide-btn"
                 class="guide-btn"
                 type="button"
@@ -301,6 +296,17 @@
                 <svg class="icon" aria-hidden="true"><use href="#i-mail"></use></svg>
                 <span class="theme-btn-label">Почта</span>
                 <span class="mail-top-dot" id="mail-top-dot" aria-hidden="true"></span>
+              </button>
+              <button
+                id="update-btn"
+                class="theme-btn update-btn"
+                type="button"
+                title="Проверить обновления"
+                aria-label="Проверить обновления"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                <span class="theme-btn-label">Обновить</span>
+                <span class="update-dot" id="update-dot" aria-hidden="true"></span>
               </button>
             </div>
           </div>
@@ -645,7 +651,8 @@
                 <svg class="icon"><use href="#i-files"></use></svg>
                 <span>Выбрать файл с ПК</span>
               </button>
-              <input id="cinema-file-input" class="chat-file-input" type="file" accept="video/*,.mkv,.m3u8" />
+              <input id="cinema-file-input" class="chat-file-input" type="file"
+                accept="video/*,.mkv,.avi,.wmv,.mov,.mpg,.mpeg,.m2ts,.mts,.vob,.3gp,.divx,.m4v,.webm,.flv,.ts,.m3u8" />
             </div>
             <div class="cinema-stage" id="cinema-stage">
               <video id="cinema-video" class="cinema-video" controls playsinline preload="metadata" hidden></video>
@@ -666,6 +673,19 @@
             </div>
             <footer class="cinema-foot">
               <span id="cinema-status">Пауза, запуск и перемотка синхронизируются у всех участников.</span>
+              <label class="cinema-seek" id="cinema-seek-wrap" hidden>
+                <input
+                  id="cinema-seek"
+                  class="cinema-seek-range"
+                  type="range"
+                  min="0"
+                  max="0"
+                  step="1"
+                  value="0"
+                  aria-label="Перемотка фильма"
+                />
+                <span id="cinema-time" class="cinema-seek-time">0:00 / 0:00</span>
+              </label>
               <label class="cinema-volume" id="cinema-volume-wrap" hidden>
                 <svg class="icon"><use href="#i-volume"></use></svg>
                 <input
@@ -987,6 +1007,7 @@
           </p>
         </div>
         <div class="guide-actions">
+          <button id="update-check-btn" class="btn ghost" type="button">Проверить сейчас</button>
           <button id="update-close-btn" class="btn ghost" type="button">Позже</button>
           <button id="update-install-btn" class="btn primary" type="button">Обновить сейчас</button>
         </div>

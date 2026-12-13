@@ -98,9 +98,11 @@
     appVersion: $("app-version"),
     appVersionNote: $("app-version-note"),
     updateBtn: $("update-btn"),
+    updateDot: $("update-dot"),
     updateModal: $("update-modal"),
     updateCloseX: $("update-close-x"),
     updateCloseBtn: $("update-close-btn"),
+    updateCheckBtn: $("update-check-btn"),
     updateInstallBtn: $("update-install-btn"),
     updateLead: $("update-lead"),
     updateProgress: $("update-progress"),
@@ -227,6 +229,9 @@
     cinemaWaitingText: $("cinema-waiting-text"),
     cinemaVolumeWrap: $("cinema-volume-wrap"),
     cinemaVolume: $("cinema-volume"),
+    cinemaSeekWrap: $("cinema-seek-wrap"),
+    cinemaSeek: $("cinema-seek"),
+    cinemaTime: $("cinema-time"),
     fxCanvas: $("fx-canvas"),
     toast: $("toast"),
     overlay: $("overlay"),
@@ -459,9 +464,20 @@
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
-    cinemaSource: { kind: "", provider: "", fileId: "", url: "", link: "", title: "" },
+    cinemaSource: {
+      kind: "",
+      provider: "",
+      fileId: "",
+      url: "",
+      link: "",
+      title: "",
+      transcode: false,
+      duration: 0,
+    },
     cinemaClock: null,
     cinemaPending: null,
+    // Перекодированный фильм: sid процесса ffmpeg и смещение потока.
+    cinemaTranscode: { active: false, sid: "", offset: 0, duration: 0 },
     cinemaHls: null,
     cinemaWaiting: false,
     cinemaLeaderId: null,
@@ -910,7 +926,6 @@
     "Игровой зал": "Game hall",
     "Столы для девяти настольных игр": "Tables for nine board games",
     "Звук игр": "Game sound",
-    "Обновить": "Refresh",
     "Выбор игры": "Game selection",
     "9 настольных игр": "9 board games",
     "Столы": "Tables",
@@ -1779,7 +1794,14 @@
     "Приглашения по почте": "Email invitations",
     "Обновление GarnyDS": "GarnyDS update",
     "Доступно обновление GarnyDS": "GarnyDS update available",
+    "Доступно обновление GarnyDS {version}": "GarnyDS {version} update available",
     "Обновление": "Update",
+    "Обновить": "Update",
+    "Проверить обновления": "Check for updates",
+    "Проверить сейчас": "Check now",
+    "Текущая версия GarnyDS: {version}.": "Current GarnyDS version: {version}.",
+    "Релиз на GitHub ещё не опубликован или у вас последняя версия.":
+      "The GitHub release is not published yet or you already have the latest version.",
     "Проверяю новые версии…": "Checking for new versions…",
     "Проверяю обновление…": "Checking for an update…",
     "Проверяю обновление": "Check for an update",
@@ -1794,6 +1816,8 @@
     "Ошибка обновления: {error}": "Update error: {error}",
     "Позже": "Later",
     "Обновить сейчас": "Update now",
+    "Скачать и установить": "Download and install",
+    "Скачать APK": "Download APK",
     "Скачать обновление": "Download the update",
     "Страница релизов на GitHub": "Release page on GitHub",
     "Список изменений": "Changelog",
@@ -3139,6 +3163,11 @@
         error: reason || t("Сервер не принял запрос"),
       });
     }
+    const checked = Number((data && data.checkedAt) || 0);
+    const latest = String((data && data.latest) || "").trim();
+    if (stage === "idle" && checked > 0 && !latest) {
+      return t("Релиз на GitHub ещё не опубликован или у вас последняя версия.");
+    }
     return "";
   }
 
@@ -3153,24 +3182,32 @@
       0,
       Math.min(100, Math.round(Number(info.percent) || 0))
     );
+    const checkedAt = Number(info.checkedAt || 0);
     const available = Boolean(info.available) && !state.guestView;
     const busy =
       stage === "checking" || stage === "downloading" || stage === "installing";
 
-    // Кнопка «Обновление» в шапке — рядом с номером версии.
+    // Кнопка «Обновить» в шапке: видна всегда, точка загорается при обновлении.
     if (ui.updateBtn) {
-      const show = available && stage !== "installing";
-      ui.updateBtn.hidden = !show;
+      ui.updateBtn.classList.toggle("is-new", available);
       ui.updateBtn.classList.toggle(
         "is-busy",
         stage === "checking" || stage === "downloading"
       );
       ui.updateBtn.classList.toggle("is-error", stage === "error");
-      const title = stage === "downloading"
-        ? t("Скачиваю обновление… {percent}%", { percent })
-        : t("Доступно обновление GarnyDS");
+      let title = t("Проверить обновления");
+      if (stage === "checking") {
+        title = t("Проверяю обновление…");
+      } else if (stage === "downloading") {
+        title = t("Скачиваю обновление… {percent}%", { percent });
+      } else if (available && latest) {
+        title = t("Доступно обновление GarnyDS {version}", { version: latest });
+      }
       ui.updateBtn.title = title;
       ui.updateBtn.setAttribute("aria-label", title);
+    }
+    if (ui.updateDot) {
+      ui.updateDot.classList.toggle("is-on", available);
     }
 
     const modalOpen = Boolean(ui.updateModal && !ui.updateModal.hidden);
@@ -3181,8 +3218,14 @@
             from: current,
             to: latest,
           });
-        } else if (current) {
+        } else if (stage === "checking" || (!checkedAt && stage !== "error")) {
+          ui.updateLead.textContent = t("Проверяю новые версии…");
+        } else if (current && latest) {
           ui.updateLead.textContent = t("Версия {version} — последняя.", {
+            version: current,
+          });
+        } else if (current) {
+          ui.updateLead.textContent = t("Текущая версия GarnyDS: {version}.", {
             version: current,
           });
         } else {
@@ -3215,14 +3258,23 @@
             ? t("Откройте страницу релизов и скачайте новую версию APK.")
             : t("Список изменений недоступен.");
         }
-        ui.updateNotes.textContent = notes;
-        ui.updateNotes.hidden = !available && stage !== "error";
+        ui.updateNotes.textContent = available ? notes : "";
+        ui.updateNotes.hidden = !available;
       }
       if (ui.updateInstallBtn) {
-        const installable = info.installable !== false && mode !== "apk";
+        const apkMode = mode === "apk";
+        const installable = available
+          ? Boolean(apkMode ? info.apkUrl : info.installable !== false)
+          : false;
         ui.updateInstallBtn.hidden = !installable;
         ui.updateInstallBtn.disabled = !available || busy;
-        ui.updateInstallBtn.textContent = t("Обновить сейчас");
+        ui.updateInstallBtn.textContent = apkMode
+          ? t("Скачать APK")
+          : t("Скачать и установить");
+      }
+      if (ui.updateCheckBtn) {
+        ui.updateCheckBtn.disabled =
+          stage === "checking" || stage === "downloading";
       }
       if (ui.updateReleaseLink) {
         const url = String(info.htmlUrl || "").trim();
@@ -3320,11 +3372,39 @@
     syncUpdatePolling();
   }
 
+  function openUpdateUrl(url) {
+    const href = String(url || "").trim();
+    if (!href) {
+      return;
+    }
+    const api = desktopApi();
+    if (api && typeof api.open_external === "function") {
+      Promise.resolve(api.open_external(href)).catch(() => null);
+      return;
+    }
+    // Браузерный режим: кликаем по готовой ссылке модалки.
+    if (ui.updateReleaseLink) {
+      ui.updateReleaseLink.href = href;
+      ui.updateReleaseLink.click();
+      return;
+    }
+    window.open(href, "_blank", "noopener");
+  }
+
   async function installUpdate() {
+    const info = updateInfo();
+    if (String(info.mode || "") === "apk") {
+      // Android: установщик внутри приложения недоступен — открываем APK.
+      openUpdateUrl(info.apkUrl || info.htmlUrl);
+      return;
+    }
     if (ui.updateInstallBtn) {
       ui.updateInstallBtn.disabled = true;
     }
-    await updateRequest("install");
+    const data = await updateRequest("install");
+    if (data && data.action === "open" && data.url) {
+      openUpdateUrl(data.url);
+    }
     syncUpdatePolling();
   }
 
@@ -3348,6 +3428,25 @@
     if (ui.updateInstallBtn) {
       ui.updateInstallBtn.addEventListener("click", installUpdate);
     }
+    if (ui.updateCheckBtn) {
+      ui.updateCheckBtn.addEventListener("click", () => {
+        if (updateActionPending) {
+          return;
+        }
+        renderUpdate(
+          Object.assign({}, updateInfo(), { stage: "checking", error: "" })
+        );
+        updateRequest("check");
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (ui.updateModal && !ui.updateModal.hidden) {
+        hideUpdateModal();
+      }
+    });
   }
 
   // --------------------------- Автопроброс UPnP ----------------------------- //
@@ -5199,6 +5298,15 @@
         cam: state.camOn,
         mic: state.micOn,
         screen: state.screenOn,
+        // id потока экрана: по нему вошедший участник отличает демонстрацию
+        // от камеры, даже если медиа придёт раньше этого сообщения.
+        screenId:
+          state.screenOn && state.screenStream ? state.screenStream.id : "",
+        screenAudio: Boolean(
+          state.screenOn &&
+            state.screenAudioTrack &&
+            state.screenAudioTrack.readyState === "live"
+        ),
         name: state.name,
       })
     );
@@ -7720,7 +7828,15 @@
     const peers = Array.isArray(message.peers) ? message.peers : [];
     peers.forEach((info) => {
       if (info && info.id) {
-        createPeer({ id: info.id, name: info.name, avatar: info.avatar }, false);
+        const peer = createPeer(
+          { id: info.id, name: info.name, avatar: info.avatar },
+          false
+        );
+        if (peer && info.media) {
+          // Сервер помнит последнее media-state: перезашедший участник сразу
+          // видит, что у соседа уже идёт демонстрация экрана.
+          applyPeerMediaState(peer, info.media);
+        }
       }
     });
     updateGridCount();
@@ -7778,6 +7894,11 @@
       playJoinSound();
       showToast(`${cleanName(peer.name)} подключился(ась) к комнате`);
       sendOffer(peer);
+      if (state.screenOn || state.screenAudioTrack) {
+        // Новый или перезашедший участник сразу узнаёт про демонстрацию:
+        // плитка получает метку «экран», а ontrack — id потока экрана.
+        sendMediaState();
+      }
       if (state.perf.active) {
         // Новый сосед должен узнать про экономию сразу: иначе он кодировал бы
         // видео в полном качестве до следующего переключения режима.
@@ -7846,24 +7967,53 @@
     endCall({ silent: true });
   }
 
+  // Применяет cam/mic/screen и метаданные экрана к карточке участника.
+  // Используется и живым media-state, и снимком из welcome при перезаходе.
+  function applyPeerMediaState(peer, data) {
+    if (!peer || !data || typeof data !== "object") {
+      return;
+    }
+    if (typeof data.cam === "boolean") {
+      peer.camOn = data.cam;
+    }
+    if (typeof data.mic === "boolean") {
+      peer.micOn = data.mic;
+    }
+    if (typeof data.screen === "boolean") {
+      peer.screenOn = data.screen;
+      if (!data.screen) {
+        peer.screenStream = null;
+      }
+    }
+    const screenId = typeof data.screenId === "string" ? data.screenId : "";
+    peer.screenId = peer.screenOn ? screenId : "";
+    peer.screenAudio = Boolean(peer.screenOn && data.screenAudio);
+    if (peer.screenOn && !peer.screenStream && peer.screenId && peer.remoteStream) {
+      // Медиа пришло раньше состояния: первый поток уже лежит в remoteStream,
+      // его id совпадает с screenId — значит это и есть демонстрация.
+      if (peer.remoteStream.id === peer.screenId) {
+        peer.screenStream = peer.remoteStream;
+      }
+    }
+    if (typeof data.name === "string" && cleanName(data.name)) {
+      peer.name = cleanName(data.name);
+    }
+    updatePeerCard(peer);
+    if (peer.screenOn && peer.screenStream) {
+      // Поток экрана уже пришёл раньше состояния — сразу показываем окно,
+      // если пользователь смотрел именно этого участника.
+      if (state.stageId === peer.id) {
+        openStage(peer);
+      }
+    }
+  }
+
   function onMediaState(message) {
     const peer = state.peers.get(message.from || message.peerId);
     if (!peer) {
       return;
     }
-    if (typeof message.cam === "boolean") {
-      peer.camOn = message.cam;
-    }
-    if (typeof message.mic === "boolean") {
-      peer.micOn = message.mic;
-    }
-    if (typeof message.screen === "boolean") {
-      peer.screenOn = message.screen;
-    }
-    if (typeof message.name === "string" && cleanName(message.name) !== peer.name) {
-      peer.name = cleanName(message.name);
-    }
-    updatePeerCard(peer);
+    applyPeerMediaState(peer, message);
   }
 
   async function onDescription(message) {
@@ -7982,6 +8132,11 @@
       micOn: true,
       screenOn: false,
       remoteStream: null,
+      // Поток демонстрации экрана и его id: нужны, чтобы отличить экран от
+      // камеры и пережить повторное согласование при входе нового участника.
+      screenStream: null,
+      screenId: "",
+      screenAudio: false,
       pendingIce: [],
       card: null,
       video: null,
@@ -7998,11 +8153,23 @@
     state.peers.set(id, peer);
     createPeerCard(peer);
 
+    // Демонстрация экрана уже идёт: её видео-трек обязан попасть в новое
+    // соединение ДО offer. Раньше экран добавлялся только внутри цикла по
+    // localStream, поэтому участник, перезашедший в комнату, у демонстрирующего
+    // без камеры (или вовсе без локального потока) оставался без картинки.
+    const screenVideo =
+      state.screenOn && state.screenStream
+        ? state.screenStream.getVideoTracks()[0] || null
+        : null;
+    const screenLive = Boolean(screenVideo && screenVideo.readyState === "live");
+    if (screenLive) {
+      try {
+        pc.addTrack(screenVideo, state.screenStream);
+      } catch (error) {
+        /* трек уже добавлен */
+      }
+    }
     if (state.localStream) {
-      const screenVideo =
-        state.screenOn && state.screenStream
-          ? state.screenStream.getVideoTracks()[0] || null
-          : null;
       state.localStream.getTracks().forEach((track) => {
         if (track.kind === "audio") {
           if (peer.micSender) {
@@ -8015,15 +8182,12 @@
           }
           return;
         }
-        const outgoing =
-          screenVideo && track.kind === "video" ? screenVideo : track;
+        // Экран заменяет камеру: второй видеотрек в SDP не нужен.
+        if (screenLive) {
+          return;
+        }
         try {
-          pc.addTrack(
-            outgoing,
-            screenVideo && outgoing === screenVideo
-              ? state.screenStream
-              : state.localStream
-          );
+          pc.addTrack(track, state.localStream);
         } catch (error) {
           /* трек уже добавлен */
         }
@@ -8059,6 +8223,13 @@
 
     pc.addEventListener("track", (event) => {
       const incoming = event.streams && event.streams[0];
+      // Поток демонстрации экрана узнаём по id из media-state. Даже если
+      // состояние пришло раньше медиа (или наоборот), экранный трек не должен
+      // теряться и затираться потоком камеры при повторном согласовании.
+      if (incoming && peer.screenId && incoming.id === peer.screenId) {
+        peer.screenStream = incoming;
+        peer.screenOn = true;
+      }
       if (!peer.remoteStream) {
         peer.remoteStream = incoming || new MediaStream();
       }
@@ -8083,6 +8254,11 @@
         attachRemoteAudio(peer, peer.remoteStream);
       }
       restartAnalyser(peer.id, peer.remoteStream);
+      if (peer.screenOn && state.stageId === peer.id) {
+        // Окно просмотра экрана этого участника уже открыто — подхватываем
+        // новый поток без действий пользователя.
+        openStage(peer);
+      }
       updatePeerCard(peer);
     });
 
@@ -8174,6 +8350,13 @@
       closeStage();
     }
     detachRemoteAudio(peer);
+    // Старые потоки и id демонстрации экрана не должны переживать выход из
+    // комнаты: при перезаходе создаются новые соединения и новые id потоков.
+    if (peer.video) {
+      peer.video.srcObject = null;
+    }
+    peer.screenId = "";
+    peer.screenStream = null;
     if (peer.remoteStream) {
       try {
         peer.remoteStream.getTracks().forEach((track) => track.stop());
@@ -8181,6 +8364,7 @@
         /* уже остановлены */
       }
     }
+    peer.remoteStream = null;
     try {
       peer.pc.close();
     } catch (error) {
@@ -8353,13 +8537,23 @@
     const attempts = [
       {
         video,
+        // Собеседники не должны слышать эхо собственного голоса: движок не
+        // воспроизводит захваченный системный звук локально у ведущего.
+        // suppressLocalAudioPlayback понимает Chromium/WebView2, остальные
+        // движки молча игнорируют незнакомое свойство.
         audio: {
+          suppressLocalAudioPlayback: true,
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
+          // Дубликат для ранних сборок Chromium, читавших systemAudio
+          // внутри audio (актуальные читают его на верхнем уровне).
           systemAudio: "include",
         },
+        systemAudio: "include",
       },
+      // Старый WebView2/браузер может отклонить незнакомые параметры аудио —
+      // тогда повторяем захват с простым audio: true (без подавления).
       { video, audio: true },
       {
         video,
@@ -8658,8 +8852,16 @@
         continue;
       }
       const videoSender = findSender(peer, "video");
-      if (videoSender) {
+      if (videoSender && cameraTrack) {
         tasks.push(videoSender.replaceTrack(cameraTrack).catch(() => {}));
+      } else if (videoSender) {
+        // Камеры нет (демонстрация шла без неё): сендер с остановленным
+        // экранным треком убираем, иначе у зрителей остаётся чёрный кадр.
+        try {
+          pc.removeTrack(videoSender);
+        } catch (error) {
+          /* соединение уже закрыто */
+        }
       } else if (cameraTrack) {
         try {
           pc.addTrack(
@@ -8953,6 +9155,20 @@
   function cinemaErrorText(video) {
     const code = Number((video && video.error && video.error.code) || 0);
     const title = String((state.cinemaSource && state.cinemaSource.title) || "");
+    if (state.cinemaTranscode && state.cinemaTranscode.active) {
+      if (code === 4) {
+        return (
+          "Сервер не смог отдать поток: проверьте, что фильм лежит на этом " +
+          "компьютере, а ffmpeg.exe — в папке программы."
+        );
+      }
+      if (code === 3) {
+        return "Ошибка декодирования потока: сервер перекодирует файл, попробуйте перемотать.";
+      }
+      if (code === 2) {
+        return "Поток прервался: файл мог измениться или диск недоступен.";
+      }
+    }
     if (code === 4 || /\.(mkv|avi|wmv|flv|ts|mov)$/i.test(title)) {
       return (
         "Браузер не воспроизводит этот формат (MKV/HEVC/AVI): " +
@@ -9176,6 +9392,10 @@
       video.controls = !locked && !guestViewer;
       video.classList.toggle("is-viewer", locked || guestViewer);
     }
+    if (ui.cinemaSeek) {
+      // Ползунок транскода — тоже управление просмотром.
+      ui.cinemaSeek.disabled = locked || guestViewer;
+    }
     if (ui.cinemaUrlInput) {
       ui.cinemaUrlInput.disabled = locked || guestViewer;
     }
@@ -9210,6 +9430,15 @@
     if (!url) {
       return "";
     }
+    // Фильм, который браузер не понимает (MKV/HEVC/AC-3), идёт через ffmpeg
+    // сервера комнаты: это тот же файл, но уже MP4 (H.264 + AAC).
+    if (source && source.transcode && source.fileId) {
+      return cinemaTranscodeUrl(
+        source,
+        (state.cinemaTranscode && state.cinemaTranscode.offset) || 0,
+        (state.cinemaTranscode && state.cinemaTranscode.sid) || ""
+      );
+    }
     if (cinemaIsInternetSource(source)) {
       return `/api/cinema/proxy?url=${encodeURIComponent(url)}`;
     }
@@ -9226,6 +9455,204 @@
     }
     // Совместимость со старыми сборками (до 3.2.1): они присылали localUrl.
     return cinemaPlayableUrl(roomUrl((source && source.localUrl) || url));
+  }
+
+  // ------------------- Перекодирование фильмов (ffmpeg) -------------------- //
+  // Браузер не умеет MKV, AVI, HEVC и AC-3. Сервер комнаты читает файл с
+  // диска и отдаёт fragmented MP4, но у такого потока нет собственного
+  // таймлайна: позиция = смещение (offset) + currentTime, а перемотка — это
+  // новый запрос к /api/cinema/stream с параметром start.
+  let cinemaSeekTimer = 0;
+
+  function cinemaNewSid() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return window.crypto.randomUUID().replace(/-/g, "");
+      }
+    } catch (error) {
+      /* старый WebView без crypto.randomUUID */
+    }
+    return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function cinemaTranscodeActive() {
+    const info = state.cinemaTranscode;
+    return Boolean(info && info.active);
+  }
+
+  function cinemaTranscodeUrl(source, time, sid) {
+    const fileId = String((source && source.fileId) || "");
+    const offset = Math.max(0, Number(time) || 0);
+    const key = String(sid || "");
+    return (
+      `/api/cinema/stream?fileId=${encodeURIComponent(fileId)}` +
+      `&start=${encodeURIComponent(offset.toFixed(1))}` +
+      `&sid=${encodeURIComponent(key)}`
+    );
+  }
+
+  // Общее время фильма: транскод начинается с нуля, а реальная позиция
+  // считается от смещения, с которого запущен ffmpeg.
+  function cinemaGlobalTime() {
+    const video = ui.cinemaVideo;
+    const local = Math.max(0, Number(video && video.currentTime) || 0);
+    const info = state.cinemaTranscode;
+    return info && info.active ? Math.max(0, info.offset + local) : local;
+  }
+
+  function cinemaSeekTickerStart() {
+    cinemaSeekTickerStop();
+    cinemaSeekTimer = window.setInterval(updateCinemaSeekUi, 500);
+  }
+
+  function cinemaSeekTickerStop() {
+    if (cinemaSeekTimer) {
+      window.clearInterval(cinemaSeekTimer);
+      cinemaSeekTimer = 0;
+    }
+  }
+
+  function updateCinemaSeekUi() {
+    const active = Boolean(
+      cinemaTranscodeActive() && state.cinemaSource && state.cinemaSource.url
+    );
+    if (ui.cinemaSeekWrap) {
+      ui.cinemaSeekWrap.hidden = !active;
+    }
+    if (ui.cinemaVideo) {
+      ui.cinemaVideo.classList.toggle("is-transcode", active);
+    }
+    if (!active) {
+      return;
+    }
+    const info = state.cinemaTranscode;
+    const total = Math.max(0, Number(info.duration) || 0);
+    const position = cinemaGlobalTime();
+    if (ui.cinemaSeek) {
+      const max = Math.max(1, Math.round(total || position + 1));
+      ui.cinemaSeek.max = String(max);
+      // Пока зритель тянет ползунок, значение не перебиваем часами.
+      if (!ui.cinemaSeek.matches(":active")) {
+        ui.cinemaSeek.value = String(Math.round(Math.min(position, max)));
+      }
+    }
+    if (ui.cinemaTime) {
+      ui.cinemaTime.textContent =
+        total > 0
+          ? `${cinemaTime(position)} / ${cinemaTime(total)}`
+          : cinemaTime(position);
+    }
+  }
+
+  // Останавливает ffmpeg этого зрителя: процесс не должен читать диск после
+  // выхода из кинозала, смены фильма или закрытия окна.
+  function stopCinemaTranscode(keepalive) {
+    const info = state.cinemaTranscode;
+    const sid = String((info && info.sid) || "");
+    if (sid) {
+      try {
+        fetch("/api/cinema/stream/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sid }),
+          keepalive: Boolean(keepalive),
+        }).catch(() => null);
+      } catch (error) {
+        /* страница уже закрывается */
+      }
+    }
+    state.cinemaTranscode = { active: false, sid: "", offset: 0, duration: 0 };
+    cinemaSeekTickerStop();
+    updateCinemaSeekUi();
+  }
+
+  // Запускает (или перезапускает) поток с нужной секунды. Сервер гасит
+  // прежний процесс этого sid перед стартом нового: лишних ffmpeg нет.
+  function startCinemaTranscode(source, time, options) {
+    const video = ui.cinemaVideo;
+    if (!video || !source || !source.fileId) {
+      return false;
+    }
+    const opts = options || {};
+    const info = state.cinemaTranscode || {};
+    const sid = String(opts.sid || info.sid || "") || cinemaNewSid();
+    const offset = Math.max(0, Number(time) || 0);
+    state.cinemaTranscode = {
+      active: true,
+      sid,
+      offset,
+      duration: Math.max(0, Number(source.duration || info.duration) || 0),
+    };
+    cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+    video.classList.add("is-transcode");
+    video.src = cinemaTranscodeUrl(source, offset, sid);
+    video.load();
+    if (opts.autoplay) {
+      seekWhenReady(video, 0, () => tryPlayRemote(video));
+    }
+    updateCinemaSeekUi();
+    cinemaSeekTickerStart();
+    return true;
+  }
+
+  function restartCinemaTranscode(time, playing) {
+    const source = state.cinemaSource || {};
+    if (!source.transcode || !source.fileId) {
+      return false;
+    }
+    const video = ui.cinemaVideo;
+    const shouldPlay =
+      typeof playing === "boolean"
+        ? playing
+        : Boolean(
+            (video && !video.paused) ||
+              (state.cinemaClock && state.cinemaClock.playing)
+          );
+    return startCinemaTranscode(source, time, {
+      autoplay: shouldPlay,
+      sid: state.cinemaTranscode && state.cinemaTranscode.sid,
+    });
+  }
+
+  // Перемотка: обычному файлу хватает currentTime, потоку ffmpeg нужен
+  // новый запрос с другой секундой.
+  function seekCinemaTo(time) {
+    const video = ui.cinemaVideo;
+    const target = Math.max(0, Number(time) || 0);
+    if (!video) {
+      return;
+    }
+    if (!cinemaTranscodeActive()) {
+      try {
+        video.currentTime = target;
+      } catch (error) {
+        /* метаданные ещё не готовы */
+      }
+      return;
+    }
+    restartCinemaTranscode(
+      target,
+      Boolean(state.cinemaClock && state.cinemaClock.playing)
+    );
+  }
+
+  // Узнаёт у сервера, можно ли играть файл напрямую или нужен ffmpeg.
+  async function probeCinemaMedia(fileId) {
+    const id = String(fileId || "");
+    if (!id) {
+      return null;
+    }
+    try {
+      const response = await fetch(
+        `/api/cinema/info?fileId=${encodeURIComponent(id)}`
+      );
+      if (!response.ok) {
+        return null;
+      }
+      return await response.json().catch(() => null);
+    } catch (error) {
+      return null;
+    }
   }
 
   // Ссылка на страницу превращается в прямой поток на сервере (yt-dlp).
@@ -9304,6 +9731,8 @@
   function clearCinemaSource(options) {
     const opts = options || {};
     destroyCinemaHls();
+    // Фильм закрыт: ffmpeg зрителя больше не нужен (процесс читал файл).
+    stopCinemaTranscode(false);
     cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
     const video = ui.cinemaVideo;
     if (video) {
@@ -9329,7 +9758,16 @@
     if (ui.cinemaWaiting) {
       ui.cinemaWaiting.hidden = true;
     }
-    state.cinemaSource = { kind: "", provider: "", url: "", link: "", title: "" };
+    state.cinemaSource = {
+      kind: "",
+      provider: "",
+      fileId: "",
+      url: "",
+      link: "",
+      title: "",
+      transcode: false,
+      duration: 0,
+    };
     state.cinemaClock = null;
     state.cinemaWaiting = false;
     state.cinemaLeaderId = null;
@@ -9349,6 +9787,9 @@
       return false;
     }
     destroyCinemaHls();
+    // Новый фильм: прежний ffmpeg этого зрителя останавливаем, иначе он
+    // продолжит читать старый файл.
+    stopCinemaTranscode(false);
     cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
     try {
       video.pause();
@@ -9377,6 +9818,8 @@
       link: source.link || (source.provider === "room" ? "" : source.url),
       localUrl: source.localUrl || "",
       title: source.title || "Видео",
+      transcode: Boolean(source.transcode),
+      duration: Math.max(0, Number(source.duration) || 0),
     };
     updateCinemaNow();
     updateCinemaRoleUi();
@@ -9393,6 +9836,13 @@
         tryPlayRemote(video);
       }
     };
+    // MKV/HEVC/AC-3 браузер не играет: поток готовит ffmpeg сервера, и
+    // перемотка у него своя (seekCinemaTo), а не currentTime.
+    if (state.cinemaSource.transcode && state.cinemaSource.fileId) {
+      return startCinemaTranscode(state.cinemaSource, startAt, {
+        autoplay: Boolean(opts.autoplay),
+      });
+    }
     if (state.cinemaSource.kind === "hls") {
       let HlsClass = window.Hls;
       if (!HlsClass) {
@@ -9520,6 +9970,8 @@
         url: source.url,
         link: source.link,
         title: source.title,
+        transcode: Boolean(source.transcode),
+        duration: Number(source.duration) || 0,
       },
       time,
       paused,
@@ -9556,7 +10008,7 @@
       sendCinemaMessage({
         type: "cinema_sync",
         action: "heartbeat",
-        time: Math.max(0, video.currentTime || 0),
+        time: cinemaGlobalTime(),
         paused: Boolean(video.paused),
       });
     }, CINEMA_HEARTBEAT_INTERVAL);
@@ -9580,23 +10032,20 @@
     }
     if (!cinemaIsLeader()) {
       const expected = cinemaExpectedTime();
-      if (expected !== null && Math.abs((video.currentTime || 0) - expected) > 0.4) {
-        try {
-          video.currentTime = Math.max(0, expected);
-        } catch (error) {
-          /* метаданные ещё не готовы */
-        }
+      if (expected !== null && Math.abs(cinemaGlobalTime() - expected) > 0.4) {
+        seekCinemaTo(expected);
         flashCinema("Управляет ведущий: пауза и перемотка синхронны у всех");
       }
       return;
     }
     const paused =
       action === "pause" ? true : action === "play" ? false : video.paused;
-    cinemaSetClock(video.currentTime || 0, !paused);
+    const current = cinemaGlobalTime();
+    cinemaSetClock(current, !paused);
     sendCinemaMessage({
       type: "cinema_sync",
       action,
-      time: Math.max(0, video.currentTime || 0),
+      time: current,
       paused,
     });
   }
@@ -9677,7 +10126,22 @@
     if (!video) {
       return;
     }
-    if (video.readyState < 1) {
+    if (cinemaTranscodeActive()) {
+      // У потока ffmpeg нет таймлайна: догоняем новой секундой запуска.
+      if (Math.abs(cinemaGlobalTime() - time) > 0.5) {
+        restartCinemaTranscode(time, !paused);
+      } else if (paused) {
+        if (!video.paused) {
+          try {
+            video.pause();
+          } catch (error) {
+            /* видео ещё не загружено */
+          }
+        }
+      } else if (video.paused) {
+        tryPlayRemote(video);
+      }
+    } else if (video.readyState < 1) {
       seekWhenReady(video, time, () => {
         if (!paused) {
           tryPlayRemote(video);
@@ -9736,13 +10200,9 @@
     if (!video || !clock || expected === null || video.readyState < 2) {
       return;
     }
-    const drift = (video.currentTime || 0) - expected;
+    const drift = cinemaGlobalTime() - expected;
     if (Math.abs(drift) > Math.max(limit, 3)) {
-      try {
-        video.currentTime = Math.max(0, expected);
-      } catch (error) {
-        /* метаданные ещё не готовы */
-      }
+      seekCinemaTo(Math.max(0, expected));
       video.playbackRate = 1;
     } else if (Math.abs(drift) > limit) {
       video.playbackRate = drift < 0 ? 1.08 : 0.94;
@@ -9812,6 +10272,12 @@
     }
     if (ui.cinemaUrlInput && !ui.cinemaUrlInput.value && state.cinemaSource.link) {
       ui.cinemaUrlInput.value = state.cinemaSource.link;
+    }
+    // Свёрнутый кинозал держит поток на паузе: после открытия ползунок и
+    // обновление времени должны снова идти.
+    if (cinemaTranscodeActive() && state.cinemaSource.url) {
+      cinemaSeekTickerStart();
+      updateCinemaSeekUi();
     }
     updateCinemaRoleUi();
     collapseChatForWorkspace();
@@ -10003,6 +10469,7 @@
       showToast("Сервер комнаты не выдал ссылку на видео");
       return false;
     }
+    const info = await probeCinemaMedia(payload.fileId);
     const source = {
       kind: "video",
       provider: "room",
@@ -10010,7 +10477,12 @@
       url,
       localUrl: `/api/files/${encodeURIComponent(payload.fileId)}/stream`,
       title: payload.name || name || "Локальный файл",
+      transcode: Boolean(info && info.transcode),
+      duration: Number(info && info.duration) || 0,
     };
+    if (info && info.transcode) {
+      setCinemaStatus("Сервер перекодирует фильм для браузера (MKV/HEVC/AC-3)…");
+    }
     return loadCinemaSource(source, { source });
   }
 
@@ -10045,6 +10517,7 @@
       showToast("Сервер комнаты не выдал ссылку на видео");
       return false;
     }
+    const info = await probeCinemaMedia(payload.fileId);
     const source = {
       kind: "video",
       provider: "room",
@@ -10052,7 +10525,12 @@
       url,
       localUrl: `/api/files/${encodeURIComponent(payload.fileId)}/stream`,
       title: payload.name || file.name || "Локальный файл",
+      transcode: Boolean(info && info.transcode),
+      duration: Number(info && info.duration) || 0,
     };
+    if (info && info.transcode) {
+      setCinemaStatus("Сервер перекодирует фильм для браузера (MKV/HEVC/AC-3)…");
+    }
     return loadCinemaSource(source, { source });
   }
   async function pickCinemaFile() {
@@ -10185,12 +10663,51 @@
         }
       });
     }
+    if (ui.cinemaSeek) {
+      ui.cinemaSeek.addEventListener("input", () => {
+        if (!ui.cinemaTime) {
+          return;
+        }
+        const value = Math.max(0, Number(ui.cinemaSeek.value) || 0);
+        const total = Math.max(0, Number(state.cinemaTranscode.duration) || 0);
+        ui.cinemaTime.textContent =
+          total > 0 ? `${cinemaTime(value)} / ${cinemaTime(total)}` : cinemaTime(value);
+      });
+      ui.cinemaSeek.addEventListener("change", () => {
+        const target = Math.max(0, Number(ui.cinemaSeek.value) || 0);
+        if (cinemaIsLockedViewer()) {
+          showToast(`Перематывает ${state.cinemaLeaderName || "ведущий"}`);
+          updateCinemaSeekUi();
+          return;
+        }
+        restartCinemaTranscode(
+          target,
+          Boolean(state.cinemaClock && state.cinemaClock.playing)
+        );
+        // Новая секунда запуска — это и есть перемотка: сообщаем всем.
+        state.cinemaApplyUntil = 0;
+        broadcastCinemaAction("seek");
+        flashCinema(`Вы перемотали на ${cinemaTime(target)}`);
+      });
+    }
+    // Окно закрывают: поток ffmpeg не должен остаться висеть без зрителя.
+    window.addEventListener("pagehide", () => {
+      if (cinemaTranscodeActive()) {
+        stopCinemaTranscode(true);
+      }
+    });
     updateCinemaRoleUi();
     const video = ui.cinemaVideo;
     if (video) {
       video.addEventListener("play", () => broadcastCinemaAction("play"));
       video.addEventListener("pause", () => broadcastCinemaAction("pause"));
-      video.addEventListener("seeked", () => broadcastCinemaAction("seek"));
+      video.addEventListener("seeked", () => {
+        // У потока ffmpeg перезагрузка источника тоже даёт seeked: перемотку
+        // в этом режиме отправляет сам ползунок (см. выше).
+        if (!cinemaTranscodeActive()) {
+          broadcastCinemaAction("seek");
+        }
+      });
       video.addEventListener("volumechange", () => {
         state.cinemaVolume = video.muted ? 0 : video.volume;
         if (ui.cinemaVolume) {
@@ -10209,6 +10726,15 @@
       // строка в журнале сразу показывает адрес потока и состояние сети.
       video.addEventListener("stalled", () => {
         clientLog(`кинозал: поток не идёт (${describeCinemaVideo(video)})`);
+      });
+      // Фильм закончился: ffmpeg больше не нужен, показ закрывается у всех.
+      video.addEventListener("ended", () => {
+        if (!state.inCall || !state.cinemaSource.url) {
+          return;
+        }
+        cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+        stopCinemaTranscode(false);
+        finishCinemaViewing();
       });
     }
     document.addEventListener("fullscreenchange", () => {
@@ -13958,6 +14484,11 @@
     document.addEventListener("click", resumeBlockedAudio, true);
     document.addEventListener("keydown", onGlobalKey);
     window.addEventListener("beforeunload", () => {
+      // Перекодировщик фильма живёт на сервере комнаты: без этого запроса
+      // ffmpeg продолжал бы читать файл после закрытия окна зрителя.
+      if (cinemaTranscodeActive()) {
+        stopCinemaTranscode(true);
+      }
       if (state.inCall) {
         endCall({ silent: true });
       }

@@ -5361,6 +5361,41 @@ body.is-guest-view .cinema-now {
   cursor: pointer;
 }
 
+/* Перемотка перекодированного фильма: у fragmented MP4 нет собственного
+   таймлайна, позиция считается по смещению потока (offset + currentTime). */
+.cinema-seek {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.cinema-seek[hidden] {
+  display: none;
+}
+
+.cinema-seek-range {
+  flex: 1 1 auto;
+  min-width: 90px;
+  accent-color: var(--blurple);
+  cursor: pointer;
+}
+
+.cinema-seek-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+/* Поток ffmpeg отдаётся фрагментами: длительность появляется только после
+   конца файла, поэтому нативный таймлайн показывал бы «0:00 из ∞». */
+.cinema-video.is-transcode::-webkit-media-controls-timeline,
+.cinema-video.is-transcode::-webkit-media-controls-current-time-display,
+.cinema-video.is-transcode::-webkit-media-controls-time-remaining-display {
+  display: none;
+}
+
 .cinema-flash {
   position: absolute;
   left: 50%;
@@ -10072,54 +10107,54 @@ html.perf-throttle .cinema-panel {
 }
 
 /* --------------------- Обновление приложения (GitHub) --------------------- */
-/* Кнопка «Обновить» в шапке: бирюзовая пилюля рядом с номером версии. */
+/* Кнопка «Обновить» в шапке: та же пилюля, что у «Почта», плюс точка-индикатор. */
 .update-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(75, 227, 214, 0.55);
-  background: linear-gradient(135deg, #4be3d6, #22c1b4);
-  color: #04211f;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.2px;
-  cursor: pointer;
-  animation: update-pulse 2.4s ease-in-out infinite;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+  position: relative;
 }
 
-.update-btn[hidden] {
-  display: none;
-}
-
-.update-btn:hover,
-.update-btn:focus-visible {
-  box-shadow: 0 0 0 3px rgba(75, 227, 214, 0.22);
-}
-
-.update-btn:active {
-  transform: translateY(1px);
+.update-btn .icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
 }
 
 .update-btn.is-busy {
   cursor: progress;
-  opacity: 0.88;
-  animation: none;
+}
+
+.update-btn.is-busy .icon {
+  animation: update-spin 1.1s linear infinite;
 }
 
 .update-btn.is-error {
-  background: linear-gradient(135deg, #ff9b9b, #e05353);
-  border-color: rgba(255, 138, 138, 0.6);
-  color: #2a0505;
-  animation: none;
+  border-color: rgba(255, 138, 138, 0.65);
 }
 
-.update-btn-short {
-  display: none;
+/* Точка загорается бирюзовым, когда на GitHub есть новая версия. */
+.update-dot {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4be3d6;
+  box-shadow: 0 0 0 2px rgba(8, 23, 52, 0.85), 0 0 6px rgba(75, 227, 214, 0.9);
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: none;
+}
+
+.update-dot.is-on {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@keyframes update-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes update-pulse {
@@ -10214,21 +10249,13 @@ html.perf-throttle .cinema-panel {
 }
 
 @media (max-width: 560px) {
-  /* На узком телефоне в шапке помещается только стрелка. */
+  /* На узком телефоне кнопка обновления остаётся только иконкой с точкой. */
   .update-btn {
-    min-height: 22px;
     padding: 0 8px;
-    font-size: 11px;
   }
 
-  .update-btn-long {
+  .update-btn .theme-btn-label {
     display: none;
-  }
-
-  .update-btn-short {
-    display: inline;
-    font-size: 13px;
-    line-height: 1;
   }
 }
 
