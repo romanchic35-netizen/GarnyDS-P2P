@@ -4350,7 +4350,11 @@
   }
 
   // Глобальный IPv6 хоста приходит из /api/network (параллельный слушатель).
+  // В APK слушатель только IPv4, поэтому IPv6-ссылок и кнопок там нет.
   function ipv6Address() {
+    if (state.androidShell) {
+      return "";
+    }
     const network = state.network || {};
     return String(network.ipv6 || "").trim();
   }
@@ -4408,14 +4412,25 @@
     return ip ? `${ip}:${serverPort()}` : "";
   }
 
+  // Схема ссылки приглашения: та же, что у сервера комнаты (/api/network →
+  // scheme). В APK сертификата нет и сервер работает по http, иначе ссылка
+  // из приглашения не открылась бы.
+  function inviteScheme() {
+    const scheme = String((state.network || {}).scheme || "").trim();
+    if (scheme === "http" || scheme === "https") {
+      return scheme;
+    }
+    return ownFileScheme();
+  }
+
   // Ссылка на IPv4-адрес (локальный или внешний) — без IPv6.
   function inviteLinkV4() {
     const external = whiteIpv4Address();
     if (external) {
-      return `https://${external}/`;
+      return `${inviteScheme()}://${external}/`;
     }
     const ip = localIpv4Address();
-    return ip ? `https://${hostForUrl(ip)}:${serverPort()}/` : "";
+    return ip ? `${inviteScheme()}://${hostForUrl(ip)}:${serverPort()}/` : "";
   }
 
   // Чистая ссылка для внешнего браузера: только адрес и порт, без данных хоста.
@@ -4424,7 +4439,7 @@
     if (!address) {
       return "";
     }
-    return `https://${address}/`;
+    return `${inviteScheme()}://${address}/`;
   }
 
   // Ссылки для приглашения: основная и резервная (IPv4 или IPv6).

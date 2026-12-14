@@ -127,7 +127,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.2.2"
+APP_VERSION = "4.2.3"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -684,7 +684,7 @@ def cert_dir() -> Path:
 
 
 def _certificate_sans() -> List[Any]:
-    """SAN для сертификата: localhost, локальные IPv4 и глобальный IPv6.
+    """SAN для сертификата: localhost, локальные IPv4 и все глобальные IPv6.
 
     Имя ПК не попадает в сертификат: он нейтральный и одинаковый у всех
     установок, а вход в интерфейс идёт по https://127.0.0.1:<порт>.
@@ -702,9 +702,14 @@ def _certificate_sans() -> List[Any]:
             continue
         seen.add(ip)
         names.append(x509.IPAddress(ipaddress.ip_address(ip)))
-    ipv6 = global_ipv6_address()
-    if ipv6:
-        names.append(x509.IPAddress(ipaddress.IPv6Address(ipv6)))
+    for ipv6 in collect_ipv6_addresses():
+        if ipv6 in seen:
+            continue
+        try:
+            names.append(x509.IPAddress(ipaddress.IPv6Address(ipv6)))
+        except ValueError:
+            continue
+        seen.add(ipv6)
     return names
 
 
@@ -730,9 +735,17 @@ def _cert_passes_checks(cert_path: Path, key_path: Path) -> bool:
         return False
     if not isinstance(meta, dict) or meta.get("scheme") != CERT_SCHEME:
         return False
-    # Глобальный IPv6 мог появиться или смениться (DHCPv6, новый префикс
-    # провайдера): тогда SAN устарел и сертификат перевыпускается.
-    if str(meta.get("ipv6") or "") != global_ipv6_address():
+    # Глобальные IPv6 могли появиться или смениться (DHCPv6, новый префикс
+    # провайдера): тогда SAN устарел и сертификат перевыпускается. Сравниваем
+    # весь список адресов, а не только первый, — в SAN теперь входят все.
+    expected_v6 = sorted(collect_ipv6_addresses())
+    saved_v6 = meta.get("ipv6Addresses")
+    if saved_v6 is None:
+        saved_v6 = [meta.get("ipv6")] if meta.get("ipv6") else []
+    if not isinstance(saved_v6, (list, tuple)):
+        saved_v6 = [saved_v6]
+    saved_list = sorted(str(item) for item in saved_v6 if str(item or "").strip())
+    if saved_list != expected_v6:
         return False
     try:
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
@@ -842,6 +855,7 @@ def ensure_certificates() -> Optional[tuple]:
                     "key": "ECDSA P-256",
                     "tls": [TLS_MIN_VERSION, "TLSv1.3"],
                     "ipv6": global_ipv6_address(),
+                    "ipv6Addresses": collect_ipv6_addresses(),
                     "created": now.isoformat(),
                 },
                 ensure_ascii=False,
@@ -2140,14 +2154,35 @@ def ipv6_public_link(port: int, path: str = "/") -> str:
 
 
 def ipv6_payload(port: int) -> Dict[str, Any]:
-    """Сведения об IPv6 для интерфейса: адрес, ссылка и доступность."""
+    """Сведения об IPv6 для интерфейса: адрес, ссылка и доступность.
+
+    Адрес и ссылка отдаются только когда IPv6-слушатель этого порта реально
+    поднят (``ipv6_listener_running``): при занятом порте, в APK (там поднят
+    только IPv4) и без поддержки IPv6 в системе ссылка была бы нерабочей,
+    а интерфейс предлагал бы её как основной канал приглашения.
+    Список найденных адресов остаётся в ``addresses`` для диагностики.
+    """
     addresses = collect_ipv6_addresses()
-    address = addresses[0] if addresses else ""
+    first = addresses[0] if addresses else ""
+    listening = bool(first) and ipv6_listener_running(port)
+    address = first if listening else ""
+    error = ipv6_listen_error(port)
+    if not address and not error:
+        if IS_ANDROID:
+            error = "в APK IPv6-слушатель не поднимается"
+        elif not _ipv6_supported():
+            error = "IPv6 не поддерживается системой"
+        elif not addresses:
+            error = "нет глобального IPv6-адреса"
+        else:
+            error = "IPv6-слушатель не запущен"
     return {
         "available": bool(address),
         "supported": _ipv6_supported(),
         "address": address,
         "addresses": addresses,
+        "listening": listening,
+        "listenError": error,
         "url": address_link(address, port),
     }
 
@@ -4449,6 +4484,8 @@ def create_app(
                 "ipv6Addresses": ipv6["addresses"],
                 "ipv6Available": ipv6["available"],
                 "ipv6Supported": ipv6["supported"],
+                "ipv6Listening": ipv6["listening"],
+                "ipv6ListenError": ipv6["listenError"],
                 "ipv6Url": ipv6["url"].replace("https://", f"{scheme}://", 1),
                 "scheme": scheme,
                 "mode": "host" if host_mode else "guest",
@@ -5066,6 +5103,11 @@ def create_app(
         found = {"127.0.0.1", "::1", "localhost"}
         try:
             for address in collect_ipv4_addresses():
+                found.add(str(address))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for address in collect_ipv6_addresses():
                 found.add(str(address))
         except Exception:  # noqa: BLE001
             pass
@@ -7153,7 +7195,48 @@ def create_app(
 # --------------------------------------------------------------------------- #
 _ipv6_servers_lock = threading.Lock()
 _ipv6_servers: List[Any] = []
+# Реальные слушатели IPv6 по портам: порт есть в множестве, только пока
+# параллельный uvicorn-сервер запущен. По нему интерфейс узнаёт, работает ли
+# IPv6-ссылка (в APK слушатель не поднимается, при занятом порте — тоже).
+_ipv6_listen_ok: set = set()
+_ipv6_listen_errors: Dict[int, str] = {}
 FIREWALL_RULE_PREFIX = "GarnyDS TCP"
+
+
+def _set_ipv6_listener_state(port: int, ok: bool, error: str = "") -> None:
+    """Запоминает, слушает ли IPv6-сервер порт (и текст последней ошибки)."""
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return
+    with _ipv6_servers_lock:
+        if ok:
+            _ipv6_listen_ok.add(number)
+            _ipv6_listen_errors.pop(number, None)
+        else:
+            _ipv6_listen_ok.discard(number)
+            if error:
+                _ipv6_listen_errors[number] = str(error)
+
+
+def ipv6_listener_running(port: int) -> bool:
+    """True, если IPv6-слушатель этого порта реально запущен."""
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return False
+    with _ipv6_servers_lock:
+        return number in _ipv6_listen_ok
+
+
+def ipv6_listen_error(port: int) -> str:
+    """Текст последней ошибки запуска IPv6-слушателя (пусто, если её нет)."""
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return ""
+    with _ipv6_servers_lock:
+        return str(_ipv6_listen_errors.get(number, ""))
 
 
 def _run_netsh(args: Sequence[str]) -> int:
@@ -7222,6 +7305,7 @@ def ensure_firewall_rules(ports: Sequence[int]) -> List[int]:
 def _ipv6_listen_socket(port: int) -> Optional[socket.socket]:
     """Слушающий сокет IPv6-only; ``None``, если IPv6 нет или порт занят."""
     if not _ipv6_supported():
+        _set_ipv6_listener_state(port, False, "IPv6 не поддерживается системой")
         return None
     sock = None
     try:
@@ -7241,6 +7325,7 @@ def _ipv6_listen_socket(port: int) -> Optional[socket.socket]:
             except OSError:
                 pass
         log("IPv6: порт %d недоступен (%s) — работаем только по IPv4" % (int(port), exc))
+        _set_ipv6_listener_state(port, False, "порт недоступен: %s" % exc)
         return None
 
 
@@ -7261,6 +7346,7 @@ def start_ipv6_server(
     локальном адресе, а IPv6-сокет там только мешает запуску.
     """
     if IS_ANDROID:
+        _set_ipv6_listener_state(port, False, "в APK IPv6-слушатель не поднимается")
         return None
     sock = _ipv6_listen_socket(port)
     if sock is None:
@@ -7269,6 +7355,7 @@ def start_ipv6_server(
         import uvicorn
     except Exception as exc:  # noqa: BLE001
         log("IPv6: uvicorn недоступен (%s) — работаем только по IPv4" % exc)
+        _set_ipv6_listener_state(port, False, "uvicorn недоступен: %s" % exc)
         try:
             sock.close()
         except OSError:
@@ -7294,6 +7381,7 @@ def start_ipv6_server(
         server = uvicorn.Server(config)
     except Exception as exc:  # noqa: BLE001
         log("IPv6: не удалось создать сервер (%s) — работаем по IPv4" % exc)
+        _set_ipv6_listener_state(port, False, "не удалось создать сервер: %s" % exc)
         try:
             sock.close()
         except OSError:
@@ -7306,7 +7394,9 @@ def start_ipv6_server(
             server.run(sockets=[sock])
         except Exception as exc:  # noqa: BLE001
             log("IPv6: сервер остановлен (%s)" % exc)
+            _set_ipv6_listener_state(port, False, str(exc))
         finally:
+            _set_ipv6_listener_state(port, False)
             try:
                 sock.close()
             except OSError:
@@ -7314,6 +7404,7 @@ def start_ipv6_server(
 
     thread = threading.Thread(target=_serve, name=name, daemon=True)
     thread.start()
+    _set_ipv6_listener_state(port, True)
     with _ipv6_servers_lock:
         _ipv6_servers.append(server)
     log(
@@ -7328,6 +7419,7 @@ def stop_ipv6_servers() -> None:
     with _ipv6_servers_lock:
         servers = list(_ipv6_servers)
         _ipv6_servers.clear()
+        _ipv6_listen_ok.clear()
     for server in servers:
         try:
             server.should_exit = True
@@ -7897,10 +7989,6 @@ def run_server_only(
         log(f"  доступен по адресу {scheme}://{ip}:{port} ({describe_ip(ip)})")
         if share_port:
             log(f"  раздача файлов: {scheme}://{ip}:{share_port}")
-    for ipv6 in collect_ipv6_addresses():
-        log(f"  доступен по IPv6: {scheme}://[{ipv6}]:{port}")
-        if share_port:
-            log(f"  раздача файлов: {scheme}://[{ipv6}]:{share_port}")
     options: Dict[str, Any] = {
         "host": "0.0.0.0",
         "port": port,
@@ -7916,7 +8004,13 @@ def run_server_only(
         apply_tls(config)
     server = uvicorn.Server(config)
     # Параллельный IPv6-слушатель: сервер без окна тоже доступен по IPv6.
-    start_ipv6_server(app, port, certificates, name="GarnyDS-IPv6")
+    # Адреса попадают в журнал только если слушатель реально поднялся:
+    # в APK и при занятом порте IPv6-доступа нет.
+    if start_ipv6_server(app, port, certificates, name="GarnyDS-IPv6") is not None:
+        for ipv6 in collect_ipv6_addresses():
+            log(f"  доступен по IPv6: {scheme}://[{ipv6}]:{port}")
+            if share_port:
+                log(f"  раздача файлов: {scheme}://[{ipv6}]:{share_port}")
     try:
         server.run()
     finally:
