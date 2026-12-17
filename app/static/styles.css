@@ -318,7 +318,18 @@ body {
   gap: 6px;
   overflow-x: auto;
   padding: 2px 2px 4px;
-  scrollbar-width: thin;
+  /* Лента аватарок листается пальцем и колесом, но полоса прокрутки не нужна:
+     она укорачивала ряд и на телефоне выглядела как лишняя рамка. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+#avatar-picker::-webkit-scrollbar,
+.avatar-picker::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .avatar-pick {
@@ -1173,6 +1184,32 @@ body {
 .ctrl-btn.danger .icon {
   width: 24px;
   height: 24px;
+}
+
+/* Кнопка звука звонка (только в APK): акцент, когда звук идёт в основной
+   динамик, нейтральный вид — когда в разговорный или в наушники. */
+.audio-route .icon-earpiece {
+  display: none;
+}
+
+.audio-route.is-earpiece .icon-speaker {
+  display: none;
+}
+
+.audio-route.is-earpiece .icon-earpiece {
+  display: block;
+}
+
+.audio-route.is-speaker {
+  color: var(--ok-text);
+  background: rgba(35, 165, 90, 0.16);
+  border-color: rgba(35, 165, 90, 0.42);
+}
+
+.audio-route.is-earpiece {
+  color: var(--text-dim);
+  background: rgba(var(--glass-rgb), 0.05);
+  border-color: var(--border-soft);
 }
 
 .ctrl-caption {
@@ -6208,6 +6245,14 @@ body.is-mobile .chat-close-btn {
     height: 16px;
   }
 
+  /* Кнопка звука звонка: иконка и короткая подпись, ряд не растягивает. */
+  #audio-route-btn {
+    flex: 0 0 auto;
+    min-width: 46px;
+    max-width: 64px;
+    padding: 0 4px;
+  }
+
   .ctrl-btn.danger {
     flex: 0 0 auto;
     min-width: 84px;
@@ -6344,6 +6389,11 @@ body.is-mobile .chat-close-btn {
     font-size: 9px;
   }
 
+  #audio-route-btn {
+    min-width: 42px;
+    max-width: 56px;
+  }
+
   .ctrl-caption {
     letter-spacing: 0;
   }
@@ -6379,6 +6429,10 @@ body.is-mobile .chat-close-btn {
     flex: 0 1 auto;
     min-width: 54px;
     padding: 6px 8px;
+  }
+
+  #audio-route-btn {
+    flex: 0 0 auto;
   }
 
   .ctrl-btn .icon {

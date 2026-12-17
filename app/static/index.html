@@ -116,6 +116,9 @@
       <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
       <path d="M18.5 5.5a9 9 0 0 1 0 13"></path>
     </symbol>
+    <symbol id="i-earpiece" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6.5 3h3l1.5 4.5-2 1.5a12 12 0 0 0 6 6l1.5-2L21 14.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5a2 2 0 0 1 2-2z"></path>
+    </symbol>
     <symbol id="i-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M11 5L6 9H3v6h3l5 4V5z"></path>
       <path d="M16 9l5 6"></path>
@@ -782,6 +785,12 @@
           <button id="lan-btn" class="ctrl-btn" type="button" title="Виртуальная LAN (для игр по сети)">
             <svg class="icon"><use href="#i-lan"></use></svg>
             <span class="ctrl-caption">Вирт. LAN</span>
+          </button>
+
+          <button id="audio-route-btn" class="ctrl-btn audio-route is-speaker" type="button" title="Звук звонка: основной динамик" hidden>
+            <svg class="icon icon-speaker"><use href="#i-volume"></use></svg>
+            <svg class="icon icon-earpiece"><use href="#i-earpiece"></use></svg>
+            <span class="ctrl-caption" id="audio-route-caption">Динамик</span>
           </button>
 
           <button id="hangup-btn" class="ctrl-btn danger" type="button" title="Завершить звонок">

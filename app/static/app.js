@@ -182,6 +182,8 @@
     localExpandBtn: $("local-expand-btn"),
     localHint: $("local-hint"),
     hangupBtn: $("hangup-btn"),
+    audioRouteBtn: $("audio-route-btn"),
+    audioRouteCaption: $("audio-route-caption"),
     gamesToggleBtn: $("games-toggle-btn"),
     gamesScreen: $("games-screen"),
     gamesWindow: $("games-window"),
@@ -407,6 +409,9 @@
     analysers: new Map(),
     speakingUntil: new Map(),
     meterTimer: 0,
+    // Звук звонка в APK: «speaker» — основной динамик, «earpiece» — «у уха».
+    audioRoute: "speaker",
+    audioRouteTimer: null,
     blockedAudio: [],
     cameraId: "",
     micId: "",
@@ -642,6 +647,16 @@
     }
     if (ui.lanPill) {
       ui.lanPill.hidden = true;
+    }
+    if (ui.audioRouteBtn) {
+      // Переключение «основной динамик / у уха» есть только в APK: в браузере
+      // маршрутом звонка распоряжается сама система.
+      const show = Boolean(androidAudioRouteBridge());
+      ui.audioRouteBtn.hidden = !show;
+      ui.audioRouteBtn.setAttribute("aria-hidden", show ? "false" : "true");
+      if (show) {
+        syncAudioRouteButton(state.audioRoute);
+      }
     }
     if (ui.guideModal) {
       const scroll = ui.guideModal.querySelector(".guide-scroll");
@@ -985,6 +1000,18 @@
     "Кинозал (K)": "Cinema hall (K)",
     "Виртуальная LAN (для игр по сети)": "Virtual LAN (for network games)",
     "Завершить звонок": "End the call",
+    // Звук звонка в оболочке Android: кнопка «Динамик / У уха».
+    "Динамик": "Speaker",
+    "Наушники": "Headset",
+    "У уха": "At ear",
+    "Звук звонка: основной динамик": "Call sound: main speaker",
+    "Звук звонка: разговорный динамик": "Call sound: earpiece",
+    "Звук звонка: наушники": "Call sound: headset",
+    "Звук: основной динамик": "Sound: main speaker",
+    "Звук: разговорный динамик": "Sound: earpiece",
+    "Звук: наушники": "Sound: headset",
+    "Переключение звука доступно в приложении GarnyDS":
+      "Sound switching is available in the GarnyDS app",
     "Звук уведомлений о новых участниках включён": "New-participant notification sound is on",
     "Скрыть чат": "Hide the chat",
     "Прикрепить файл": "Attach a file",
@@ -11527,6 +11554,112 @@
     }
   }
 
+  // Кнопка «Динамик / У уха» в звонке: в APK переключает звук между основным
+  // динамиком и разговорным. Гарнитура важнее выбора — её сообщает оболочка.
+  function androidAudioRouteBridge() {
+    const bridge = androidShellBridge();
+    if (!bridge || typeof bridge.setMainSpeaker !== "function") {
+      return null;
+    }
+    return bridge;
+  }
+
+  const AUDIO_ROUTE_TITLES = {
+    speaker: "Звук: основной динамик",
+    earpiece: "Звук: разговорный динамик",
+    headset: "Звук: наушники",
+  };
+
+  const AUDIO_ROUTE_CAPTIONS = {
+    speaker: "Динамик",
+    earpiece: "У уха",
+    headset: "Наушники",
+  };
+
+  // Приводит кнопку к маршруту: "speaker" | "earpiece" | "headset".
+  function syncAudioRouteButton(route) {
+    if (!ui.audioRouteBtn) {
+      return;
+    }
+    const value = route === "earpiece" || route === "headset" ? route : "speaker";
+    state.audioRoute = value;
+    ui.audioRouteBtn.classList.toggle("is-speaker", value === "speaker");
+    ui.audioRouteBtn.classList.toggle("is-earpiece", value !== "speaker");
+    const title = t(AUDIO_ROUTE_TITLES[value] || AUDIO_ROUTE_TITLES.speaker);
+    ui.audioRouteBtn.title = title;
+    ui.audioRouteBtn.setAttribute("aria-label", title);
+    if (ui.audioRouteCaption) {
+      ui.audioRouteCaption.textContent = t(
+        AUDIO_ROUTE_CAPTIONS[value] || AUDIO_ROUTE_CAPTIONS.speaker
+      );
+    }
+  }
+
+  // Выбор звука звонка: true — основной динамик, false — разговорный.
+  function applyAndroidAudioRoute(preferMainSpeaker) {
+    const bridge = androidAudioRouteBridge();
+    if (!bridge) {
+      return;
+    }
+    let route = "";
+    try {
+      route = String(bridge.setMainSpeaker(Boolean(preferMainSpeaker)) || "");
+    } catch (error) {
+      route = "";
+    }
+    if (route) {
+      syncAudioRouteButton(route);
+    }
+  }
+
+  // Читает маршрут из оболочки: система могла переключить звук сама.
+  function syncAudioRouteFromBridge() {
+    const bridge = androidAudioRouteBridge();
+    if (!bridge || typeof bridge.getAudioRoute !== "function") {
+      return;
+    }
+    let route = "";
+    try {
+      route = String(bridge.getAudioRoute() || "");
+    } catch (error) {
+      route = "";
+    }
+    if (route) {
+      syncAudioRouteButton(route);
+    }
+  }
+
+  function cancelAndroidAudioRoute() {
+    if (state.audioRouteTimer) {
+      window.clearTimeout(state.audioRouteTimer);
+      state.audioRouteTimer = null;
+    }
+  }
+
+  // Система иногда возвращает разговорный динамик сразу после входа в
+  // разговорный режим, поэтому через 800 мс уточняем маршрут ещё раз.
+  function scheduleAndroidAudioRoute() {
+    cancelAndroidAudioRoute();
+    state.audioRouteTimer = window.setTimeout(() => {
+      state.audioRouteTimer = null;
+      if (!state.inCall) {
+        return;
+      }
+      applyAndroidAudioRoute(state.audioRoute !== "earpiece");
+      syncAudioRouteFromBridge();
+    }, 800);
+  }
+
+  // Клик по кнопке звука: меняет «основной динамик» на «у уха» и обратно.
+  function toggleAudioRoute() {
+    if (!androidAudioRouteBridge()) {
+      showToast("Переключение звука доступно в приложении GarnyDS");
+      return;
+    }
+    applyAndroidAudioRoute(state.audioRoute !== "speaker");
+    showToast(AUDIO_ROUTE_TITLES[state.audioRoute] || AUDIO_ROUTE_TITLES.speaker);
+  }
+
   // Абсолютная ссылка на файл своего сервера. Мост принимает только адреса
   // 127.0.0.1/localhost и путь /api/files/, поэтому адрес собирается заново из
   // fileId, а не берётся из объявления.
@@ -14368,8 +14501,13 @@
     state.mode = mode;
     state.inCall = true;
     state.leaving = false;
-    // Смартфон: разговорный режим звука и гарнитура вместо громкой связи.
+    // Смартфон: разговорный режим звука и гарнитура вместо громкой связи;
+    // по умолчанию звонок идёт в основной динамик, кнопка переключает «у уха».
     androidCallAudio(true);
+    state.audioRoute = "speaker";
+    syncAudioRouteButton("speaker");
+    applyAndroidAudioRoute(true);
+    scheduleAndroidAudioRoute();
     // Внутри комнаты почту не проверяем: поиск на паузе до выхода.
     emailSyncRoomState(true);
     state.isHost = mode === "host";
@@ -14604,8 +14742,11 @@
       ui.localSpeak.classList.remove("is-on");
     }
 
-    // Смартфон: обычный режим звука после звонка.
+    // Смартфон: обычный режим звука после звонка, следующий начнётся с динамика.
+    cancelAndroidAudioRoute();
     androidCallAudio(false);
+    state.audioRoute = "speaker";
+    syncAudioRouteButton("speaker");
     state.inCall = false;
     // Вернулись в главное меню: продолжаем 10-минутную сессию поиска.
     emailSyncRoomState(false);
@@ -14939,6 +15080,9 @@
     }
     if (ui.hangupBtn) {
       ui.hangupBtn.addEventListener("click", () => endCall());
+    }
+    if (ui.audioRouteBtn) {
+      ui.audioRouteBtn.addEventListener("click", toggleAudioRoute);
     }
     if (ui.inviteBtn) {
       // В комнате «Пригласить» сразу копирует код: без лишнего окна.

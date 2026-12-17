@@ -127,7 +127,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.2.3.1"
+APP_VERSION = "4.2.3.2"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -573,12 +573,17 @@ def run_update_exit_hooks() -> None:
 #  Версия приложения и проверка доступного обновления
 # --------------------------------------------------------------------------- #
 def parse_version(value: str) -> tuple:
-    """Превращает «1.5.2» в сравниваемый кортеж чисел."""
+    """Превращает «1.5.2» или «4.2.3.2» в сравниваемый кортеж из 4 чисел.
+
+    Кортеж всегда добивается нулями до четырёх элементов: иначе «4.2.3» и
+    «4.2.3.0» давали бы разную длину, а «4.2.3.2» и «4.2.3» сравнивались бы
+    как разные версии при равных первых трёх числах.
+    """
     parts: List[int] = []
     for chunk in str(value or "").replace("-", ".").replace("_", ".").split("."):
         digits = "".join(ch for ch in chunk if ch.isdigit())
         parts.append(int(digits) if digits else 0)
-    while len(parts) < 3:
+    while len(parts) < 4:
         parts.append(0)
     return tuple(parts[:4])
 

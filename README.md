@@ -92,7 +92,7 @@ python app\main.py --server-only --port 8000
 
 Полноценный установщик для Windows собирает `tools\build_installer.ps1`
 (Inno Setup 7, оформление в фирменных цветах приложения):
-`dist\GarnyDS-4.2.3.1-setup.exe`. Скрипт сам скачивает компилятор Inno Setup в
+`dist\GarnyDS-4.2.3.2-setup.exe`. Скрипт сам скачивает компилятор Inno Setup в
 `%LOCALAPPDATA%\GarnyDS-Build` (права администратора для этого не нужны),
 перерисовывает картинки мастера (`tools\make_installer_assets.py`) и берёт
 версию из `APP_VERSION`. Проверка готового файла — `python
@@ -116,7 +116,7 @@ tools\installer_check.py` (версия в ресурсе, свежесть сб
 токена только 60 запросов в час. Когда релиз новее, на кнопке загорается
 бирюзовая точка, а в окне обновления видны заметки и прогресс загрузки. Версию
 берём из тега, названия релиза или имени файла, поэтому тег может быть любым
-(например, `P2P`), а номер вида `4.2.3` находится в имени установщика.
+(например, `P2P`), а номер вида `4.2.3.2` находится в имени установщика.
 
 В Windows приложение скачивает `GarnyDS-<версия>-setup.exe`, сверяет SHA-256
 (поле `digest` файла в GitHub API или `SHA256SUMS.txt` релиза; при несовпадении
@@ -128,8 +128,8 @@ GarnyDS, заменяет файлы и возвращает программу 
 Посмотреть мастер, не устанавливая программу и не подтверждая UAC:
 
 ```powershell
-& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.2.3.1 /DLowPriv tools\installer.iss
-# dist\GarnyDS-4.2.3.1-setup-preview.exe
+& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.2.3.2 /DLowPriv tools\installer.iss
+# dist\GarnyDS-4.2.3.2-setup-preview.exe
 ```
 
 Иконка окна, `.exe` и favicon собираются из `app\bear_*.png` скриптом
@@ -145,11 +145,11 @@ GarnyDS, заменяет файлы и возвращает программу 
 # один раз: JDK 17, Android SDK (platform 35), Gradle 8.11.1
 powershell -ExecutionPolicy Bypass -File tools\android_setup.ps1
 
-# сборка: dist\GarnyDS-4.2.3.1-android.apk
+# сборка: dist\GarnyDS-4.2.3.2-android.apk
 powershell -ExecutionPolicy Bypass -File tools\build_android.ps1
 ```
 
-Установка на телефон: `adb install -r "dist\GarnyDS-4.2.3.1-android.apk"` или
+Установка на телефон: `adb install -r "dist\GarnyDS-4.2.3.2-android.apk"` или
 перенос файла вручную. На смартфоне интерфейс открывается в мобильной
 раскладке: остаются комнаты, игры (в том числе «Игры без комнаты»), чат,
 передача файлов из памяти телефона и ссылка на видео в кинозале. Виртуальная
@@ -191,7 +191,7 @@ LAN, демонстрация экрана, выбор файлов с диск�
 статики, очистка профиля WebView2), `exe_version_check.py` (содержимое сборки
 `dist\GarnyDS`: версия, статика, PYZ, отсутствие headscale) и
 `installer_check.py` (версия и оформление
-`dist\GarnyDS-4.2.3.1-setup.exe`: картинки мастера, фон для светлой и тёмной
+`dist\GarnyDS-4.2.3.2-setup.exe`: картинки мастера, фон для светлой и тёмной
 темы, фирменные цвета).
 
 ## Публикация на GitHub

@@ -237,7 +237,7 @@ def main() -> int:
     iss = ISS.read_text(encoding="utf-8-sig") if ISS.is_file() else ""
     report("tools/installer.iss существует", bool(iss))
     if iss:
-        fallback = re.search(r'#define AppVersion "([0-9]+\.[0-9]+\.[0-9]+)"', iss)
+        fallback = re.search(r'#define AppVersion "([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)"', iss)
         report(
             f"installer.iss: версия по умолчанию {version}",
             bool(fallback) and fallback.group(1) == version,

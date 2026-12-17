@@ -44,9 +44,10 @@ DOWNLOAD_CHUNK = 262144
 SETUP_SUFFIX = "-setup.exe"
 APK_SUFFIX = ".apk"
 SUMS_SUFFIX = "sha256sums.txt"
-# Версия релиза: тег бывает нечисловым («P2P») или с префиксом v («v4.1.1»),
-# поэтому X.Y.Z ищем без привязки к границе слова, но и не внутри числа.
-VERSION_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)")
+# Версия релиза: тег бывает нечисловым («P2P») или с префиксом v («v4.2.3.2»),
+# поэтому номер X.Y.Z[.B] ищем без привязки к границе слова, но не внутри числа
+# и не внутри более длинного номера версии.
+VERSION_RE = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+(?:\.\d+)?)(?!\d)")
 # Ключи Inno Setup: без окон, мастер сам закрывает занятые файлы и возвращает
 # приложение после установки. Программу дополнительно запускает [Run].
 SETUP_ARGS = ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
@@ -97,12 +98,17 @@ def platform_mode() -> str:
 
 
 def version_tuple(value: str) -> tuple:
-    """«1.5.2» → (1, 5, 2): сравнение версий без внешних библиотек."""
+    """«1.5.2» → (1, 5, 2, 0): сравнение версий без внешних библиотек.
+
+    Номер бывает из трёх или четырёх чисел («4.2.3» / «4.2.3.2»), поэтому
+    кортеж всегда добивается нулями до четырёх элементов — иначе «4.2.3» и
+    «4.2.3.1» сравнивались бы как разные длины.
+    """
     parts = []
     for chunk in str(value or "").replace("-", ".").replace("_", ".").split("."):
         digits = "".join(ch for ch in chunk if ch.isdigit())
         parts.append(int(digits) if digits else 0)
-    while len(parts) < 3:
+    while len(parts) < 4:
         parts.append(0)
     return tuple(parts[:4])
 
@@ -112,7 +118,7 @@ def is_newer(latest: str, current: str) -> bool:
 
 
 def _version_from_text(value: Any) -> str:
-    """Первый номер X.Y.Z в строке: «GarnDS 4.0.0 release» → «4.0.0»."""
+    """Первый номер X.Y.Z[.B] в строке: «GarnDS 4.0.0 release» → «4.0.0»."""
     match = VERSION_RE.search(str(value or ""))
     return match.group(1) if match else ""
 

@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import android.view.Gravity
@@ -69,6 +70,12 @@ class MainActivity : Activity() {
     // Звук звонка: разговорный режим и маршрутизация на гарнитуру/Bluetooth.
     private var callAudioActive = false
     private var routingInProgress = false
+    // Куда пользователь хочет слышать звонок без гарнитуры: true — основной
+    // динамик (громкая связь), false — разговорный динамик «у уха».
+    @Volatile
+    private var preferMainSpeaker = true
+    // Когда последний раз поправляли маршрут: защита от дребезга слушателя.
+    private var routeFixAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -394,9 +401,25 @@ class MainActivity : Activity() {
     private val communicationDeviceListener =
         AudioManager.OnCommunicationDeviceChangedListener { device ->
             // Система сама сообщила о смене устройства (подключили или убрали
-            // наушники). Повторно маршрутизировать нельзя — иначе выбор
-            // пользователя был бы сейчас же перебит.
+            // наушники): маршрут пересчитываем, чтобы звонок снова попал в
+            // гарнитуру или в выбранный пользователем динамик.
             Log.i(TAG, "устройство связи: ${device?.type}")
+            if (callAudioActive && device != null &&
+                device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            ) {
+                val manager = getSystemService(AUDIO_SERVICE) as? AudioManager
+                if (manager != null && preferMainSpeaker && !hasExternalHeadset(manager)) {
+                    // Система вернула «у уха», хотя пользователь просил основной
+                    // динамик и гарнитуры нет: один повтор, не чаще раза в
+                    // ROUTE_FIX_MS — иначе слушатель и setCommunicationDevice
+                    // зациклятся друг на друге.
+                    val now = SystemClock.uptimeMillis()
+                    if (now - routeFixAt >= ROUTE_FIX_MS) {
+                        routeFixAt = now
+                        applyCallRouting()
+                    }
+                }
+            }
         }
 
     /** Включает разговорный режим и вешает слушатели аудиоустройств. */
@@ -425,9 +448,84 @@ class MainActivity : Activity() {
         applyCallRouting()
     }
 
+    /** Типы устройств, которые считаются гарнитурой: Bluetooth, провод, USB. */
+    private fun isHeadsetType(type: Int): Boolean {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return true
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    }
+
+    /** Подключена ли гарнитура: Bluetooth (SCO/BLE), проводная или USB. */
+    private fun hasExternalHeadset(manager: AudioManager): Boolean {
+        val outputs = try {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        } catch (error: Exception) {
+            Log.w(TAG, "список аудиоустройств недоступен", error)
+            return false
+        }
+        return outputs.any { isHeadsetType(it.type) }
+    }
+
+    /** Куда должен идти звук звонка: гарнитура важнее выбора динамика. */
+    private fun plannedRoute(manager: AudioManager): String {
+        if (hasExternalHeadset(manager)) {
+            return ROUTE_HEADSET
+        }
+        return if (preferMainSpeaker) ROUTE_SPEAKER else ROUTE_EARPIECE
+    }
+
+    /** Что реально выбрано в системе: «speaker», «earpiece» или «headset». */
+    @Suppress("DEPRECATION")
+    private fun currentRoute(manager: AudioManager): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val device = try {
+                manager.communicationDevice
+            } catch (error: Exception) {
+                Log.w(TAG, "не удалось прочитать устройство связи", error)
+                null
+            }
+            if (device != null) {
+                if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    return ROUTE_SPEAKER
+                }
+                if (device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                    return ROUTE_EARPIECE
+                }
+                if (isHeadsetType(device.type)) {
+                    return ROUTE_HEADSET
+                }
+            }
+            return plannedRoute(manager)
+        }
+        if (manager.isBluetoothScoOn) {
+            return ROUTE_HEADSET
+        }
+        if (hasExternalHeadset(manager) && !manager.isSpeakerphoneOn) {
+            return ROUTE_HEADSET
+        }
+        return if (manager.isSpeakerphoneOn) ROUTE_SPEAKER else ROUTE_EARPIECE
+    }
+
+    /** Запоминает выбор «основной динамик / разговорный» и применяет его. */
+    private fun setMainSpeakerEnabled(enabled: Boolean) {
+        preferMainSpeaker = enabled
+        routeFixAt = 0L
+        if (callAudioActive) {
+            applyCallRouting()
+        }
+    }
+
     /**
-     * Выбирает устройство звонка: Bluetooth-гарнитура, проводная гарнитура,
-     * и только при их отсутствии — громкая связь.
+     * Выбирает устройство звонка: гарнитура (Bluetooth, проводная, USB) всегда
+     * в приоритете, иначе — основной динамик или разговорный по выбору
+     * пользователя (`preferMainSpeaker`).
      */
     @Suppress("DEPRECATION")
     private fun applyCallRouting() {
@@ -437,18 +535,27 @@ class MainActivity : Activity() {
         val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
         routingInProgress = true
         try {
+            val route = plannedRoute(manager)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = manager.availableCommunicationDevices
-                val chosen = devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                } ?: devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                } ?: devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                } ?: devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                val chosen = when (route) {
+                    ROUTE_HEADSET -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    ROUTE_SPEAKER -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    else -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
                 }
                 val routed = chosen != null && try {
                     manager.setCommunicationDevice(chosen)
@@ -457,9 +564,9 @@ class MainActivity : Activity() {
                     false
                 }
                 if (!routed) {
-                    manager.isSpeakerphoneOn = true
+                    manager.isSpeakerphoneOn = route != ROUTE_EARPIECE
                 }
-                Log.i(TAG, "звук звонка: ${chosen?.type ?: "не выбрано"}, удачно=$routed")
+                Log.i(TAG, "звук звонка: $route -> ${chosen?.type ?: "не выбрано"}, удачно=$routed")
                 return
             }
             val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -469,7 +576,8 @@ class MainActivity : Activity() {
             }
             val wired = outputs.any {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
             if (bluetooth) {
                 manager.isSpeakerphoneOn = false
@@ -477,8 +585,11 @@ class MainActivity : Activity() {
                 manager.isBluetoothScoOn = true
             } else if (wired) {
                 manager.isSpeakerphoneOn = false
+                manager.isBluetoothScoOn = false
             } else {
-                manager.isSpeakerphoneOn = true
+                // Разговорный режим без гарнитуры: громкая связь по выбору.
+                manager.isBluetoothScoOn = false
+                manager.isSpeakerphoneOn = preferMainSpeaker
             }
         } catch (error: Exception) {
             Log.w(TAG, "маршрутизация звука звонка не удалась", error)
@@ -494,6 +605,9 @@ class MainActivity : Activity() {
             return
         }
         callAudioActive = false
+        // Следующий звонок начинается с основного динамика, как и раньше.
+        preferMainSpeaker = true
+        routeFixAt = 0L
         val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
         try {
             manager.unregisterAudioDeviceCallback(audioDeviceCallback)
@@ -737,6 +851,26 @@ class MainActivity : Activity() {
             return true
         }
 
+        /**
+         * Переключает звук звонка: true — основной динамик, false — «у уха».
+         * Возвращает получившийся маршрут: «speaker», «earpiece» или «headset»
+         * (гарнитура всегда важнее выбора кнопки).
+         */
+        @JavascriptInterface
+        fun setMainSpeaker(enabled: Boolean): String {
+            preferMainSpeaker = enabled
+            runOnUiThread { setMainSpeakerEnabled(enabled) }
+            val manager = getSystemService(AUDIO_SERVICE) as? AudioManager
+            return if (manager == null) ROUTE_EARPIECE else plannedRoute(manager)
+        }
+
+        /** Текущий маршрут звонка: «speaker», «earpiece» или «headset». */
+        @JavascriptInterface
+        fun getAudioRoute(): String {
+            val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return ""
+            return currentRoute(manager)
+        }
+
         @JavascriptInterface
         fun isPipSupported(): Boolean {
             return pipSupported()
@@ -850,5 +984,14 @@ class MainActivity : Activity() {
 
         // Инициализация Python на слабом телефоне занимает до полуминуты.
         private const val SERVER_WAIT_MS = 60_000L
+
+        // Маршруты звука звонка — те же строки понимает app.js.
+        private const val ROUTE_HEADSET = "headset"
+        private const val ROUTE_SPEAKER = "speaker"
+        private const val ROUTE_EARPIECE = "earpiece"
+
+        // Не чаще раза в 600 мс поправляем маршрут, если система вернула
+        // разговорный динамик при выбранном основном.
+        private const val ROUTE_FIX_MS = 600L
     }
 }
