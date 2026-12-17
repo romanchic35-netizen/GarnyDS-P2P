@@ -40,7 +40,7 @@ function Write-Log([string]$Message) {
 Write-Log '=== GarnyDS: сборка установщика ==='
 
 # ------------------------------- Версия ------------------------------------ #
-$versionLine = Select-String -LiteralPath (Join-Path $Root 'app\main.py') -Pattern '^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"'
+$versionLine = Select-String -LiteralPath (Join-Path $Root 'app\main.py') -Pattern '^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)"'
 if (-not $versionLine) { throw 'в app/main.py не найден APP_VERSION' }
 $version = $versionLine.Matches[0].Groups[1].Value
 Write-Log ("версия приложения: {0}" -f $version)

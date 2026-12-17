@@ -67,7 +67,7 @@ def report(text: str, ok: bool = True) -> None:
 
 
 def app_version() -> str:
-    found = re.search(r'^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"', MAIN_PY.read_text(encoding="utf-8"), re.M)
+    found = re.search(r'^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)"', MAIN_PY.read_text(encoding="utf-8"), re.M)
     return found.group(1) if found else ""
 
 

@@ -3,18 +3,30 @@ package com.garnyds.app
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
@@ -28,6 +40,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.util.concurrent.Executor
 
 /**
  * Окно GarnyDS на смартфоне: WebView поверх встроенного локального сервера.
@@ -38,6 +51,7 @@ import android.widget.TextView
  */
 class MainActivity : Activity() {
 
+    private lateinit var rootLayout: FrameLayout
     private lateinit var webView: WebView
     private lateinit var overlay: LinearLayout
     private lateinit var progress: ProgressBar
@@ -45,6 +59,16 @@ class MainActivity : Activity() {
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pageUrl: String = ""
+
+    // Полноэкранное видео: WebView отдаёт <video> в onShowCustomView, и без
+    // собственного слоя поверх интерфейса кнопка полного экрана не работает.
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var savedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+    // Звук звонка: разговорный режим и маршрутизация на гарнитуру/Bluetooth.
+    private var callAudioActive = false
+    private var routingInProgress = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,14 +113,14 @@ class MainActivity : Activity() {
             addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
-        val root = FrameLayout(this)
-        root.setBackgroundColor(getColor(R.color.garnyds_bg))
-        root.addView(webView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(
+        rootLayout = FrameLayout(this)
+        rootLayout.setBackgroundColor(getColor(R.color.garnyds_bg))
+        rootLayout.addView(webView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootLayout.addView(
             overlay,
             FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER)
         )
-        setContentView(root)
+        setContentView(rootLayout)
     }
 
     private fun configureWebView() {
@@ -167,7 +191,49 @@ class MainActivity : Activity() {
                 } catch (error: Exception) {
                     Log.w(TAG, "камера/микрофон недоступны для страницы", error)
                     request.deny()
+                    return
                 }
+                // Микрофон выдан — включаем разговорную маршрутизацию звука,
+                // чтобы звонок шёл в гарнитуру, а не в разговорный динамик.
+                if (granted.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                    runOnUiThread { beginCallAudio() }
+                }
+            }
+
+            override fun onShowCustomView(
+                view: View?,
+                callback: WebChromeClient.CustomViewCallback?
+            ) {
+                if (view == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                // Повторный запрос полного экрана: сначала убираем прошлый слой.
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                savedOrientation = requestedOrientation
+                view.setBackgroundColor(getColor(R.color.garnyds_bg))
+                rootLayout.addView(
+                    view,
+                    FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER)
+                )
+                webView.visibility = View.INVISIBLE
+                overlay.visibility = View.GONE
+                applyImmersiveFullscreen()
+                try {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } catch (error: Exception) {
+                    Log.w(TAG, "поворот для полного экрана недоступен", error)
+                }
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+
+            override fun onHideCustomView() {
+                hideCustomViewNow()
             }
 
             override fun onShowFileChooser(
@@ -238,6 +304,257 @@ class MainActivity : Activity() {
             Log.w(TAG, "не удалось открыть ссылку $target", error)
             false
         }
+    }
+
+    // --------------------------- Полный экран ------------------------------ //
+
+    /** Скрывает системные панели, пока идёт полноэкранное видео. */
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            val controller = window.insetsController
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            return
+        }
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            )
+    }
+
+    /** Возвращает системные панели после выхода из полного экрана. */
+    @Suppress("DEPRECATION")
+    private fun restoreSystemUi() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(true)
+            window.insetsController?.show(WindowInsets.Type.systemBars())
+            return
+        }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+    }
+
+    /** Закрывает полноэкранное видео так же, как это делает WebView. */
+    private fun hideCustomViewNow() {
+        val callback = customViewCallback
+        val view = customView
+        if (view == null) {
+            customViewCallback = null
+            callback?.onCustomViewHidden()
+            return
+        }
+        customView = null
+        customViewCallback = null
+        if (::rootLayout.isInitialized) {
+            try {
+                rootLayout.removeView(view)
+            } catch (error: Exception) {
+                Log.w(TAG, "слой полного экрана уже убран", error)
+            }
+        }
+        restoreSystemUi()
+        try {
+            requestedOrientation = savedOrientation
+        } catch (error: Exception) {
+            Log.w(TAG, "поворот после полного экрана не вернулся", error)
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (::webView.isInitialized) {
+            webView.visibility = View.VISIBLE
+        }
+        callback?.onCustomViewHidden()
+    }
+
+    // ------------------------ Звук звонка и гарнитура ----------------------- //
+
+    private val audioExecutor: Executor = Executor { command -> runOnUiThread(command) }
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (callAudioActive) {
+                applyCallRouting()
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            if (callAudioActive) {
+                applyCallRouting()
+            }
+        }
+    }
+
+    private val communicationDeviceListener =
+        AudioManager.OnCommunicationDeviceChangedListener { device ->
+            // Система сама сообщила о смене устройства (подключили или убрали
+            // наушники). Повторно маршрутизировать нельзя — иначе выбор
+            // пользователя был бы сейчас же перебит.
+            Log.i(TAG, "устройство связи: ${device?.type}")
+        }
+
+    /** Включает разговорный режим и вешает слушатели аудиоустройств. */
+    private fun beginCallAudio() {
+        val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        if (callAudioActive) {
+            applyCallRouting()
+            return
+        }
+        callAudioActive = true
+        try {
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            manager.registerAudioDeviceCallback(
+                audioDeviceCallback,
+                Handler(Looper.getMainLooper())
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.addOnCommunicationDeviceChangedListener(
+                    audioExecutor,
+                    communicationDeviceListener
+                )
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "разговорный режим звука недоступен", error)
+        }
+        applyCallRouting()
+    }
+
+    /**
+     * Выбирает устройство звонка: Bluetooth-гарнитура, проводная гарнитура,
+     * и только при их отсутствии — громкая связь.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyCallRouting() {
+        if (routingInProgress) {
+            return
+        }
+        val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        routingInProgress = true
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = manager.availableCommunicationDevices
+                val chosen = devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                } ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                } ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                } ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                val routed = chosen != null && try {
+                    manager.setCommunicationDevice(chosen)
+                } catch (error: Exception) {
+                    Log.w(TAG, "не удалось выбрать устройство связи", error)
+                    false
+                }
+                if (!routed) {
+                    manager.isSpeakerphoneOn = true
+                }
+                Log.i(TAG, "звук звонка: ${chosen?.type ?: "не выбрано"}, удачно=$routed")
+                return
+            }
+            val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val bluetooth = outputs.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            }
+            val wired = outputs.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            }
+            if (bluetooth) {
+                manager.isSpeakerphoneOn = false
+                manager.startBluetoothSco()
+                manager.isBluetoothScoOn = true
+            } else if (wired) {
+                manager.isSpeakerphoneOn = false
+            } else {
+                manager.isSpeakerphoneOn = true
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "маршрутизация звука звонка не удалась", error)
+        } finally {
+            routingInProgress = false
+        }
+    }
+
+    /** Возвращает обычный режим звука после звонка. */
+    @Suppress("DEPRECATION")
+    private fun endCallAudio() {
+        if (!callAudioActive) {
+            return
+        }
+        callAudioActive = false
+        val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            manager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.removeOnCommunicationDeviceChangedListener(communicationDeviceListener)
+                manager.clearCommunicationDevice()
+            } else {
+                manager.stopBluetoothSco()
+                manager.isBluetoothScoOn = false
+            }
+            manager.isSpeakerphoneOn = false
+            manager.mode = AudioManager.MODE_NORMAL
+        } catch (error: Exception) {
+            Log.w(TAG, "не удалось вернуть обычный режим звука", error)
+        }
+    }
+
+    // -------------------------- Мини-окно (PiP) ----------------------------- //
+
+    /** Включён ли на телефоне режим «картинка в картинке». */
+    private fun pipSupported(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return false
+        }
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    /** Сворачивает приложение в мини-окно с текущим видео. */
+    private fun enterPipMode(): Boolean {
+        if (!pipSupported()) {
+            return false
+        }
+        return try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (error: Exception) {
+            Log.w(TAG, "мини-окно не открылось", error)
+            false
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration?
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            if (::overlay.isInitialized) {
+                overlay.visibility = View.GONE
+            }
+        }
+        if (::webView.isInitialized) {
+            val flag = if (isInPictureInPictureMode) "true" else "false"
+            webView.evaluateJavascript(
+                "window.garnySetPip && window.garnySetPip($flag)",
+                null
+            )
+        }
+        Log.i(TAG, "мини-окно: $isInPictureInPictureMode")
     }
 
     // ------------------------------ Сервер -------------------------------- //
@@ -407,6 +724,32 @@ class MainActivity : Activity() {
                 .ifEmpty { suggestFileName(target, null) }
             return enqueueLocalDownload(target, fileName, null)
         }
+
+        @JavascriptInterface
+        fun startCallAudio(): Boolean {
+            runOnUiThread { beginCallAudio() }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopCallAudio(): Boolean {
+            runOnUiThread { endCallAudio() }
+            return true
+        }
+
+        @JavascriptInterface
+        fun isPipSupported(): Boolean {
+            return pipSupported()
+        }
+
+        @JavascriptInterface
+        fun enterPip(): Boolean {
+            if (!pipSupported()) {
+                return false
+            }
+            runOnUiThread { enterPipMode() }
+            return true
+        }
     }
 
     // ---------------------------- Разрешения ------------------------------ //
@@ -471,6 +814,15 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (customView != null) {
+            hideCustomViewNow()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+            // «Назад» из мини-окна закрывает приложение, как в обычных плеерах.
+            finish()
+            return
+        }
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
             return
@@ -479,6 +831,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        endCallAudio()
+        if (customView != null) {
+            hideCustomViewNow()
+        }
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()

@@ -466,6 +466,8 @@
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
+    // Смартфон: приложение свёрнуто в системное мини-окно Android (PiP).
+    cinemaPipNative: false,
     cinemaSource: {
       kind: "",
       provider: "",
@@ -10621,9 +10623,13 @@
     return state.cinemaFullscreen ? exitCinemaFullscreen() : enterCinemaFullscreen();
   }
 
-  // Мини-окно (Picture-in-Picture): только ПК и только браузеры, где это API
-  // есть. В Android-оболочке и на узком мобильном экране кнопка не нужна.
+  // Мини-окно (Picture-in-Picture): на ПК — браузерное API, на смартфоне —
+  // системное мини-окно Android через мост приложения. На узком мобильном
+  // экране в браузере кнопка не нужна.
   function cinemaPipSupported() {
+    if (androidPipBridge()) {
+      return true;
+    }
     return (
       typeof document !== "undefined" &&
       Boolean(document.pictureInPictureEnabled) &&
@@ -10634,9 +10640,25 @@
 
   function cinemaPipActive() {
     return Boolean(
-      ui.cinemaVideo && document.pictureInPictureElement === ui.cinemaVideo
+      state.cinemaPipNative ||
+        (ui.cinemaVideo && document.pictureInPictureElement === ui.cinemaVideo)
     );
   }
+
+  // Состояние системного мини-окна: приложение свёрнуто (true) или вернулось.
+  function setCinemaPipNative(active) {
+    const on = Boolean(active);
+    if (document.body) {
+      document.body.classList.toggle("is-cinema-pip", on);
+    }
+    state.cinemaPipNative = on;
+    syncCinemaPipUi();
+  }
+
+  // MainActivity вызывает это при входе и выходе из системного мини-окна.
+  window.garnySetPip = function (active) {
+    setCinemaPipNative(active);
+  };
 
   function syncCinemaPipUi() {
     const btn = ui.cinemaPipBtn;
@@ -10660,6 +10682,9 @@
   // Выход из мини-окна при закрытии фильма и звонка: иначе плавающее окно
   // осталось бы на экране поверх других программ.
   function closeCinemaPip() {
+    if (state.cinemaPipNative) {
+      setCinemaPipNative(false);
+    }
     if (!document.pictureInPictureElement) {
       return;
     }
@@ -10678,6 +10703,31 @@
     const video = ui.cinemaVideo;
     if (!cinemaPipSupported() || !video) {
       return false;
+    }
+    const shellPip = androidPipBridge();
+    if (shellPip) {
+      // Смартфон: сворачивает всё приложение в системное мини-окно.
+      if (state.cinemaPipNative) {
+        return false;
+      }
+      if (!(state.cinemaSource.url && video.readyState >= 1)) {
+        return false;
+      }
+      let started = false;
+      try {
+        started = Boolean(shellPip.enterPip());
+      } catch (error) {
+        started = false;
+      }
+      if (!started) {
+        showToast("Мини-окно недоступно для этого видео");
+        syncCinemaPipUi();
+        return false;
+      }
+      // Точное состояние придёт из MainActivity (window.garnySetPip), а кнопку
+      // отмечаем сразу, чтобы интерфейс ответил на нажатие.
+      setCinemaPipNative(true);
+      return true;
     }
     try {
       if (document.pictureInPictureElement) {
@@ -11439,6 +11489,42 @@
       return null;
     }
     return bridge;
+  }
+
+  // Системное мини-окно Android («картинка в картинке», API 26+): кнопка
+  // «Мини-окно» в кинозале сворачивает всё приложение в плавающее окно.
+  function androidPipBridge() {
+    const bridge = androidShellBridge();
+    if (!bridge || typeof bridge.enterPip !== "function") {
+      return null;
+    }
+    if (typeof bridge.isPipSupported === "function") {
+      try {
+        if (!bridge.isPipSupported()) {
+          return null;
+        }
+      } catch (error) {
+        return null;
+      }
+    }
+    return bridge;
+  }
+
+  // Звук звонка в оболочке: разговорный режим и гарнитура (Bluetooth/провод).
+  function androidCallAudio(start) {
+    const bridge = androidShellBridge();
+    if (!bridge) {
+      return;
+    }
+    const name = start ? "startCallAudio" : "stopCallAudio";
+    if (typeof bridge[name] !== "function") {
+      return;
+    }
+    try {
+      bridge[name]();
+    } catch (error) {
+      /* мост недоступен */
+    }
   }
 
   // Абсолютная ссылка на файл своего сервера. Мост принимает только адреса
@@ -12287,9 +12373,19 @@
     if (!ui.inputMenu) {
       return;
     }
+    // Смартфон: долгое нажатие на поле открывает системное меню Android
+    // («Вставить», «Вырезать», «Копировать»). Своё меню на телефоне его только
+    // перекрывает, а буфер обмена из WebView читается через раз, поэтому в
+    // оболочке APK и в мобильной раскладке меню не подключается.
+    if (state.mobile || state.androidShell) {
+      return;
+    }
     document.addEventListener(
       "contextmenu",
       (event) => {
+        if (state.mobile || state.androidShell) {
+          return;
+        }
         const field = inputMenuFieldOf(event.target);
         if (!field) {
           return;
@@ -14272,6 +14368,8 @@
     state.mode = mode;
     state.inCall = true;
     state.leaving = false;
+    // Смартфон: разговорный режим звука и гарнитура вместо громкой связи.
+    androidCallAudio(true);
     // Внутри комнаты почту не проверяем: поиск на паузе до выхода.
     emailSyncRoomState(true);
     state.isHost = mode === "host";
@@ -14506,6 +14604,8 @@
       ui.localSpeak.classList.remove("is-on");
     }
 
+    // Смартфон: обычный режим звука после звонка.
+    androidCallAudio(false);
     state.inCall = false;
     // Вернулись в главное меню: продолжаем 10-минутную сессию поиска.
     emailSyncRoomState(false);

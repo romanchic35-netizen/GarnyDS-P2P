@@ -5491,7 +5491,7 @@ body.is-guest-view .cinema-now {
 .cinema-panel.is-fullscreen {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  z-index: 9999;
   width: 100vw;
   height: 100vh;
   height: 100dvh;
@@ -5501,6 +5501,7 @@ body.is-guest-view .cinema-now {
   border-radius: 0;
   border: none;
   padding: 12px 16px 16px;
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
   background: #05060a;
   overflow: hidden;
 }
@@ -5521,6 +5522,79 @@ body.is-cinema-fullscreen .chat-panel {
 
 .cinema-panel.is-fullscreen .cinema-title h2 {
   font-size: 18px;
+}
+
+/* Системное мини-окно Android (PiP): на экране остаётся только кадр фильма. */
+body.is-cinema-pip {
+  overflow: hidden;
+  background: #05060a;
+}
+
+body.is-cinema-pip .cinema-head,
+body.is-cinema-pip .cinema-source,
+body.is-cinema-pip .cinema-foot,
+body.is-cinema-pip .peer-grid,
+body.is-cinema-pip .control-bar,
+body.is-cinema-pip .chat-panel,
+body.is-cinema-pip .room-bar,
+body.is-cinema-pip .toast,
+body.is-cinema-pip .cinema-empty,
+body.is-cinema-pip .cinema-waiting,
+body.is-cinema-pip .cinema-flash,
+body.is-cinema-pip .cinema-sound-btn {
+  display: none !important;
+}
+
+body.is-cinema-pip .call-body,
+body.is-cinema-pip .call-main {
+  height: 100% !important;
+  width: 100% !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+}
+
+body.is-cinema-pip .cinema-panel,
+body.is-cinema-pip .call-main.is-cinema .cinema-panel {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  display: flex !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: #000;
+  box-shadow: none;
+}
+
+body.is-cinema-pip .cinema-stage,
+body.is-cinema-pip .call-main.is-cinema .cinema-stage,
+body.is-cinema-pip .cinema-panel.is-fullscreen .cinema-stage {
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  aspect-ratio: auto !important;
+  background: #000;
+}
+
+body.is-cinema-pip .cinema-video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+  border-radius: 0 !important;
 }
 
 /* Оконный режим на ПК: гибкая сетка без фиксированных высот. */
@@ -6253,6 +6327,7 @@ body.is-mobile .chat-close-btn {
     width: 100vw;
     height: 100dvh;
     padding: 6px;
+    padding: max(6px, env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
   }
 }
 
@@ -8462,6 +8537,7 @@ body.is-guest-view .upnp-pill {
   /* Полноэкранный кинозал не сжимается мобильными правилами. */
   #call-screen .call-main.is-cinema .cinema-panel.is-fullscreen {
     padding: 6px;
+    padding: max(6px, env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
   }
 
   #call-screen .call-main.is-cinema .cinema-panel.is-fullscreen .cinema-stage {

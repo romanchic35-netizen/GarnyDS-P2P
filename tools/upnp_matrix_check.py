@@ -856,7 +856,7 @@ def static_checks() -> bool:
     index_html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
     styles_css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
 
-    version = re.search(r'^APP_VERSION = "(\d+\.\d+\.\d+)"', main_py, re.M)
+    version = re.search(r'^APP_VERSION = "(\d+\.\d+\.\d+(?:\.\d+)?)"', main_py, re.M)
     ok &= check(
         version is not None,
         "main.py: версия приложения указана",

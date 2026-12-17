@@ -32,7 +32,7 @@ $DistDir = Join-Path $Root 'dist'
 $ApkSource = Join-Path $AndroidDir 'app\build\outputs\apk\debug\app-debug.apk'
 # Версия APK берётся из APP_VERSION, чтобы имя файла не расходилось с приложением.
 $MainPy = Join-Path $Root 'app\main.py'
-$VersionMatch = Select-String -LiteralPath $MainPy -Pattern '^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1
+$VersionMatch = Select-String -LiteralPath $MainPy -Pattern '^APP_VERSION = "([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)"' | Select-Object -First 1
 if (-not $VersionMatch) { throw "APP_VERSION не найден в app\main.py" }
 $AppVersion = $VersionMatch.Matches[0].Groups[1].Value
 $ApkTarget = Join-Path $DistDir ('GarnyDS-{0}-android.apk' -f $AppVersion)
