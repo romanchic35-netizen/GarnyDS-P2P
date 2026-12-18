@@ -134,10 +134,18 @@ except Exception as exc:  # noqa: BLE001
     cinema_catalog_net = None  # type: ignore[assignment]
     CINEMA_CATALOG_IMPORT_ERROR = str(exc)
 
+try:  # кинозал: пул keep-alive соединений прокси потока (стандартная библиотека)
+    import cinema_proxy
+
+    CINEMA_PROXY_IMPORT_ERROR = ""
+except Exception as exc:  # noqa: BLE001
+    cinema_proxy = None  # type: ignore[assignment]
+    CINEMA_PROXY_IMPORT_ERROR = str(exc)
+
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.3.0"
+APP_VERSION = "4.3.1"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -242,6 +250,12 @@ CINEMA_RESOLVE_TTL = 1800
 # после которого участник получает понятную ошибку вместо вечного спиннера.
 CINEMA_RESOLVE_TIMEOUT = 45.0
 CINEMA_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+# Прокси кинозала: подключение к CDN ограничено по времени, а заголовки
+# источника (Referer/Cookie) запоминаются по контексту ctx — один фильм — один
+# контекст, поэтому потоки разных площадок не путают подписи друг друга.
+CINEMA_PROXY_CONNECT_TIMEOUT = 8.0
+CINEMA_PROXY_READ_TIMEOUT = 30.0
+CINEMA_PROXY_CTX_MAX = 256
 CINEMA_DIRECT_EXTENSIONS = (
     ".mp4",
     ".m4v",
@@ -1316,18 +1330,29 @@ def cinema_looks_direct(url: str) -> bool:
 def cinema_kind_for(url: str, protocol: str = "") -> str:
     """HLS-манифест играем через hls.js, всё остальное — обычным <video>."""
     marker = f"{url} {protocol}".lower()
-    return "hls" if "m3u8" in marker else "video"
+    return "hls" if ("m3u8" in marker or "mpegurl" in marker) else "video"
 
 
-def cinema_proxy_link(url: str) -> str:
-    """Ссылка на сегмент/манифест через прокси комнаты."""
-    return "/api/cinema/proxy?url=" + quote(url, safe="")
+def cinema_proxy_link(url: str, ctx: str = "") -> str:
+    """Ссылка на сегмент/манифест через прокси комнаты.
+
+    ``ctx`` — контекст заголовков источника (Referer/Cookie) в пределах сессии
+    сервера: по нему прокси берёт подпись конкретного фильма, а не общий
+    заголовок хоста (у площадок на одном CDN подписи разные).
+    """
+    link = "/api/cinema/proxy?url=" + quote(url, safe="")
+    key = str(ctx or "").strip()
+    if key:
+        link += "&ctx=" + quote(key, safe="")
+    return link
 
 
-def cinema_rewrite_manifest(text: str, base_url: str) -> str:
+def cinema_rewrite_manifest(text: str, base_url: str, ctx: str = "") -> str:
     """Переписывает HLS-манифест так, чтобы сегменты шли через прокси комнаты.
 
     Иначе браузер тянет сегменты напрямую и упирается в CORS/CDN-подпись.
+    ``ctx`` прокидывается во все вложенные ссылки: манифесты вариантов,
+    сегменты, ключи ``#EXT-X-KEY`` и карты ``#EXT-X-MAP``.
     """
     lines: List[str] = []
     for raw in str(text or "").splitlines():
@@ -1338,14 +1363,41 @@ def cinema_rewrite_manifest(text: str, base_url: str) -> str:
             lines.append(
                 CINEMA_URI_ATTR_RE.sub(
                     lambda match: match.group(1)
-                    + cinema_proxy_link(urljoin(base_url, match.group(2)))
+                    + cinema_proxy_link(urljoin(base_url, match.group(2)), ctx)
                     + match.group(3),
                     line,
                 )
             )
             continue
-        lines.append(cinema_proxy_link(urljoin(base_url, line)))
+        lines.append(cinema_proxy_link(urljoin(base_url, line), ctx))
     return "\n".join(lines) + "\n"
+
+
+# Первые байты ответа, по которым видно HLS-манифест (даже без .m3u8 в ссылке).
+CINEMA_SNIFF_BYTES = 64
+
+
+def cinema_is_manifest_hint(url: str, content_type: str = "") -> bool:
+    """Ссылка или MIME подсказывают HLS: ``.m3u8`` в пути либо ``mpegurl``."""
+    if cinema_proxy is not None:
+        return cinema_proxy.is_hls_hint(url, content_type)
+    kind = str(content_type or "").lower()
+    if "mpegurl" in kind:
+        return True
+    return ".m3u8" in str(url or "").lower()
+
+
+def cinema_looks_manifest(data: Any) -> bool:
+    """Сниф начала ответа: HLS-манифест всегда начинается с ``#EXTM3U``."""
+    if cinema_proxy is not None:
+        return cinema_proxy.looks_like_manifest(data)
+    try:
+        raw = bytes(data or b"")
+    except (TypeError, ValueError):
+        return False
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    return raw.lstrip().startswith(b"#EXTM3U")
 
 
 # --------------------------------------------------------------------------- #
@@ -2796,6 +2848,7 @@ class Room:
             "provider": provider,
             "fileId": file_id,
             "url": url,
+            "ctx": str(source.get("ctx") or "").strip()[:64],
             "title": str(source.get("title") or "Видео")[:120],
             "time": position,
             "paused": bool(payload.get("paused")),
@@ -5241,8 +5294,14 @@ def create_app(
                     loopback.append(loop_url)
         return loopback + remote
 
-    def remote_stream_response(remote: Any, method: str) -> Response:
-        """Отдаёт поток источника клиенту, сохраняя Range/206 и заголовки."""
+    def remote_stream_response(
+        remote: Any, method: str, prefix: bytes = b""
+    ) -> Response:
+        """Отдаёт поток источника клиенту, сохраняя Range/206 и заголовки.
+
+        ``prefix`` — уже прочитанные с начала байты (сниф HLS-манифеста):
+        они уходят клиенту первыми, чтобы содержимое потока не потерялось.
+        """
         status = int(getattr(remote, "status", 0) or 200)
         headers: Dict[str, str] = {"Access-Control-Allow-Origin": "*"}
         for header in (
@@ -5266,6 +5325,8 @@ def create_app(
 
         async def stream_body() -> Any:
             try:
+                if prefix:
+                    yield prefix
                 while True:
                     chunk = await loop.run_in_executor(None, remote.read, 262144)
                     if not chunk:
@@ -6116,6 +6177,9 @@ def create_app(
     # поэтому у всех участников играет один и тот же <video>, а не чужой экран.
     cinema_resolve_cache: Dict[str, Dict[str, Any]] = {}
     cinema_stream_headers: Dict[str, Dict[str, str]] = {}
+    # Заголовки конкретного фильма по контексту ctx: у разных фильмов на одном
+    # CDN разные подписи (Referer/Cookie), общий заголовок хоста их затирает.
+    cinema_ctx_headers: Dict[str, Dict[str, str]] = {}
     cinema_header_names = {
         "referer": "Referer",
         "origin": "Origin",
@@ -6123,7 +6187,11 @@ def create_app(
         "cookie": "Cookie",
     }
 
-    def cinema_store_headers(stream_url: str, raw_headers: Any) -> None:
+    def cinema_new_ctx() -> str:
+        """Короткий случайный ключ контекста заголовков одного фильма."""
+        return secrets.token_hex(8)
+
+    def cinema_store_headers(stream_url: str, raw_headers: Any, ctx: str = "") -> None:
         """Запоминает Referer/Cookie потока: без них CDN отдаёт 403."""
         host = (urlsplit(stream_url).netloc or "").lower()
         if not host or not isinstance(raw_headers, dict):
@@ -6133,13 +6201,21 @@ def create_app(
             key = cinema_header_names.get(str(name or "").strip().lower())
             if key and value:
                 stored[key] = str(value)[:2048]
-        if stored:
-            cinema_stream_headers[host] = stored
+        if not stored:
+            return
+        cinema_stream_headers[host] = stored
+        mark = str(ctx or "").strip()[:64]
+        if mark:
+            cinema_ctx_headers[mark] = stored
+            while len(cinema_ctx_headers) > CINEMA_PROXY_CTX_MAX:
+                cinema_ctx_headers.pop(next(iter(cinema_ctx_headers)), None)
 
-    def cinema_headers_for(target: str) -> Dict[str, str]:
+    def cinema_headers_for(target: str, ctx: str = "") -> Dict[str, str]:
         parts = urlsplit(target)
         host = (parts.netloc or "").lower()
-        headers: Dict[str, str] = dict(cinema_stream_headers.get(host) or {})
+        mark = str(ctx or "").strip()[:64]
+        stored = cinema_ctx_headers.get(mark) if mark else None
+        headers: Dict[str, str] = dict(stored or cinema_stream_headers.get(host) or {})
         headers.setdefault("User-Agent", CINEMA_USER_AGENT)
         if "Referer" not in headers and parts.scheme and host:
             headers["Referer"] = f"{parts.scheme}://{host}/"
@@ -6255,7 +6331,8 @@ def create_app(
                 headers = info.get("http_headers")
         if not stream.startswith(("http://", "https://")):
             raise HTTPException(status_code=422, detail="Площадка не отдала прямой поток")
-        cinema_store_headers(stream, headers)
+        ctx = cinema_new_ctx()
+        cinema_store_headers(stream, headers, ctx)
         data = {
             "ok": True,
             "url": stream,
@@ -6263,6 +6340,7 @@ def create_app(
             "provider": "internet",
             "title": (title or "Видео по ссылке")[:120],
             "source": target,
+            "ctx": ctx,
         }
         now = time.time()
         for key in [
@@ -6274,38 +6352,78 @@ def create_app(
         cinema_resolve_cache[target] = {"at": now, "data": data}
         return JSONResponse(data)
 
+    def cinema_open_stream(target: str, headers: Dict[str, str]) -> Any:
+        """Открывает поток источника: пул keep-alive прокси, иначе open_peer_url."""
+        if cinema_proxy is not None:
+            return cinema_proxy.open_stream(
+                target,
+                headers=headers,
+                method="GET",
+                connect_timeout=CINEMA_PROXY_CONNECT_TIMEOUT,
+                read_timeout=CINEMA_PROXY_READ_TIMEOUT,
+            )
+        return open_peer_url(target, timeout=30, headers=headers, method="GET")
+
     @app.api_route("/api/cinema/proxy", methods=["GET", "HEAD"])
-    async def api_cinema_proxy(request: Request, url: str = "") -> Response:
+    async def api_cinema_proxy(
+        request: Request, url: str = "", ctx: str = ""
+    ) -> Response:
         """Раздаёт интернет-поток участникам с Range и подписями CDN.
 
         HLS-манифест переписывается на этот же прокси, поэтому сегменты
         приходят всем без CORS-ошибок и без «чужой» подписи в query.
+        ``ctx`` — контекст заголовков конкретного фильма (см. cinema_headers_for).
         """
         target = str(url or "").strip()
         if not target.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="Некорректная ссылка на поток")
         if len(target) > CINEMA_URL_MAX:
             raise HTTPException(status_code=400, detail="Слишком длинная ссылка")
-        forward = cinema_headers_for(target)
+        forward = cinema_headers_for(target, ctx)
         for header in ("Range", "If-Range"):
             value = request.headers.get(header)
             if value:
                 forward[header] = value[:512]
 
-        def open_remote() -> Any:
-            return open_peer_url(target, timeout=30, headers=forward, method="GET")
-
         loop = asyncio.get_running_loop()
         try:
-            remote = await loop.run_in_executor(None, open_remote)
+            remote = await loop.run_in_executor(
+                None, cinema_open_stream, target, forward
+            )
         except Exception as exc:  # noqa: BLE001
             log(f"кинозал: поток недоступен ({target}): {exc}")
-            raise HTTPException(status_code=502, detail=f"Поток недоступен: {exc}") from exc
+            timeout_types: Tuple[type, ...] = (TimeoutError, socket.timeout)
+            proxy_timeout = getattr(cinema_proxy, "ProxyTimeout", None)
+            if isinstance(proxy_timeout, type):
+                timeout_types = timeout_types + (proxy_timeout,)
+            if isinstance(exc, timeout_types):
+                raise HTTPException(
+                    status_code=504, detail=f"Источник не ответил: {exc}"
+                ) from exc
+            raise HTTPException(
+                status_code=502, detail=f"Поток недоступен: {exc}"
+            ) from exc
         status = int(getattr(remote, "status", 0) or 200)
         content_type = str(remote.headers.get("Content-Type") or "").lower()
-        if ".m3u8" in target.lower() or "mpegurl" in content_type:
-            base = str(getattr(remote, "geturl", lambda: "")() or target)
-            if request.method.upper() == "HEAD":
+        base = str(getattr(remote, "geturl", lambda: "")() or target)
+        is_head = request.method.upper() == "HEAD"
+        manifest_kind = cinema_is_manifest_hint(target, content_type)
+        prefix = b""
+        if not manifest_kind and not is_head and status < 300:
+            # Ссылка без .m3u8: смотрим первые байты, вдруг это HLS-манифест.
+            try:
+                prefix = await loop.run_in_executor(
+                    None, remote.read, CINEMA_SNIFF_BYTES
+                )
+            except Exception as exc:  # noqa: BLE001
+                remote.close()
+                log(f"кинозал: чтение потока не удалось ({target}): {exc}")
+                raise HTTPException(
+                    status_code=502, detail=f"Поток недоступен: {exc}"
+                ) from exc
+            manifest_kind = cinema_looks_manifest(prefix)
+        if manifest_kind:
+            if is_head:
                 remote.close()
                 return Response(
                     status_code=status,
@@ -6313,28 +6431,31 @@ def create_app(
                     headers={"Access-Control-Allow-Origin": "*"},
                 )
 
-            def read_manifest() -> bytes:
+            def read_manifest(already: bytes = b"") -> bytes:
                 try:
-                    return remote.read(CINEMA_MANIFEST_MAX_BYTES + 1)
+                    limit = CINEMA_MANIFEST_MAX_BYTES + 1 - len(already)
+                    return already + remote.read(max(limit, 1))
                 finally:
                     remote.close()
 
             try:
-                raw = await loop.run_in_executor(None, read_manifest)
+                raw = await loop.run_in_executor(None, read_manifest, prefix)
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(
                     status_code=502, detail=f"HLS-манифест недоступен: {exc}"
                 ) from exc
             if len(raw) > CINEMA_MANIFEST_MAX_BYTES:
                 raise HTTPException(status_code=502, detail="Слишком большой HLS-манифест")
-            rewritten = cinema_rewrite_manifest(raw.decode("utf-8", "replace"), base)
+            rewritten = cinema_rewrite_manifest(
+                raw.decode("utf-8", "replace"), base, ctx
+            )
             return Response(
                 content=rewritten,
                 status_code=200,
                 media_type="application/vnd.apple.mpegurl",
                 headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"},
             )
-        return remote_stream_response(remote, request.method)
+        return remote_stream_response(remote, request.method, prefix)
 
     # -------------------- Кинозал: онлайн-каталог фильмов ------------------ #
     # Поиск идёт по открытым API площадок (Rutube, VK Видео, HDVB), а не по
@@ -6435,7 +6556,8 @@ def create_app(
         if not stream.startswith(("http://", "https://")):
             raise HTTPException(status_code=422, detail="Источник не отдал ссылку на поток")
         # Referer/Origin площадки нужны прокси: без них CDN отвечает 403.
-        cinema_store_headers(stream, data.get("headers"))
+        ctx = cinema_new_ctx()
+        cinema_store_headers(stream, data.get("headers"), ctx)
         title = str(data.get("title") or body.get("title") or "Фильм")[:120]
         return JSONResponse(
             {
@@ -6446,6 +6568,7 @@ def create_app(
                 "source": source,
                 "title": title,
                 "pick": pick,
+                "ctx": ctx,
             }
         )
 

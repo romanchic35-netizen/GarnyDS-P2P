@@ -5364,9 +5364,9 @@ button.cvet-card.is-playable:hover {
    поэтому на экране помещается заметно больше фильмов. */
 .cinema-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   align-content: start;
-  gap: 6px;
+  gap: 10px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -5378,6 +5378,7 @@ button.cvet-card.is-playable:hover {
   flex-direction: row;
   align-items: center;
   gap: 8px;
+  height: 96px;
   padding: 6px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
@@ -5395,8 +5396,8 @@ button.cvet-card.is-playable:hover {
 .cinema-card-poster {
   display: block;
   flex: 0 0 auto;
-  width: 40px;
-  height: 56px;
+  width: 64px;
+  height: 96px;
   border-radius: 6px;
   object-fit: cover;
   background: #0a0b10;
@@ -5435,6 +5436,22 @@ button.cvet-card.is-playable:hover {
 .cinema-card-note {
   font-size: 10.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Название источника в карточке: компактный бейдж вместо служебной строки. */
+.cinema-card-badge {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9405,6 +9422,85 @@ body.is-guest-view .upnp-pill {
   line-height: 1;
 }
 
+/* --------------------- Автономный кинозал (без комнаты) -------------------- */
+/* Кинозал занимает весь экран: панели звонка скрыты, остаётся только фильм. */
+body.is-cinema-solo .room-bar,
+body.is-cinema-solo .peer-grid,
+body.is-cinema-solo .control-bar,
+body.is-cinema-solo .chat-panel {
+  display: none !important;
+}
+
+body.is-cinema-solo .call-main.is-cinema {
+  display: flex;
+}
+
+/* Кнопка «В комнату» видна только в автономном кинозале. */
+#cinema-solo-room-btn[hidden] {
+  display: none !important;
+}
+
+/* -------------- Карточки каталога: мобильная раскладка -------------------- */
+/* Перекрывает старые компактные override-блоки: на телефоне карточки остаются
+   читаемыми — одна колонка, постер 64×96, название в две строки. */
+@media (max-width: 520px) {
+  #call-screen .call-main.is-cinema .cinema-catalog-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  #call-screen .call-main.is-cinema .cinema-card {
+    height: 96px;
+    gap: 8px;
+    padding: 6px;
+  }
+
+  #call-screen .call-main.is-cinema .cinema-card-poster {
+    width: 64px;
+    height: 96px;
+  }
+
+  .cinema-catalog-chips {
+    flex-wrap: wrap;
+  }
+
+  .cinema-details-card {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+
+  .cinema-details-poster {
+    margin: 0 auto;
+  }
+}
+
+/* ------- Телефон: главный экран влезает на 360x700 без прокрутки ------- */
+/* Компактнее межблочные отступы: строка «Кинозал + Игры» не должна выталкивать
+   нижние элементы за видимую область на самых низких экранах. */
+@media (max-width: 768px) {
+  body.shell-android .home-wrap {
+    gap: 0 !important;
+  }
+
+  .cards {
+    gap: 4px !important;
+  }
+
+  .card {
+    padding: 6px 10px !important;
+  }
+
+  .name-block {
+    padding: 5px 10px !important;
+  }
+
+  .home-quick .btn {
+    min-height: 28px !important;
+    padding: 4px 12px !important;
+  }
+}
+
 .theme-btn-label {
   flex: 0 0 auto;
 }
@@ -9590,10 +9686,12 @@ body.is-guest-view .upnp-pill {
   border-top: 1px solid var(--border-soft);
 }
 
-/* «Игры без комнаты» на главном экране: только в смартфонной оболочке. */
+/* «Игры без комнаты» и «Кинозал» на главном экране: доступны сразу, без
+   создания комнаты — и в приложении для Windows, и на смартфоне. Гостю по
+   ссылке («Только подключение») эти кнопки не нужны. */
 .home-quick {
-  display: none;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   margin-top: 12px;
 }
@@ -9605,13 +9703,101 @@ body.is-guest-view .upnp-pill {
 }
 
 .home-quick .hint {
+  grid-column: 1 / -1;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-muted);
 }
 
-body.shell-android .home-quick {
-  display: flex;
+body.is-guest-view .home-quick {
+  display: none;
+}
+
+/* Низкие окна и окно приложения по умолчанию (1200x820): главный экран
+   ужимается так, чтобы кнопки «Игры без комнаты» и «Кинозал» помещались
+   без прокрутки. Только широкие окна: на телефоне действуют свои правила. */
+@media (min-width: 769px) and (max-height: 860px) {
+  .home-wrap {
+    padding: 14px 0;
+    gap: 12px;
+  }
+
+  .brand-logo {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    font-size: 26px;
+  }
+
+  .brand-text h1 {
+    font-size: 24px;
+  }
+
+  .brand-text p {
+    display: none;
+  }
+
+  .name-block {
+    padding: 10px 14px;
+    gap: 4px;
+  }
+
+  .avatar-pick {
+    width: 30px;
+    height: 30px;
+  }
+
+  .cards {
+    gap: 14px;
+  }
+
+  .card {
+    padding: 14px 16px;
+    gap: 8px;
+  }
+
+  .card-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    font-size: 19px;
+  }
+
+  .card-head h2 {
+    font-size: 17px;
+  }
+
+  .input {
+    padding: 8px 12px;
+  }
+
+  .home-quick {
+    margin-top: 0;
+  }
+
+  .home-quick .btn {
+    min-height: 38px;
+  }
+
+  .home-quick .hint {
+    display: none;
+  }
+}
+
+/* Узкие и низкие окна (телефон): кнопки «Игры» и «Кинозал» — компактнее,
+   подсказка под ними не нужна. */
+@media (max-height: 760px) {
+  .home-quick {
+    margin-top: 0;
+  }
+
+  .home-quick .btn {
+    min-height: 38px;
+  }
+
+  .home-quick .hint {
+    display: none;
+  }
 }
 
 /* Телефон: высота по видимой области, безопасные отступы, крупные тач-цели. */

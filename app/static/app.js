@@ -213,6 +213,7 @@
     cinemaToggleBtn: $("cinema-toggle-btn"),
     cinemaPanel: $("cinema-panel"),
     cinemaCloseBtn: $("cinema-close-btn"),
+    cinemaSoloRoomBtn: $("cinema-solo-room-btn"),
     cinemaFullscreenBtn: $("cinema-fullscreen-btn"),
     cinemaFullscreenLabel: $("cinema-fullscreen-label"),
     cinemaPipBtn: $("cinema-pip-btn"),
@@ -370,6 +371,7 @@
     emailSendList: $("email-send-list"),
     emailSendHint: $("email-send-hint"),
     homeGamesBtn: $("home-games-btn"),
+    homeCinemaBtn: $("home-cinema-btn"),
   };
   // -------------------------------- Состояние ------------------------------- //
   const state = {
@@ -511,6 +513,8 @@
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
+    // Автономный кинозал: фильм без комнаты, «Кинозал» занимает весь экран.
+    cinemaSolo: false,
     // Смартфон: приложение свёрнуто в системное мини-окно Android (PiP).
     cinemaPipNative: false,
     cinemaSource: {
@@ -959,7 +963,8 @@
       "The server resolves the link and serves a direct stream to every room member.",
     "Пауза, запуск и перемотка синхронизируются у всех участников.":
       "Pause, play and seeking are synced for every participant.",
-    "K — кинозал · F — на весь экран": "K — cinema hall · F — full screen",
+    "K — кинозал · F — на весь экран · Пробел — пауза · ←/→ — ±10 с · Shift+←/→ — ±30 с · ↑/↓ — громкость · M — звук":
+      "K — cinema hall · F — full screen · Space — pause · ←/→ — ±10 s · Shift+←/→ — ±30 s · ↑/↓ — volume · M — mute",
     "Микрофон": "Microphone",
     "Камера": "Camera",
     "Шумодав": "Noise gate",
@@ -8129,6 +8134,7 @@
           provider: message.cinema.provider || "",
           fileId: message.cinema.fileId || "",
           url: message.cinema.url,
+          ctx: String(message.cinema.ctx || ""),
           title: message.cinema.title || "Видео",
         },
         time: Number(message.cinema.time) || 0,
@@ -8161,6 +8167,39 @@
     updateHostBadges();
     // Хост сразу подтягивает список банов, гость кнопку не видит.
     refreshBans(true);
+    // Автономный кинозал превратился в комнату: фильм, который смотрели без
+    // комнаты, объявляется участникам как общий просмотр.
+    if (state.cinemaSolo) {
+      exitCinemaSolo();
+      const handoverSource = state.cinemaSource || {};
+      state.cinemaLeaderId = state.peerId || null;
+      state.cinemaLeaderName = state.name;
+      if (handoverSource.url) {
+        const video = ui.cinemaVideo;
+        const time = video ? cinemaGlobalTime() : 0;
+        const paused = video ? Boolean(video.paused) : false;
+        sendCinemaMessage({
+          type: "cinema_load",
+          source: {
+            kind: handoverSource.kind || "video",
+            provider: handoverSource.provider || "",
+            fileId: handoverSource.fileId || "",
+            url: handoverSource.url,
+            link: handoverSource.link || "",
+            ctx: String(handoverSource.ctx || ""),
+            title: handoverSource.title,
+            transcode: Boolean(handoverSource.transcode),
+            duration: Number(handoverSource.duration) || 0,
+          },
+          time,
+          paused,
+        });
+        startCinemaHeartbeat();
+        setCinemaStatus(
+          `Смотрят все: «${handoverSource.title}». Пауза и перемотка синхронны у участников.`
+        );
+      }
+    }
   }
   function onPeerJoined(message) {
     if (!message.peerId || message.peerId === state.peerId) {
@@ -9351,9 +9390,12 @@
   const CINEMA_HEARTBEAT_INTERVAL = 2000;
   const CINEMA_SEEK_TIMEOUT = 15000;
   const CINEMA_APPLY_WINDOW = 400;
+  // Сколько секунд ждём первые кадры потока: не начался — понятная ошибка.
+  const CINEMA_BUFFER_TIMEOUT = 10000;
   let cinemaDriftTimer = 0;
   let cinemaHeartbeatTimer = 0;
   let cinemaFlashTimer = 0;
+  let cinemaBufferTimer = 0;
 
   function cinemaTime(value) {
     const total = Math.max(0, Math.floor(Number(value) || 0));
@@ -9496,6 +9538,36 @@
     ].join(" ");
   }
 
+  // Сторож буферизации: источник включён, но первые кадры так и не пошли —
+  // спустя 10 секунд показываем понятную ошибку вместо вечного спиннера.
+  function stopCinemaBufferWatch() {
+    if (cinemaBufferTimer) {
+      window.clearTimeout(cinemaBufferTimer);
+      cinemaBufferTimer = 0;
+    }
+  }
+
+  function startCinemaBufferWatch() {
+    stopCinemaBufferWatch();
+    const video = ui.cinemaVideo;
+    if (!video || !state.cinemaSource.url) {
+      return;
+    }
+    cinemaBufferTimer = window.setTimeout(() => {
+      if (!state.cinemaSource.url || !video || video.readyState >= 3) {
+        return;
+      }
+      if (ui.cinemaWaiting) {
+        ui.cinemaWaiting.hidden = true;
+      }
+      setCinemaStatus(
+        "Поток не пошёл за 10 секунд — проверьте ссылку или выберите другой источник."
+      );
+      clientLog(`кинозал: буферизация > 10 с (${describeCinemaVideo(video)})`);
+      showToast("Поток не пошёл — выберите другой вариант/источник");
+    }, CINEMA_BUFFER_TIMEOUT);
+  }
+
   function updateCinemaNow() {
     if (!ui.cinemaNow) {
       return;
@@ -9626,7 +9698,16 @@
     );
   }
 
+  // Кинозал работает и в звонке, и автономно (без комнаты) — фильм для себя.
+  function cinemaAvailable() {
+    return Boolean(state.inCall || state.cinemaSolo);
+  }
+
   function cinemaIsLeader() {
+    if (state.cinemaSolo) {
+      // Без комнаты управляет только тот, кто смотрит.
+      return true;
+    }
     return Boolean(
       state.cinemaLeaderId &&
         state.peerId &&
@@ -9650,9 +9731,13 @@
 
   // Фильм с диска включает только хост комнаты: сервер перекодирует файлы
   // своего компьютера, поэтому фильм гостя всё равно не откроется. Гостю
-  // остаётся ссылка на видео — она включается у всех участников.
+  // остаётся ссылка на видео — она включается у всех участников. В автономном
+  // кинозале пользователь сам себе хост, поэтому файл с ПК доступен на десктопе.
   function cinemaCanPickFile() {
-    return Boolean(state.isHost) && !state.mobile;
+    if (state.mobile) {
+      return false;
+    }
+    return state.inCall ? Boolean(state.isHost) : Boolean(state.cinemaSolo);
   }
 
   function updateCinemaRoleUi() {
@@ -9743,7 +9828,11 @@
       );
     }
     if (cinemaIsInternetSource(source)) {
-      return `/api/cinema/proxy?url=${encodeURIComponent(url)}`;
+      // ctx — подпись заголовков конкретного фильма: у разных фильмов на одном
+      // CDN разные Referer/Cookie, и общий заголовок хоста их затирает.
+      const ctx = String((source && source.ctx) || "");
+      const tail = ctx ? `&ctx=${encodeURIComponent(ctx)}` : "";
+      return `/api/cinema/proxy?url=${encodeURIComponent(url)}${tail}`;
     }
     const fileId = String((source && source.fileId) || "");
     if (String((source && source.provider) || "") === "room" && fileId) {
@@ -9939,6 +10028,99 @@
     );
   }
 
+  // ------------------- Управление просмотром с клавиатуры ------------------- //
+  // Горячие клавиши и кнопки MediaSession работают одинаково: ведущий меняет
+  // паузу и время у всех, зритель получает подсказку «управляет ведущий».
+  function cinemaControlReady() {
+    return Boolean(
+      cinemaAvailable() &&
+        state.cinemaOpen &&
+        state.cinemaSource &&
+        state.cinemaSource.url &&
+        ui.cinemaVideo
+    );
+  }
+
+  function cinemaTogglePlay() {
+    const video = ui.cinemaVideo;
+    if (!cinemaControlReady() || !video) {
+      return false;
+    }
+    if (cinemaIsLockedViewer()) {
+      flashCinema(`Паузой управляет ${state.cinemaLeaderName || "ведущий"}`);
+      return false;
+    }
+    if (video.paused) {
+      if (state.cinemaSoundBlocked) {
+        cinemaEnableSound();
+      } else {
+        tryPlayRemote(video);
+      }
+      flashCinema("▶ Просмотр");
+    } else {
+      video.pause();
+      flashCinema("⏸ Пауза");
+    }
+    return true;
+  }
+
+  function cinemaNudge(delta) {
+    const video = ui.cinemaVideo;
+    const step = Number(delta) || 0;
+    if (!cinemaControlReady() || !video || !step) {
+      return false;
+    }
+    if (cinemaIsLockedViewer()) {
+      flashCinema(`Перематывает ${state.cinemaLeaderName || "ведущий"}`);
+      return false;
+    }
+    const total = Math.max(0, Number(state.cinemaTranscode.duration) || 0);
+    const wanted = Math.max(0, cinemaGlobalTime() + step);
+    const target = total > 0 ? Math.min(wanted, Math.max(0, total - 0.5)) : wanted;
+    if (cinemaTranscodeActive()) {
+      restartCinemaTranscode(target, !video.paused);
+      state.cinemaApplyUntil = 0;
+      broadcastCinemaAction("seek");
+    } else {
+      seekCinemaTo(target);
+      cinemaSetClock(target, !video.paused);
+    }
+    const sign = step > 0 ? "+" : "−";
+    flashCinema(`⏩ ${sign}${Math.abs(step)} с · ${cinemaTime(target)}`);
+    return true;
+  }
+
+  function cinemaVolumeNudge(delta) {
+    const video = ui.cinemaVideo;
+    const step = Number(delta) || 0;
+    if (!cinemaControlReady() || !video) {
+      return false;
+    }
+    const next = Math.max(
+      0,
+      Math.min(1, Math.round((Number(state.cinemaVolume) + step) * 100) / 100)
+    );
+    state.cinemaVolume = next;
+    video.muted = next === 0;
+    video.volume = next;
+    if (ui.cinemaVolume) {
+      ui.cinemaVolume.value = String(next);
+    }
+    if (state.cinemaSoundBlocked && next > 0) {
+      state.cinemaSoundBlocked = false;
+      syncCinemaSoundUi();
+    }
+    try {
+      window.localStorage.setItem("garnyds.cinema.volume", String(next));
+    } catch (error) {
+      /* приватный режим браузера может запрещать localStorage */
+    }
+    flashCinema(
+      next === 0 ? "🔇 Звук выключен" : `🔊 Громкость ${Math.round(next * 100)}%`
+    );
+    return true;
+  }
+
   // Узнаёт у сервера, можно ли играть файл напрямую или нужен ffmpeg.
   async function probeCinemaMedia(fileId) {
     const id = String(fileId || "");
@@ -9999,6 +10181,7 @@
       provider: "internet",
       url: String(payload.url),
       link: source.link || source.url,
+      ctx: String(payload.ctx || ""),
       title: payload.title || source.title || "Видео по ссылке",
     };
   }
@@ -10042,6 +10225,7 @@
     destroyCinemaHls();
     // Фильм закрыт: ffmpeg зрителя больше не нужен (процесс читал файл).
     stopCinemaTranscode(false);
+    stopCinemaBufferWatch();
     cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
     const video = ui.cinemaVideo;
     if (video) {
@@ -10076,6 +10260,7 @@
       fileId: "",
       url: "",
       link: "",
+      ctx: "",
       title: "",
       transcode: false,
       duration: 0,
@@ -10089,6 +10274,7 @@
     cinemaVariantsRender();
     updateCinemaRoleUi();
     updateCinemaNow();
+    syncMediaSession();
     if (!opts.silent) {
       setCinemaStatus("Источник не выбран. Вставьте ссылку или выберите файл с ПК.");
     }
@@ -10132,12 +10318,14 @@
       url: source.url,
       link: source.link || (source.provider === "room" ? "" : source.url),
       localUrl: source.localUrl || "",
+      ctx: String(source.ctx || ""),
       title: source.title || "Видео",
       transcode: Boolean(source.transcode),
       duration: Math.max(0, Number(source.duration) || 0),
     };
     updateCinemaNow();
     updateCinemaRoleUi();
+    syncMediaSession();
     if (ui.cinemaUrlInput) {
       ui.cinemaUrlInput.value = state.cinemaSource.link;
     }
@@ -10159,9 +10347,11 @@
     // MKV/HEVC/AC-3 браузер не играет: поток готовит ffmpeg сервера, и
     // перемотка у него своя (seekCinemaTo), а не currentTime.
     if (state.cinemaSource.transcode && state.cinemaSource.fileId) {
-      return startCinemaTranscode(state.cinemaSource, startAt, {
+      const started = startCinemaTranscode(state.cinemaSource, startAt, {
         autoplay: Boolean(opts.autoplay),
       });
+      startCinemaBufferWatch();
+      return started;
     }
     if (state.cinemaSource.kind === "hls") {
       let HlsClass = window.Hls;
@@ -10207,12 +10397,14 @@
         });
         hls.loadSource(url);
         hls.attachMedia(video);
+        startCinemaBufferWatch();
         return true;
       }
     }
     video.src = url;
     video.load();
     seekWhenReady(video, startAt, start);
+    startCinemaBufferWatch();
     return true;
   }
 
@@ -10323,7 +10515,7 @@
   // Ведущий включает фильм: сервер разбирает ссылку, всем уходит один поток.
   async function loadCinemaSource(raw, options) {
     const opts = options || {};
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
@@ -10356,6 +10548,7 @@
         fileId: source.fileId || "",
         url: source.url,
         link: source.link,
+        ctx: String(source.ctx || ""),
         title: source.title,
         transcode: Boolean(source.transcode),
         duration: Number(source.duration) || 0,
@@ -10363,11 +10556,20 @@
       time,
       paused,
     });
-    startCinemaHeartbeat();
-    setCinemaStatus(
-      `Смотрят все: «${source.title}». Пауза и перемотка синхронны у участников.`
-    );
-    flashCinema(`[${state.name}] включил «${source.title}»`);
+    if (state.inCall) {
+      startCinemaHeartbeat();
+    }
+    if (state.inCall) {
+      setCinemaStatus(
+        `Смотрят все: «${source.title}». Пауза и перемотка синхронны у участников.`
+      );
+      flashCinema(`[${state.name}] включил «${source.title}»`);
+    } else {
+      setCinemaStatus(
+        `Вы смотрите: «${source.title}». Управление паузой и перемоткой — у вас.`
+      );
+      flashCinema(`▶ «${source.title}»`);
+    }
     return true;
   }
 
@@ -10628,10 +10830,46 @@
     cinemaResyncToClock(CINEMA_DRIFT_LIMIT);
   }
 
+  // Автономный кинозал: фильм для себя, без комнаты и без рассылки участникам.
+  function startCinemaSolo() {
+    if (state.inCall) {
+      return;
+    }
+    state.cinemaSolo = true;
+    if (document.body) {
+      document.body.classList.add("is-cinema-solo");
+    }
+    showScreen("cinema");
+    openCinema();
+  }
+
+  // Выход из автономного режима (при переходе в комнату или после закрытия).
+  function exitCinemaSolo() {
+    if (!state.cinemaSolo) {
+      return;
+    }
+    state.cinemaSolo = false;
+    if (document.body) {
+      document.body.classList.remove("is-cinema-solo");
+    }
+    if (ui.cinemaSoloRoomBtn) {
+      ui.cinemaSoloRoomBtn.hidden = true;
+    }
+  }
+
   function openCinema() {
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return;
+    }
+    if (state.cinemaSolo && !state.inCall) {
+      if (document.body) {
+        document.body.classList.add("is-cinema-solo");
+      }
+      showScreen("cinema");
+      if (ui.cinemaSoloRoomBtn) {
+        ui.cinemaSoloRoomBtn.hidden = false;
+      }
     }
     if (!state.cinemaOpen) {
       closeStage();
@@ -10667,6 +10905,7 @@
       updateCinemaSeekUi();
     }
     updateCinemaRoleUi();
+    syncMediaSession();
     collapseChatForWorkspace();
   }
 
@@ -10698,10 +10937,25 @@
     if (state.cinemaFullscreen) {
       exitCinemaFullscreen();
     }
+    if (state.cinemaSolo && !state.inCall) {
+      // Свёрнутый автономный кинозал возвращает на главный экран.
+      if (document.body) {
+        document.body.classList.remove("is-cinema-solo");
+      }
+      if (ui.cinemaSoloRoomBtn) {
+        ui.cinemaSoloRoomBtn.hidden = true;
+      }
+      showScreen("home");
+    }
+    syncMediaSession();
     restoreChatAfterWorkspace();
   }
 
   function toggleCinema() {
+    if (!state.inCall && !state.cinemaSolo) {
+      startCinemaSolo();
+      return;
+    }
     if (state.cinemaOpen) {
       closeCinema();
     } else {
@@ -10746,7 +11000,7 @@
   }
 
   async function enterCinemaFullscreen() {
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
@@ -11063,7 +11317,7 @@
     return loadCinemaSource(source, { source });
   }
   async function pickCinemaFile() {
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return;
     }
@@ -11112,6 +11366,23 @@
       ui.cinemaCatalogBtn.classList.toggle("is-active", visible);
     }
     return visible;
+  }
+
+  // Убирает ведущие технические пометки площадок вида «[18-2] /», «(18+) /»,
+  // «1-2 /»: в карточке и шапке остаётся только настоящее название фильма.
+  function cinemaCleanTitle(value) {
+    const text = String(value || "").trim();
+    const cleaned = text
+      .replace(/^(?:\[[^\]]*\]|\([^)]*\)|\d+\s*[-–—]\s*\d+)\s*\/\s*/, "")
+      .trim();
+    return cleaned || text;
+  }
+
+  // Название источника каталога по его id (для бейджа карточки и MediaSession).
+  function cinemaSourceTitle(sourceId) {
+    const rows = state.cinemaCatalogSources || [];
+    const row = rows.find((entry) => String(entry.id) === String(sourceId));
+    return t(String((row && row.title) || sourceId || ""));
   }
 
   function cinemaCatalogPosterUrl(url) {
@@ -11233,7 +11504,7 @@
       info.className = "cinema-card-info";
       const title = document.createElement("span");
       title.className = "cinema-card-title";
-      title.textContent = String(item.title || "Фильм");
+      title.textContent = cinemaCleanTitle(item.title);
       info.appendChild(title);
       // Строка «год · жанр · рейтинг»: что есть из метаданных, то и показываем.
       const meta = [item.year, item.genre, item.rating ? `★ ${item.rating}` : ""]
@@ -11245,10 +11516,11 @@
         metaRow.textContent = meta.join(" · ");
         info.appendChild(metaRow);
       }
-      const note = document.createElement("span");
-      note.className = "cinema-card-note";
-      note.textContent = t(String(item.note || item.source || ""));
-      info.appendChild(note);
+      // Название источника отдельным бейджем: по нему видно, откуда фильм.
+      const badge = document.createElement("span");
+      badge.className = "cinema-card-badge";
+      badge.textContent = cinemaSourceTitle(item.source);
+      info.appendChild(badge);
       // Описание в карточке не показываем: оно раскрывается в панели деталей,
       // чтобы в выдаче помещалось больше фильмов.
       card.appendChild(info);
@@ -11496,7 +11768,7 @@
 
   async function cinemaVariantsChanged(field, value) {
     const current = state.cinemaCurrent;
-    if (!current || !state.inCall) {
+    if (!current || !cinemaAvailable()) {
       return false;
     }
     if (!cinemaIsLeader()) {
@@ -11537,7 +11809,7 @@
     const choice = cinemaVariantResolve(rows, picked.choice || {});
     picked.choice = choice;
     if (ui.cinemaDetailsTitle) {
-      ui.cinemaDetailsTitle.textContent = String(
+      ui.cinemaDetailsTitle.textContent = cinemaCleanTitle(
         (picked.item && picked.item.title) || t("Фильм")
       );
     }
@@ -11680,7 +11952,7 @@
     if (!item || !item.source || !item.id) {
       return false;
     }
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
@@ -11723,7 +11995,7 @@
     if (!item || !item.source || !item.id) {
       return false;
     }
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
@@ -11780,6 +12052,7 @@
       provider: "internet",
       url: String(payload.url),
       link: String(item.link || payload.url),
+      ctx: String(payload.ctx || ""),
       title: String(payload.title || item.title || "Фильм"),
       resolved: true,
     };
@@ -11813,7 +12086,7 @@
   }
 
   async function cinemaCatalogOpen() {
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
@@ -12202,7 +12475,7 @@
   }
 
   async function loadCinemaFromInput() {
-    if (!state.inCall) {
+    if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
       return;
     }
@@ -12238,6 +12511,9 @@
     }
     if (ui.cinemaCloseBtn) {
       ui.cinemaCloseBtn.addEventListener("click", closeCinema);
+    }
+    if (ui.cinemaSoloRoomBtn) {
+      ui.cinemaSoloRoomBtn.addEventListener("click", () => startCall({ mode: "host" }));
     }
     if (ui.cinemaLoadBtn) {
       ui.cinemaLoadBtn.addEventListener("click", loadCinemaFromInput);
@@ -12419,8 +12695,18 @@
     updateCinemaRoleUi();
     const video = ui.cinemaVideo;
     if (video) {
-      video.addEventListener("play", () => broadcastCinemaAction("play"));
-      video.addEventListener("pause", () => broadcastCinemaAction("pause"));
+      video.addEventListener("play", () => {
+        broadcastCinemaAction("play");
+        cinemaSyncMediaState();
+      });
+      video.addEventListener("pause", () => {
+        broadcastCinemaAction("pause");
+        cinemaSyncMediaState();
+      });
+      // Первые кадры пошли — сторож буферизации больше не нужен.
+      ["playing", "canplay", "loadeddata"].forEach((name) => {
+        video.addEventListener(name, stopCinemaBufferWatch);
+      });
       video.addEventListener("seeked", () => {
         // У потока ffmpeg перезагрузка источника тоже даёт seeked: перемотку
         // в этом режиме отправляет сам ползунок (см. выше).
@@ -15370,12 +15656,12 @@
 
   // --------------------------- Старт и финиш звонка ------------------------- //
   function showScreen(name) {
-    const inCall = name === "call";
+    const callLike = name === "call" || name === "cinema";
     if (ui.home) {
-      ui.home.classList.toggle("is-active", !inCall);
+      ui.home.classList.toggle("is-active", !callLike);
     }
     if (ui.call) {
-      ui.call.classList.toggle("is-active", inCall);
+      ui.call.classList.toggle("is-active", callLike);
     }
   }
 
@@ -15481,50 +15767,128 @@
   // Windows гасит экран, а браузер приостанавливает звук, когда вкладка ушла в
   // фон. Пока идёт звонок держим MediaSession, Wake Lock и тихий аудиопоток,
   // чтобы собеседники оставались на связи.
-  function setupMediaSession() {
+  // Кинозал в системном плеере: пока идёт фильм, кнопки на наушниках и в
+  // шторке телефона управляют просмотром, а не только звонком.
+  function cinemaMediaSessionActive() {
+    return Boolean(
+      cinemaAvailable() &&
+        state.cinemaOpen &&
+        state.cinemaSource &&
+        state.cinemaSource.url
+    );
+  }
+
+  // Системные «пауза/стоп» не должны обрывать звонок: возвращаем статус.
+  function keepAlivePlaying() {
+    const session = navigator.mediaSession;
+    if (session) {
+      try {
+        session.playbackState = "playing";
+      } catch (error) {
+        /* статус недоступен */
+      }
+    }
+    if (state.keepAliveContext && state.keepAliveContext.state !== "running") {
+      state.keepAliveContext.resume().catch(() => {});
+    }
+    startKeepAliveAudio();
+  }
+
+  function cinemaSyncMediaState() {
+    const session = navigator.mediaSession;
+    if (!session) {
+      return;
+    }
+    try {
+      if (cinemaMediaSessionActive()) {
+        session.playbackState =
+          ui.cinemaVideo && ui.cinemaVideo.paused ? "paused" : "playing";
+      }
+    } catch (error) {
+      /* статус недоступен */
+    }
+  }
+
+  // Обработчики MediaSession зависят от режима: открытый фильм главнее
+  // удержания звонка, после закрытия кинозала возвращается фон звонка.
+  function syncMediaSession() {
     const session = navigator.mediaSession;
     if (!session || typeof window.MediaMetadata !== "function") {
       return;
     }
+    const noop = () => {};
+    const cinema = cinemaMediaSessionActive();
+    const source = state.cinemaSource || {};
+    const video = ui.cinemaVideo;
+    const handlers = {};
     try {
-      session.metadata = new window.MediaMetadata({
-        title: "GarnyDS — Голосовой звонок",
-        artist: "В комнате",
-        album: "GarnyDS",
-      });
-      session.playbackState = "playing";
-      const noop = () => {};
-      // Системные «пауза/стоп» не должны обрывать звонок: возвращаем статус.
-      const keepPlaying = () => {
+      if (cinema) {
+        const mediaTitle = cinemaCleanTitle(source.title);
+        session.metadata = new window.MediaMetadata({
+          title: String(mediaTitle || "Фильм"),
+          artist: cinemaSourceTitle(source.source || source.provider) || "Кинозал",
+          album: "GarnyDS",
+        });
+        handlers.play = () => {
+          if (ui.cinemaVideo && ui.cinemaVideo.paused) {
+            cinemaTogglePlay();
+          }
+        };
+        handlers.pause = () => {
+          if (ui.cinemaVideo && !ui.cinemaVideo.paused) {
+            cinemaTogglePlay();
+          }
+        };
+        handlers.stop = handlers.pause;
+        handlers.seekbackward = () => cinemaNudge(-10);
+        handlers.seekforward = () => cinemaNudge(10);
+        handlers.previoustrack = () => cinemaNudge(-30);
+        handlers.nexttrack = () => cinemaNudge(30);
+        handlers.seekto = (details) => {
+          const target = details && Number(details.seekTime);
+          if (!Number.isFinite(target)) {
+            return;
+          }
+          const video = ui.cinemaVideo;
+          if (cinemaIsLockedViewer()) {
+            flashCinema(`Перематывает ${state.cinemaLeaderName || "ведущий"}`);
+            return;
+          }
+          seekCinemaTo(Math.max(0, target));
+          cinemaSetClock(Math.max(0, target), !(video && video.paused));
+        };
+      } else {
+        session.metadata = new window.MediaMetadata({
+          title: "GarnyDS — Голосовой звонок",
+          artist: "В комнате",
+          album: "GarnyDS",
+        });
+        ["pause", "play", "stop"].forEach((action) => {
+          handlers[action] = keepAlivePlaying;
+        });
+        ["seekbackward", "seekforward", "nexttrack", "previoustrack", "seekto"].forEach(
+          (action) => {
+            handlers[action] = noop;
+          }
+        );
+      }
+      session.playbackState = cinema
+        ? (video && video.paused) ? "paused" : "playing"
+        : "playing";
+      Object.keys(handlers).forEach((action) => {
         try {
-          session.playbackState = "playing";
-        } catch (error) {
-          /* статус недоступен */
-        }
-        if (state.keepAliveContext && state.keepAliveContext.state !== "running") {
-          state.keepAliveContext.resume().catch(() => {});
-        }
-        startKeepAliveAudio();
-      };
-      ["pause", "play", "stop"].forEach((action) => {
-        try {
-          session.setActionHandler(action, keepPlaying);
+          session.setActionHandler(action, handlers[action]);
         } catch (error) {
           /* действие не поддерживается браузером */
         }
       });
-      ["seekbackward", "seekforward", "nexttrack", "previoustrack"].forEach(
-        (action) => {
-          try {
-            session.setActionHandler(action, noop);
-          } catch (error) {
-            /* действие не поддерживается браузером */
-          }
-        }
-      );
     } catch (error) {
       /* метаданные недоступны */
     }
+  }
+
+  function setupMediaSession() {
+    syncMediaSession();
   }
 
   // Тихая WAV-дорожка (1 секунда, 8 кГц, 8 бит, моно). Телефон считает вкладку
@@ -16042,6 +16406,7 @@
     state.cameraTrack = null;
     closeStage();
     closeCinemaPip();
+    exitCinemaSolo();
     closeCinema();
     clearCinemaSource({ silent: true });
     state.cinemaPending = null;
@@ -16310,6 +16675,10 @@
       // сервере, свободные места занимают боты.
       ui.homeGamesBtn.addEventListener("click", () => openGames());
     }
+    if (ui.homeCinemaBtn) {
+      // Автономный кинозал: фильм без комнаты, на весь экран.
+      ui.homeCinemaBtn.addEventListener("click", () => startCinemaSolo());
+    }
   }
   // ----------------------------- Экран звонка -------------------------------- //
   function setupCall() {
@@ -16508,6 +16877,33 @@
       return;
     }
     const key = event.key.toLowerCase();
+    // Раскладка может быть русской: буквенные горячие клавиши ловим и по коду.
+    const code = String(event.code || "");
+    const letter = (name) => code === `Key${name.toUpperCase()}` || key === name;
+    // Медиа-клавиши клавиатуры и гарнитуры управляют фильмом даже при фокусе
+    // в поле ввода: они обрабатываются раньше проверки isTypingTarget.
+    if (cinemaControlReady()) {
+      if (code === "MediaTrackNext") {
+        event.preventDefault();
+        cinemaNudge(30);
+        return;
+      }
+      if (code === "MediaTrackPrevious") {
+        event.preventDefault();
+        cinemaNudge(-30);
+        return;
+      }
+      if (code === "MediaStop") {
+        event.preventDefault();
+        cinemaTogglePlay();
+        return;
+      }
+      if (code === "MediaPlayPause" || code === "MediaPlay" || code === "MediaPause") {
+        event.preventDefault();
+        cinemaTogglePlay();
+        return;
+      }
+    }
     if (key === "escape" && ui.browserWarnModal && !ui.browserWarnModal.hidden) {
       event.preventDefault();
       hideBrowserWarn();
@@ -16518,7 +16914,7 @@
       hideGameRules();
       return;
     }
-    if (key === "k" && state.inCall) {
+    if (letter("k")) {
       event.preventDefault();
       toggleCinema();
       return;
@@ -16544,15 +16940,37 @@
       closeCinema();
       return;
     }
-    if (key === "f" && state.cinemaOpen) {
+    if (letter("f") && state.cinemaOpen) {
       event.preventDefault();
       toggleCinemaFullscreen();
       return;
     }
-    if (key === "p" && state.cinemaOpen) {
+    if (letter("p") && state.cinemaOpen) {
       event.preventDefault();
       toggleCinemaPip();
       return;
+    }
+    if (state.cinemaCatalogOpen) {
+      // Пока открыто окно выбора фильма, клавиши плеера не перехватываем:
+      // стрелки и пробел нужны для списка и кнопок каталога.
+    } else if (cinemaControlReady()) {
+      // Пробел — пауза, стрелки — перемотка (±10 с, с Shift ±30 с) и громкость.
+      if (key === " " || key === "spacebar" || code === "Space") {
+        event.preventDefault();
+        cinemaTogglePlay();
+        return;
+      }
+      if (key === "arrowleft" || key === "arrowright") {
+        event.preventDefault();
+        const step = event.shiftKey ? 30 : 10;
+        cinemaNudge(key === "arrowright" ? step : -step);
+        return;
+      }
+      if (key === "arrowup" || key === "arrowdown") {
+        event.preventDefault();
+        cinemaVolumeNudge(key === "arrowup" ? 0.05 : -0.05);
+        return;
+      }
     }
     if (key === "escape" && state.bansOpen) {
       event.preventDefault();
@@ -22275,6 +22693,7 @@
     toggleCinema,
     openCinema,
     closeCinema,
+    startCinemaSolo,
     loadCinemaSource,
     detectCinemaSource,
     pickCinemaFile,

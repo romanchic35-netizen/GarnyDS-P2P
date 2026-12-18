@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "tools"))
+
+# Тест не должен читать и портить настройки пользователя из %APPDATA%\GarnyDS:
+# конфиг, сертификаты и загрузки складываются во временный каталог.
+os.environ["GARNYDS_DATA_DIR"] = tempfile.mkdtemp(prefix="garnyds-home-data-")
 
 from e2e_call import (  # noqa: E402
     Page,
@@ -56,7 +61,7 @@ try:  # консоль Windows любит cp1251 — печатаем в UTF-8 �
 except Exception:  # noqa: BLE001
     pass
 
-# Элементы, которые обязаны быть видны на экране телефона сразу, без прокрутки.
+# Элементы, которые обязаны быть видны на экране сразу, без прокрутки.
 KEY_ELEMENTS = [
     "name-input",
     "copy-code-btn",
@@ -64,6 +69,8 @@ KEY_ELEMENTS = [
     "room-code-input",
     "join-btn",
     "net-acc",
+    "home-games-btn",
+    "home-cinema-btn",
 ]
 
 
@@ -127,7 +134,7 @@ PROBE_JS = """(() => {
   const guide = document.getElementById('guide-btn');
   const guideStyle = style(guide);
   const items = {};
-  ['name-input', 'copy-code-btn', 'copy-link-btn', 'room-code-input', 'join-btn', 'net-acc']
+  ['name-input', 'copy-code-btn', 'copy-link-btn', 'room-code-input', 'join-btn', 'net-acc', 'home-games-btn', 'home-cinema-btn']
     .forEach((id) => {
       const el = document.getElementById(id);
       items[id] = el

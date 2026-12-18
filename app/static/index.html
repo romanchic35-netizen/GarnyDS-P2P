@@ -521,9 +521,12 @@
             <svg class="icon"><use href="#i-game"></use></svg>
             <span>Игры без комнаты</span>
           </button>
+          <button id="home-cinema-btn" class="btn ghost wide home-cinema-btn" type="button">
+            <svg class="icon"><use href="#i-film"></use></svg>
+            <span>Кинозал</span>
+          </button>
           <p class="hint" id="home-games-hint">
-            Игровой зал открывается сразу: можно сесть за стол с ботами. Для игры с
-            друзьями нужна комната.
+            Кинозал и игры открываются сразу: фильм — для себя, за столом — боты.
           </p>
         </div>
 
@@ -633,6 +636,10 @@
                 <button id="cinema-pip-btn" class="btn ghost tiny" type="button" title="Картинка в картинке (P)" hidden>
                   <svg class="icon"><use href="#i-pip"></use></svg>
                   <span>Мини-окно</span>
+                </button>
+                <button id="cinema-solo-room-btn" class="btn ghost tiny" type="button" title="Смотреть этот фильм вместе с друзьями" hidden>
+                  <svg class="icon"><use href="#i-users"></use></svg>
+                  <span>В комнату</span>
                 </button>
                 <button id="cinema-close-btn" class="btn ghost tiny" type="button" title="Свернуть кинозал (Esc)">
                   <svg class="icon"><use href="#i-collapse"></use></svg>
@@ -832,7 +839,7 @@
                   aria-label="Громкость фильма"
                 />
               </label>
-              <span class="cinema-hotkeys">K — кинозал · F — на весь экран</span>
+              <span class="cinema-hotkeys">K — кинозал · F — на весь экран · Пробел — пауза · ←/→ — ±10 с · Shift+←/→ — ±30 с · ↑/↓ — громкость · M — звук</span>
             </footer>
           </section>
 

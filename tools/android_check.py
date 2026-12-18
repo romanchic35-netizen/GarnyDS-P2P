@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "4.3.0"
-EXPECTED_CODE = 4300
+EXPECTED_VERSION = "4.3.1"
+EXPECTED_CODE = 4301
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.
@@ -232,6 +232,21 @@ def check_ui() -> None:
     css = read(STYLES)
     report("styles.css: правила body.shell-android", "body.shell-android {" in css)
     report("styles.css: на телефоне скрыт LAN", "body.shell-android #lan-modal" in css)
+    # Кнопки «Игры без комнаты» и «Кинозал» на главном экране видны всегда:
+    # раньше весь блок .home-quick был display:none и показывался только в
+    # смартфонной оболочке, поэтому в приложении для Windows кнопок не было.
+    quick_rule = re.search(r"\.home-quick\s*\{([^}]*)\}", css)
+    quick_body = quick_rule.group(1) if quick_rule else ""
+    report(
+        "styles.css: блок .home-quick виден без смартфонной оболочки",
+        bool(quick_rule)
+        and "display: grid" in quick_body
+        and "display: none" not in quick_body,
+    )
+    report(
+        "styles.css: .home-quick скрыт только гостю по ссылке",
+        "body.is-guest-view .home-quick" in css,
+    )
     report(
         "index.html: подпись «(Esc)» в обёртке games-esc",
         '<span class="games-esc">(Esc)</span>' in html,

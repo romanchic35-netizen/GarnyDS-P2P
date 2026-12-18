@@ -38,6 +38,11 @@ SHOT = ROOT / "tools" / "cinema_ui.png"
 lines: list[str] = []
 failed = 0
 
+try:  # консоль и пайп Windows любят cp1251 — печатаем в UTF-8 без падений
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 
 def report(message: str, ok: bool | None = None) -> None:
     global failed
@@ -92,7 +97,7 @@ CATALOG_STUB_JS = """(() => {
     const url = String(input && input.url ? input.url : input);
     if (url.indexOf('/api/cinema/catalog/search') >= 0) {
       return reply({ ok: true, errors: {}, items: [
-        { source: 'rutube', id: 'abc123', title: 'Кинотест', year: '2024',
+        { source: 'rutube', id: 'abc123', title: '[18-2] / Кинотест', year: '2024',
           note: 'Rutube · фильм', poster: 'https://st.kp.yandex.net/p.jpg',
           link: 'https://rutube.ru/video/abc123/',
           overview: 'Нео узнаёт, что мир вокруг — симуляция.',
@@ -187,6 +192,13 @@ async def check_catalog(page: Page) -> None:
         "   meta: first"
         "     ? ((first.querySelector('.cinema-card-meta') || {}).textContent || '')"
         "     : '',"
+        "   badge: first"
+        "     ? ((first.querySelector('.cinema-card-badge') || {}).textContent || '')"
+        "     : '',"
+        "   clean: nodes.every((node) => {"
+        "     const t = (node.querySelector('.cinema-card-title') || {}).textContent || '';"
+        "     return !t.includes('[18-2]');"
+        "   }),"
         "   status: (document.getElementById('cinema-catalog-status') || {})"
         "     .textContent || '',"
         " };"
@@ -207,10 +219,12 @@ async def check_catalog(page: Page) -> None:
         cards.get("count") == 2
         and str(cards.get("status") or "") == "Найдено фильмов: 2"
         and "Кинотест" in (cards.get("titles") or [])
+        and bool(cards.get("clean"))
+        and str(cards.get("badge") or "") == "Rutube"
         and "/api/cinema/poster?url=" in str(cards.get("poster") or "")
-        and 0 < float(cards.get("posterWidth") or 0) <= 60
-        and 0 < float(cards.get("posterHeight") or 0) <= 80
-        and 0 < float(cards.get("cardHeight") or 0) <= 90
+        and 0 < float(cards.get("posterWidth") or 0) <= 72
+        and 0 < float(cards.get("posterHeight") or 0) <= 104
+        and 0 < float(cards.get("cardHeight") or 0) <= 108
         and cards.get("row") == "row"
         and cards.get("overview") == 0
         and "Фантастика" in str(cards.get("meta") or "")
