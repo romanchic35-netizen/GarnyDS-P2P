@@ -3,13 +3,13 @@
 ; Компиляция: powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ; Результат:   dist\GarnyDS-<версия>-setup.exe
 ;
-; Версию передаёт скрипт сборки (/DAppVersion=4.3.1) — она берётся из
+; Версию передаёт скрипт сборки (/DAppVersion=4.3.2) — она берётся из
 ; APP_VERSION в app/main.py, чтобы установщик и сборка не разъезжались.
 ; Оформление: палитра логотипа (тёмно-синий + бирюза) и медвежонок из
 ; app/bear_ico.png; картинки рисует tools/make_installer_assets.py.
 
 #ifndef AppVersion
-  #define AppVersion "4.3.1"
+  #define AppVersion "4.3.2"
 #endif
 
 #define AppName "GarnyDS"
