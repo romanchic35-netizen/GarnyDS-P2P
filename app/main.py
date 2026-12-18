@@ -124,6 +124,16 @@ except Exception as exc:  # noqa: BLE001
     cinema_transcode = None  # type: ignore[assignment]
     CINEMA_TRANSCODE_IMPORT_ERROR = str(exc)
 
+try:  # кинозал: онлайн-каталог фильмов (Rutube, VK Видео, HDVB)
+    import cinema_aggregator
+    from cinema_aggregator import net as cinema_catalog_net
+
+    CINEMA_CATALOG_IMPORT_ERROR = ""
+except Exception as exc:  # noqa: BLE001
+    cinema_aggregator = None  # type: ignore[assignment]
+    cinema_catalog_net = None  # type: ignore[assignment]
+    CINEMA_CATALOG_IMPORT_ERROR = str(exc)
+
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
@@ -1360,6 +1370,10 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     # Приглашения по почте: схему и шифрование пароля приложения ведёт
     # email_invite.py, здесь только место хранения в config.json.
     "email": {},
+    # Онлайн-каталог «Кинозала»: зеркала и токены источников (Rutube, VK, HDVB).
+    # Пустой словарь — значения по умолчанию из cinema_aggregator, а переопределять
+    # можно без выпуска новой версии: {"hdvb_host": "...", "vk_enabled": true}.
+    "cinema_catalog": {},
 }
 
 _config_lock = threading.Lock()
@@ -6321,6 +6335,337 @@ def create_app(
                 headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"},
             )
         return remote_stream_response(remote, request.method)
+
+    # -------------------- Кинозал: онлайн-каталог фильмов ------------------ #
+    # Поиск идёт по открытым API площадок (Rutube, VK Видео, HDVB), а не по
+    # сайтам-обёрткам: ссылки на поток приходят прямыми, поэтому фильм играет
+    # у всех участников в одном <video>. Потоки VK и HDVB привязаны к IP
+    # сервера комнаты, поэтому идут через /api/cinema/proxy.
+    cinema_poster_cache: Dict[str, Tuple[float, str, bytes]] = {}
+    CINEMA_POSTER_MAX_BYTES = 2 * 1024 * 1024
+    CINEMA_POSTER_TTL = 6 * 3600.0
+
+    def cinema_catalog_options() -> Dict[str, Any]:
+        """Раздел cinema_catalog из config.json: зеркала и токены источников."""
+        raw = load_config().get("cinema_catalog")
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def cinema_catalog_require() -> Any:
+        if cinema_aggregator is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Онлайн-каталог не загружен: %s"
+                % (CINEMA_CATALOG_IMPORT_ERROR or "нет cinema_aggregator"),
+            )
+        return cinema_aggregator
+
+    @app.get("/api/cinema/catalog/sources")
+    async def api_cinema_catalog_sources() -> JSONResponse:
+        """Источники онлайн-каталога: название, подпись и доступность."""
+        catalog = cinema_aggregator
+        if catalog is None:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "sources": [],
+                    "error": "Онлайн-каталог не загружен: %s"
+                    % (CINEMA_CATALOG_IMPORT_ERROR or "нет cinema_aggregator"),
+                }
+            )
+        return JSONResponse(
+            {"ok": True, "sources": catalog.sources(cinema_catalog_options())}
+        )
+
+    @app.get("/api/cinema/catalog/search")
+    async def api_cinema_catalog_search(
+        q: str = "", source: str = "", limit: int = 0
+    ) -> JSONResponse:
+        """Поиск фильмов по онлайн-каталогу: один запрос — все источники."""
+        catalog = cinema_catalog_require()
+        query = str(q or "").strip()
+        if len(query) < 2:
+            raise HTTPException(
+                status_code=400, detail="Введите название фильма (минимум 2 буквы)"
+            )
+        name = str(source or "").strip().lower()[:16]
+        try:
+            count = int(limit or catalog.DEFAULT_LIMIT)
+        except (TypeError, ValueError):
+            count = catalog.DEFAULT_LIMIT
+        options = cinema_catalog_options()
+        try:
+            data = await run_blocking(catalog.search, query, name, count, options)
+        except catalog.ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log(f"кинозал: поиск по каталогу не удался ({query}): {exc!r}")
+            raise HTTPException(
+                status_code=502, detail=f"Каталог недоступен: {exc}"
+            ) from exc
+        # Причины сбоев отдельных площадок остаются в журнале сервера:
+        # в окне выбора фильма строка статуса показывает только счётчик.
+        errors = data.get("errors") if isinstance(data, dict) else None
+        if isinstance(errors, dict):
+            for failed_id in sorted(errors):
+                log(f"кинозал: каталог {failed_id} — «{query}»: {errors[failed_id]}")
+        return JSONResponse({"ok": True, **data})
+
+    @app.post("/api/cinema/catalog/play")
+    async def api_cinema_catalog_play(payload: Dict[str, Any]) -> JSONResponse:
+        """Прямой поток выбранного фильма: адрес, вид и заголовки для прокси."""
+        catalog = cinema_catalog_require()
+        body = payload if isinstance(payload, dict) else {}
+        source = str(body.get("source") or "").strip().lower()[:16]
+        item_id = str(body.get("id") or "").strip()
+        pick = str(body.get("pick") or "").strip()[:160]
+        if not source or not item_id:
+            raise HTTPException(status_code=400, detail="Не выбран фильм для запуска")
+        options = cinema_catalog_options()
+        try:
+            data = await run_blocking(catalog.play, source, item_id, options, pick)
+        except catalog.ProviderError as exc:
+            log(f"кинозал: каталог {source} не отдал поток ({item_id}): {exc}")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log(f"кинозал: каталог {source} упал ({item_id}): {exc!r}")
+            raise HTTPException(
+                status_code=502, detail=f"Источник не отдал поток: {exc}"
+            ) from exc
+        stream = str(data.get("url") or "").strip()
+        if not stream.startswith(("http://", "https://")):
+            raise HTTPException(status_code=422, detail="Источник не отдал ссылку на поток")
+        # Referer/Origin площадки нужны прокси: без них CDN отвечает 403.
+        cinema_store_headers(stream, data.get("headers"))
+        title = str(data.get("title") or body.get("title") or "Фильм")[:120]
+        return JSONResponse(
+            {
+                "ok": True,
+                "url": stream,
+                "kind": cinema_kind_for(stream, str(data.get("kind") or "")),
+                "provider": "internet",
+                "source": source,
+                "title": title,
+                "pick": pick,
+            }
+        )
+
+    @app.get("/api/cinema/catalog/variants")
+    async def api_cinema_catalog_variants(
+        source: str = "", id: str = ""
+    ) -> JSONResponse:
+        """Варианты просмотра: озвучки, сезоны, серии и качества фильма."""
+        catalog = cinema_catalog_require()
+        name = str(source or "").strip().lower()[:16]
+        item_id = str(id or "").strip()
+        if not name or not item_id:
+            raise HTTPException(status_code=400, detail="Не выбран фильм для запуска")
+        options = cinema_catalog_options()
+        try:
+            data = await run_blocking(catalog.variants, name, item_id, options)
+        except catalog.ProviderError as exc:
+            log(f"кинозал: каталог {name} не отдал варианты ({item_id}): {exc}")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log(f"кинозал: каталог {name} упал на вариантах ({item_id}): {exc!r}")
+            raise HTTPException(
+                status_code=502, detail=f"Источник недоступен: {exc}"
+            ) from exc
+        return JSONResponse({"ok": True, **data})
+
+    def cinema_catalog_keys() -> Dict[str, str]:
+        """Личные ключи источников из раздела ``cinema_catalog.keys``."""
+        raw = cinema_catalog_options().get("keys")
+        if not isinstance(raw, dict):
+            return {}
+        clean: Dict[str, str] = {}
+        for name, value in raw.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            source = name.strip().lower()[:24]
+            text = value.strip()[:4096]
+            if source and text:
+                clean[source] = text
+        return clean
+
+    def cinema_catalog_mask(value: str) -> str:
+        """Ключ для интерфейса: видны только начало и конец строки."""
+        text = str(value or "")
+        if not text:
+            return ""
+        if len(text) <= 10:
+            return "•" * len(text)
+        return f"{text[:4]}…{text[-4:]}"
+
+    def cinema_catalog_key_rows(catalog: Any, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Источники с гайдами и масками ключей — для окна «Ключи источников»."""
+        keys = cinema_catalog_keys()
+        rows: List[Dict[str, Any]] = []
+        for row in catalog.sources(cfg):
+            item = dict(row)
+            item["maskedKey"] = cinema_catalog_mask(keys.get(str(row.get("id")), ""))
+            rows.append(item)
+        return rows
+
+    @app.get("/api/cinema/catalog/keys")
+    async def api_cinema_catalog_keys(request: Request) -> JSONResponse:
+        """Окно «Ключи источников»: гайды и маски уже введённых ключей."""
+        catalog = cinema_catalog_require()
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Ключи источников видит только хост комнаты"
+            )
+        return JSONResponse(
+            {
+                "ok": True,
+                "sources": cinema_catalog_key_rows(catalog, cinema_catalog_options()),
+            }
+        )
+
+    @app.post("/api/cinema/catalog/keys")
+    async def api_cinema_catalog_keys_save(
+        request: Request, payload: Dict[str, Any]
+    ) -> JSONResponse:
+        """Сохраняет личные ключи источников в ``cinema_catalog.keys``."""
+        catalog = cinema_catalog_require()
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Ключи источников меняет только хост комнаты"
+            )
+        body = payload if isinstance(payload, dict) else {}
+        allowed = {str(row.get("id")) for row in catalog.sources()}
+        keys = cinema_catalog_keys()
+        incoming: Dict[str, Any] = {}
+        if isinstance(body.get("keys"), dict):
+            incoming.update(body["keys"])
+        if body.get("source"):
+            incoming[str(body.get("source"))] = body.get("value") or ""
+        if not incoming:
+            raise HTTPException(status_code=400, detail="Не передан ключ источника")
+        for name, value in incoming.items():
+            source = str(name or "").strip().lower()[:24]
+            if source not in allowed:
+                raise HTTPException(
+                    status_code=400, detail=f"Неизвестный источник: {source}"
+                )
+            text = str(value or "").strip()[:4096]
+            if text:
+                keys[source] = text
+            else:
+                keys.pop(source, None)
+        cfg = cinema_catalog_options()
+        if keys:
+            cfg["keys"] = keys
+        else:
+            cfg.pop("keys", None)
+        save_config({"cinema_catalog": cfg})
+        # Кэш поиска и потоков помнит ответы, полученные без ключа, — сбрасываем.
+        catalog.reset_caches()
+        log("кинозал: ключи источников обновлены (%d)" % len(keys))
+        return JSONResponse(
+            {"ok": True, "sources": cinema_catalog_key_rows(catalog, cfg)}
+        )
+
+    @app.post("/api/cinema/catalog/device")
+    async def api_cinema_catalog_device(
+        request: Request, payload: Dict[str, Any]
+    ) -> JSONResponse:
+        """Вход по коду устройства: шаг ``code`` выдаёт код, ``token`` — ключ."""
+        catalog = cinema_catalog_require()
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403, detail="Код устройства получает только хост комнаты"
+            )
+        body = payload if isinstance(payload, dict) else {}
+        source = str(body.get("source") or "").strip().lower()[:16]
+        step = str(body.get("step") or "code").strip().lower()
+        if not source:
+            raise HTTPException(status_code=400, detail="Не выбран источник")
+        options = cinema_catalog_options()
+        try:
+            if step == "token":
+                data = await run_blocking(
+                    catalog.device_finish,
+                    source,
+                    options,
+                    str(body.get("code") or ""),
+                )
+            else:
+                data = await run_blocking(catalog.device_start, source, options)
+        except catalog.ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log(f"кинозал: вход по коду {source} не удался: {exc!r}")
+            raise HTTPException(
+                status_code=502, detail=f"Источник недоступен: {exc}"
+            ) from exc
+        return JSONResponse({"ok": True, **data})
+
+    @app.api_route("/api/cinema/poster", methods=["GET", "HEAD"])
+    async def api_cinema_poster(request: Request, url: str = "") -> Response:
+        """Афиша фильма через сервер комнаты: Referer площадки браузер не отправит.
+
+        Прокси пускает только домены источников каталога (poster_allowed):
+        иначе через комнату можно было бы скачивать любые адреса.
+        """
+        catalog = cinema_catalog_require()
+        target = str(url or "").strip()
+        if not target or len(target) > CINEMA_URL_MAX:
+            raise HTTPException(status_code=400, detail="Некорректная ссылка на афишу")
+        if not catalog.poster_allowed(target):
+            raise HTTPException(
+                status_code=403, detail="Афиша с этого адреса не загружается"
+            )
+        now = time.time()
+        cached = cinema_poster_cache.get(target)
+        if cached and now - cached[0] < CINEMA_POSTER_TTL:
+            _, media, body = cached
+            if request.method.upper() == "HEAD":
+                return Response(status_code=200, media_type=media)
+            return Response(
+                content=body,
+                media_type=media,
+                headers={"Cache-Control": "public, max-age=21600"},
+            )
+        net = cinema_catalog_net
+
+        def fetch_poster() -> Any:
+            return net.http(
+                target,
+                headers={"Accept": "image/*,*/*"},
+                timeout=10,
+                max_bytes=CINEMA_POSTER_MAX_BYTES,
+            )
+
+        try:
+            status, headers, body = await run_blocking(fetch_poster)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502, detail=f"Афиша недоступна: {exc}"
+            ) from exc
+        if status != 200 or not body:
+            raise HTTPException(status_code=404, detail="Афиша не найдена")
+        media = str(headers.get("content-type") or "image/jpeg").split(";")[0].strip()
+        if not media.lower().startswith("image/"):
+            raise HTTPException(status_code=502, detail="Афиша не является изображением")
+        for stale in [
+            name
+            for name, entry in cinema_poster_cache.items()
+            if now - entry[0] > CINEMA_POSTER_TTL
+        ]:
+            cinema_poster_cache.pop(stale, None)
+        while len(cinema_poster_cache) >= 128:
+            oldest = min(
+                cinema_poster_cache, key=lambda name: cinema_poster_cache[name][0]
+            )
+            cinema_poster_cache.pop(oldest, None)
+        cinema_poster_cache[target] = (now, media, body)
+        if request.method.upper() == "HEAD":
+            return Response(status_code=200, media_type=media)
+        return Response(
+            content=body,
+            media_type=media,
+            headers={"Cache-Control": "public, max-age=21600"},
+        )
 
     # ------------------- Кинозал: перекодирование фильмов ------------------ #
     def cinema_local_video(file_id: str) -> Tuple[Optional[Path], str]:

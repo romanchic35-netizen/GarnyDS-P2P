@@ -471,6 +471,17 @@ def main() -> int:
                    "/api/cinema/proxy" in app_js)
             report("app.js: кинозал синхронизируется (cinemaApplyUntil/cinema_sync)",
                    "cinemaApplyUntil" in app_js and 'type: "cinema_sync"' in app_js)
+            report("app.js: онлайн-каталог ищет варианты просмотра",
+                   "/api/cinema/catalog/variants" in app_js
+                   and "function cinemaVariantResolve" in app_js)
+            report("app.js: селекторы озвучки/серии/качества над плеером",
+                   "function cinemaVariantsRender" in app_js
+                   and "cinema-variants-voice" in app_js
+                   and "cinema-variants-episode" in app_js)
+            report("app.js: окно «Ключи источников» и вход по коду",
+                   "/api/cinema/catalog/keys" in app_js
+                   and "/api/cinema/catalog/device" in app_js
+                   and "function cinemaKeysRender" in app_js)
             report("app.js: трансляции экрана больше нет",
                    "cinema_cast" not in app_js and "startCinemaCast" not in app_js)
             report("app.js: пул STUN и настройка серверов",

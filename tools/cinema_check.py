@@ -71,6 +71,9 @@ def static_checks() -> None:
         ("cinema-waiting", "index.html: экран ожидания потока"),
         ("cinema-sound-btn", "index.html: кнопка «Включить звук»"),
         ("cinema-volume", "index.html: громкость фильма"),
+        ("cinema-catalog-btn", "index.html: кнопка «Каталог»"),
+        ("cinema-catalog-input", "index.html: поиск по онлайн-каталогу"),
+        ("cinema-catalog-grid", "index.html: сетка фильмов каталога"),
         ("/static/vendor/hls/hls.min.js", "index.html: локальный hls.js"),
     ):
         report(f"{name}: {'есть' if needle in html else 'ОТСУТСТВУЕТ'}", needle in html)
@@ -92,6 +95,11 @@ def static_checks() -> None:
         ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
         ("function startCinemaHeartbeat", "app.js: heartbeat ведущего"),
+        ("/api/cinema/catalog/search", "app.js: поиск по онлайн-каталогу"),
+        ("/api/cinema/catalog/play", "app.js: поток из онлайн-каталога"),
+        ("/api/cinema/poster", "app.js: афиши через сервер комнаты"),
+        ("function cinemaCatalogSearch", "app.js: поиск каталога"),
+        ("function cinemaCatalogStart", "app.js: включение фильма из каталога"),
         ("set_fullscreen", "app.js: нативный полный экран окна"),
     ):
         report(f"{name}: {'есть' if needle in js else 'ОТСУТСТВУЕТ'}", needle in js)
@@ -104,6 +112,9 @@ def static_checks() -> None:
     report("styles.css: .cinema-sound-btn", ".cinema-sound-btn" in css)
     report("styles.css: .cinema-waiting", ".cinema-waiting" in css)
     report("styles.css: body.is-cinema-fullscreen", "body.is-cinema-fullscreen" in css)
+    report("styles.css: .cinema-catalog", ".cinema-catalog" in css)
+    report("styles.css: .cinema-card", ".cinema-card" in css)
+    report("styles.css: .cinema-chip", ".cinema-chip" in css)
 
     for needle, name in (
         ('@app.get("/media/{file_id}")', "main.py: /media/<id>"),
@@ -111,6 +122,10 @@ def static_checks() -> None:
         ('@app.api_route("/api/media/proxy"', "main.py: /api/media/proxy"),
         ('@app.api_route("/api/cinema/resolve"', "main.py: /api/cinema/resolve"),
         ('@app.api_route("/api/cinema/proxy"', "main.py: /api/cinema/proxy"),
+        ('@app.get("/api/cinema/catalog/sources")', "main.py: /api/cinema/catalog/sources"),
+        ('@app.get("/api/cinema/catalog/search")', "main.py: /api/cinema/catalog/search"),
+        ('@app.post("/api/cinema/catalog/play")', "main.py: /api/cinema/catalog/play"),
+        ('@app.api_route("/api/cinema/poster"', "main.py: /api/cinema/poster"),
         ("def set_cinema", "main.py: память кинозала"),
         ("def clear_cinema_leader", "main.py: выход ведущего снимает фильм"),
         ("def cinema_rewrite_manifest", "main.py: переписывание HLS через прокси"),

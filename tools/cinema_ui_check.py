@@ -82,6 +82,377 @@ async def wait_for(page: Page, expression: str, timeout: float = 15.0) -> bool:
     return False
 
 
+CATALOG_STUB_JS = """(() => {
+  const real = window.fetch.bind(window);
+  window.__cgRealFetch = window.__cgRealFetch || real;
+  const reply = (body) => Promise.resolve(new Response(JSON.stringify(body), {
+    status: 200, headers: { 'Content-Type': 'application/json' }
+  }));
+  window.fetch = (input, init) => {
+    const url = String(input && input.url ? input.url : input);
+    if (url.indexOf('/api/cinema/catalog/search') >= 0) {
+      return reply({ ok: true, errors: {}, items: [
+        { source: 'rutube', id: 'abc123', title: 'Кинотест', year: '2024',
+          note: 'Rutube · фильм', poster: 'https://st.kp.yandex.net/p.jpg',
+          link: 'https://rutube.ru/video/abc123/',
+          overview: 'Нео узнаёт, что мир вокруг — симуляция.',
+          genre: 'Фантастика', rating: '8.5' },
+        { source: 'hdvb', id: 'e0809274b7f26da3f11813965d873a09',
+          title: 'Второй фильм', year: '2021', note: 'HDVB · Дубляж',
+          poster: '', link: '' }
+      ] });
+    }
+    if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
+      return reply({ ok: true, source: 'rutube', notice: '', variants: [
+        { pick: 'v1|0|0|1080p', voice: 'Дубляж', season: 0, episode: 0,
+          quality: '1080p', kind: 'movie' },
+        { pick: 'v1|0|0|720p', voice: 'Дубляж', season: 0, episode: 0,
+          quality: '720p', kind: 'movie' },
+        { pick: 'v2|0|0|720p', voice: 'Оригинал', season: 0, episode: 0,
+          quality: '720p', kind: 'movie' }
+      ] });
+    }
+    if (url.indexOf('/api/cinema/catalog/play') >= 0) {
+      return reply({ ok: true, url: 'https://cdn.example.com/movie.mp4',
+        kind: 'video', provider: 'internet', source: 'rutube',
+        title: 'Кинотест' });
+    }
+    return real(input, init);
+  };
+  return true;
+})()"""
+
+
+async def check_catalog(page: Page) -> None:
+    """Онлайн-каталог: окно, поиск, компактные карточки, детали и запуск."""
+    opened = await page.eval("window.GarnyDS.cinemaCatalogOpen()")
+    await wait_for(page, "document.querySelectorAll('.cinema-chip').length >= 4", 8.0)
+    state = await page.eval(
+        "(() => {"
+        " const el = document.getElementById('cinema-catalog');"
+        " return {"
+        "   hidden: el ? el.hidden : null,"
+        "   modal: el ? getComputedStyle(el).position : '',"
+        "   window: !!document.querySelector('#cinema-catalog .cinema-catalog-window'),"
+        "   sources: (window.GarnyDS.state.cinemaCatalogSources || []).length,"
+        "   chips: Array.from(document.querySelectorAll('.cinema-chip'))"
+        "     .map((node) => node.textContent),"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "каталог открыт окном: панель=%s, позиция=%s, окно=%s, источников=%s, чипов=%s"
+        % (
+            opened,
+            state.get("modal"),
+            state.get("window"),
+            state.get("sources"),
+            len(state.get("chips") or []),
+        ),
+        bool(opened)
+        and state.get("hidden") is False
+        and state.get("modal") == "fixed"
+        and state.get("window") is True
+        and int(state.get("sources") or 0) >= 3
+        and len(state.get("chips") or []) == int(state.get("sources") or 0) + 1
+        and "Все источники" in (state.get("chips") or []),
+    )
+
+    await page.eval(CATALOG_STUB_JS)
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-input').value = 'Кино';"
+        " return window.GarnyDS.cinemaCatalogSearch();"
+        "})()"
+    )
+    await asyncio.sleep(0.5)
+    cards = await page.eval(
+        "(() => {"
+        " const nodes = Array.from("
+        "   document.querySelectorAll('#cinema-catalog-grid .cinema-card'));"
+        " const first = nodes[0];"
+        " const img = first ? first.querySelector('img.cinema-card-poster') : null;"
+        " const box = img ? img.getBoundingClientRect() : null;"
+        " const cardBox = first ? first.getBoundingClientRect() : null;"
+        " return {"
+        "   count: nodes.length,"
+        "   titles: nodes.map((node) =>"
+        "     (node.querySelector('.cinema-card-title') || {}).textContent || ''),"
+        "   poster: img ? String(img.getAttribute('src') || '') : '',"
+        "   posterWidth: box ? box.width : 0,"
+        "   posterHeight: box ? box.height : 0,"
+        "   cardHeight: cardBox ? cardBox.height : 0,"
+        "   row: first ? getComputedStyle(first).flexDirection : '',"
+        "   overview: document.querySelectorAll('.cinema-card-overview').length,"
+        "   meta: first"
+        "     ? ((first.querySelector('.cinema-card-meta') || {}).textContent || '')"
+        "     : '',"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "поиск по каталогу: карточек=%s, статус=%s, постер=%sx%s, "
+        "карточка=%s, ряд=%s, описание в выдаче=%s"
+        % (
+            cards.get("count"),
+            str(cards.get("status") or "")[:60],
+            cards.get("posterWidth"),
+            cards.get("posterHeight"),
+            cards.get("cardHeight"),
+            cards.get("row"),
+            cards.get("overview"),
+        ),
+        cards.get("count") == 2
+        and str(cards.get("status") or "") == "Найдено фильмов: 2"
+        and "Кинотест" in (cards.get("titles") or [])
+        and "/api/cinema/poster?url=" in str(cards.get("poster") or "")
+        and 0 < float(cards.get("posterWidth") or 0) <= 60
+        and 0 < float(cards.get("posterHeight") or 0) <= 80
+        and 0 < float(cards.get("cardHeight") or 0) <= 90
+        and cards.get("row") == "row"
+        and cards.get("overview") == 0
+        and "Фантастика" in str(cards.get("meta") or "")
+        and "8.5" in str(cards.get("meta") or ""),
+    )
+
+    await page.eval(
+        "(() => {"
+        " const chip = document.querySelector('.cinema-chip[data-source=\"vk\"]');"
+        " if (!chip) { return false; }"
+        " chip.click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.5)
+    switched = await page.eval(
+        "(() => ({"
+        " source: window.GarnyDS.state.cinemaCatalogSource,"
+        " active: (document.querySelector('.cinema-chip.is-active') || {})"
+        "   .textContent || '',"
+        "}))()"
+    ) or {}
+    report(
+        "чип источника переключает поиск: %s" % switched.get("active"),
+        switched.get("source") == "vk" and switched.get("active") == "VK Видео",
+    )
+
+    clicked = await page.eval(
+        "(() => {"
+        " const first = document.querySelector('.cinema-card');"
+        " if (!first) { return false; }"
+        " first.click();"
+        " return true;"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    details = await page.eval(
+        "(() => {"
+        " const d = document.getElementById('cinema-details');"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " const poster = document.getElementById('cinema-details-poster');"
+        " const options = (id) => Array.from("
+        "   document.querySelectorAll('#' + id + ' option')).map((o) => o.value);"
+        " const shown = (id) => {"
+        "   const wrap = document.getElementById(id);"
+        "   return Boolean(wrap && !wrap.hidden);"
+        " };"
+        " return {"
+        "   hidden: d ? d.hidden : null,"
+        "   isDetails: Boolean(win && win.classList.contains('is-details')),"
+        "   gridHidden: document.getElementById('cinema-catalog-grid').hidden,"
+        "   searchDisplay: getComputedStyle("
+        "     document.querySelector('.cinema-catalog-bar')).display,"
+        "   chipsDisplay: getComputedStyle("
+        "     document.querySelector('.cinema-catalog-chips')).display,"
+        "   title: (document.getElementById('cinema-details-title') || {})"
+        "     .textContent || '',"
+        "   poster: poster ? String(poster.getAttribute('src') || '') : '',"
+        "   posterHidden: poster ? poster.hidden : null,"
+        "   meta: (document.getElementById('cinema-details-meta') || {})"
+        "     .textContent || '',"
+        "   overview: (document.getElementById('cinema-details-overview') || {})"
+        "     .textContent || '',"
+        "   voices: options('cinema-details-voice'),"
+        "   voiceShown: shown('cinema-details-voice-wrap'),"
+        "   qualities: options('cinema-details-quality'),"
+        "   qualityShown: shown('cinema-details-quality-wrap'),"
+        "   play: (document.getElementById('cinema-details-play') || {})"
+        "     .textContent.replace(/\\s+/g, ' ').trim(),"
+        "   catalogOpen: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        "   provider: (window.GarnyDS.state.cinemaSource || {}).provider || '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "клик по карточке открывает детали: details=%s, окно=%s, сетка скрыта=%s, "
+        "поиск=%s, чипы=%s, название=%s, постер=%s, мета=%s, синопсис=%s, "
+        "озвучки=%s, качества=%s, кнопка=%s"
+        % (
+            details.get("hidden"),
+            details.get("isDetails"),
+            details.get("gridHidden"),
+            details.get("searchDisplay"),
+            details.get("chipsDisplay"),
+            details.get("title"),
+            "есть" if details.get("poster") else "нет",
+            str(details.get("meta") or "")[:50],
+            str(details.get("overview") or "")[:40],
+            ",".join(details.get("voices") or []),
+            ",".join(details.get("qualities") or []),
+            str(details.get("play") or "")[:40],
+        ),
+        bool(clicked)
+        and details.get("hidden") is False
+        and details.get("isDetails") is True
+        and details.get("gridHidden") is True
+        and details.get("searchDisplay") == "none"
+        and details.get("chipsDisplay") == "none"
+        and details.get("title") == "Кинотест"
+        and "/api/cinema/poster?url=" in str(details.get("poster") or "")
+        and details.get("posterHidden") is False
+        and "2024" in str(details.get("meta") or "")
+        and "Фантастика" in str(details.get("meta") or "")
+        and "Нео" in str(details.get("overview") or "")
+        and details.get("voices") == ["Дубляж", "Оригинал"]
+        and details.get("voiceShown") is True
+        and details.get("qualities") == ["1080p", "720p"]
+        and details.get("qualityShown") is True
+        and "Включить для всех" in str(details.get("play") or "")
+        and details.get("catalogOpen") is True
+        and details.get("provider") != "internet",
+    )
+    await page.eval("document.getElementById('cinema-details-back').click(); true")
+    await asyncio.sleep(0.3)
+    back = await page.eval(
+        "(() => ({"
+        " details: document.getElementById('cinema-details').hidden,"
+        " grid: document.getElementById('cinema-catalog-grid').hidden,"
+        " isDetails: document.getElementById('cinema-catalog-window')"
+        "   .classList.contains('is-details'),"
+        " pick: window.GarnyDS.state.cinemaCatalogPick,"
+        "}))()"
+    ) or {}
+    report(
+        "«Назад к поиску» возвращает к выдаче: details=%s, сетка=%s, окно=%s"
+        % (back.get("details"), back.get("grid"), back.get("isDetails")),
+        back.get("details") is True
+        and back.get("grid") is False
+        and back.get("isDetails") is False
+        and back.get("pick") is None,
+    )
+
+    await page.eval(
+        "(() => {"
+        " const first = document.querySelector('.cinema-card');"
+        " if (first) { first.click(); }"
+        " return Boolean(first);"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    await page.eval(
+        "document.dispatchEvent("
+        " new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true"
+    )
+    await asyncio.sleep(0.3)
+    escaped = await page.eval(
+        "(() => ({"
+        " pick: window.GarnyDS.state.cinemaCatalogPick,"
+        " open: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        " hidden: document.getElementById('cinema-catalog').hidden,"
+        " grid: document.getElementById('cinema-catalog-grid').hidden,"
+        "}))()"
+    ) or {}
+    report(
+        "Esc из деталей возвращает к выдаче, окно каталога остаётся открытым",
+        escaped.get("pick") is None
+        and escaped.get("open") is True
+        and escaped.get("hidden") is False
+        and escaped.get("grid") is False,
+    )
+
+    await page.eval(
+        "(() => {"
+        " const first = document.querySelector('.cinema-card');"
+        " if (first) { first.click(); }"
+        " return Boolean(first);"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    pressed = await page.eval(
+        "(() => {"
+        " const button = document.getElementById('cinema-details-play');"
+        " if (!button) { return false; }"
+        " button.click();"
+        " return true;"
+        "})()"
+    )
+    await wait_for(
+        page,
+        "(() => { const s = window.GarnyDS.state.cinemaSource || {};"
+        " return s.resolved === true && s.provider === 'internet'; })()",
+        8.0,
+    )
+    await asyncio.sleep(0.6)
+    started = await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state.cinemaSource || {};"
+        " const panel = document.getElementById('cinema-panel');"
+        " return {"
+        "   kind: s.kind || '', url: s.url || '', title: s.title || '',"
+        "   provider: s.provider || '', resolved: Boolean(s.resolved),"
+        "   waiting: document.getElementById('cinema-waiting').hidden,"
+        "   toast: (document.getElementById('toast') || {}).textContent || '',"
+        "   catalogHidden: document.getElementById('cinema-catalog').hidden,"
+        "   catalogOpen: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        "   cinemaOpen: Boolean(panel && panel.classList.contains('is-open')),"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "кнопка «Включить для всех» запускает фильм: %s (%s), вид=%s, провайдер=%s, "
+        "ожидание скрыто=%s, окно каталога скрыто=%s, кинозал открыт=%s, тост=%s"
+        % (
+            started.get("title"),
+            str(started.get("url") or "")[:48],
+            started.get("kind"),
+            started.get("provider"),
+            started.get("waiting"),
+            started.get("catalogHidden"),
+            started.get("cinemaOpen"),
+            str(started.get("toast") or "")[:40],
+        ),
+        bool(pressed)
+        and started.get("kind") == "video"
+        and started.get("provider") == "internet"
+        and started.get("url") == "https://cdn.example.com/movie.mp4"
+        and started.get("title") == "Кинотест"
+        and started.get("waiting") is True
+        and started.get("catalogHidden") is True
+        and started.get("catalogOpen") is False
+        and started.get("cinemaOpen") is True
+        and "Кинотест" in str(started.get("toast") or ""),
+    )
+
+    await page.eval(
+        "(() => {"
+        " if (window.__cgRealFetch) { window.fetch = window.__cgRealFetch; }"
+        " window.GarnyDS.cinemaCatalogClose();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
+    closed = await page.eval(
+        "!window.GarnyDS.state.cinemaCatalogOpen"
+        " && document.getElementById('cinema-catalog').hidden === true"
+    )
+    report("каталог закрывается", bool(closed))
+
+
 async def check_ui(page: Page) -> None:
     await page.eval(
         "window.GarnyDS.state.inCall = true;"
@@ -277,6 +648,8 @@ async def check_ui(page: Page) -> None:
     )
     report("горячая клавиша K сворачивает и открывает кинозал",
            bool(closed) and bool(reopened))
+
+    await check_catalog(page)
 
     shot = await page.send("Page.captureScreenshot", format="png")
     data = (shot or {}).get("data") or ""
