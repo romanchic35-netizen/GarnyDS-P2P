@@ -2,7 +2,9 @@
 
 Открывает приложение из исходников в headless-Edge как обычное окно 1200x820
 (без смартфонной оболочки, body без класса shell-android) и проверяет:
-  * блок .home-quick с кнопками «Игры без комнаты» и «Кинозал» виден без APK;
+  * блок .home-quick с кнопкой «Кинозал» виден без APK; на ПК он один —
+    «Игры без комнаты» скрыта, блок в одну колонку, подсказка убрана;
+  * в смартфонной оболочке (?shell=android, 360x740) обе кнопки на месте;
   * кнопка «Кинозал» целиком в пределах окна и не перекрыта (hit-test по центру);
   * клик открывает автономный кинозал: state.cinemaSolo, state.cinemaOpen,
     панель #cinema-panel.is-open, кнопка «В комнату», state.inCall = false;
@@ -49,6 +51,11 @@ from e2e_call import (  # noqa: E402
 REPORT = ROOT / "tools" / "home_cinema_btn_report.txt"
 SHOTS = ROOT / "tools" / "home_shots"
 SIZE = (1200, 820)
+MOBILE_SIZE = (360, 740)
+MOBILE_UA = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+)
 lines: list[str] = []
 failed = 0
 
@@ -168,7 +175,14 @@ PROBE_HOME_JS = """(() => {
     guestView: document.body.classList.contains('is-guest-view'),
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
     home: wrap ? { scroll: wrap.scrollHeight, client: wrap.clientHeight } : null,
-    quick: quick ? { display: getComputedStyle(quick).display, rect: rect(quick) } : null,
+    quick: quick
+      ? {
+          display: getComputedStyle(quick).display,
+          columns: getComputedStyle(quick).gridTemplateColumns,
+          single: quick.classList.contains('is-single'),
+          rect: rect(quick),
+        }
+      : null,
     cinema: cinema
       ? {
           text: cinema.textContent.trim(),
@@ -181,6 +195,7 @@ PROBE_HOME_JS = """(() => {
     games: games
       ? {
           text: games.textContent.trim(),
+          hidden: Boolean(games.hidden),
           rect: rect(games),
           visible: visible(games),
           hit: hit(games),
@@ -288,18 +303,83 @@ def check_home(data: dict) -> None:
     report("кнопка «Кинозал» не перекрыта другими элементами", bool(cinema.get("hit")))
     games = data.get("games") or {}
     report(
-        "кнопка «Игры без комнаты» тоже видима",
-        "Игры без комнаты" in str(games.get("text") or "")
-        and bool(games.get("visible"))
-        and bool(games.get("hit")),
+        "кнопка «Игры без комнаты» убрана из главного меню ПК (hidden: %s)"
+        % games.get("hidden"),
+        bool(games.get("hidden")) and not bool(games.get("visible")),
+    )
+    report(
+        "блок .home-quick в одну колонку (is-single: %s, колонки: %s)"
+        % (quick.get("single"), quick.get("columns")),
+        bool(quick.get("single"))
+        and len(str(quick.get("columns") or "").split()) == 1,
     )
     hint = data.get("hint") or {}
-    report("подсказка под кнопками показана (display: %s)" % hint.get("display"))
+    report(
+        "подсказка под кнопками скрыта на ПК (display: %s)" % hint.get("display"),
+        not bool(hint.get("visible")),
+    )
     report("главный экран активен до нажатия", bool(data.get("homeActive")))
 
 
 
-async def check_ui(page: Page) -> None:
+async def check_mobile_shell(page: Page, port: int) -> None:
+    """Смартфонная оболочка (?shell=android): «Игры без комнаты» остаются."""
+    await page.send("Emulation.setUserAgentOverride", userAgent=MOBILE_UA)
+    await page.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    await page.send(
+        "Emulation.setDeviceMetricsOverride",
+        width=MOBILE_SIZE[0],
+        height=MOBILE_SIZE[1],
+        deviceScaleFactor=1,
+        mobile=True,
+    )
+    target = "https://127.0.0.1:%s/?shell=android" % port
+    try:
+        await page.eval(
+            "(() => { window.location.href = %s; return true; })()" % json.dumps(target)
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    await asyncio.sleep(2.0)
+    ready = await wait_for(
+        page,
+        "!!(window.GarnyDS && window.GarnyDS.state"
+        " && document.body.classList.contains('shell-android'))",
+        timeout=25,
+    )
+    report("смартфонная оболочка (?shell=android) загрузилась", ready)
+    if not ready:
+        return
+    await asyncio.sleep(0.8)
+    data = await page.eval(PROBE_HOME_JS) or {}
+    games = data.get("games") or {}
+    quick = data.get("quick") or {}
+    cinema = data.get("cinema") or {}
+    report("shell-android распознан приложением", bool(data.get("androidShell")))
+    report(
+        "на смартфоне «Игры без комнаты» видны и кликабельны (visible: %s, hit: %s)"
+        % (games.get("visible"), games.get("hit")),
+        "Игры без комнаты" in str(games.get("text") or "")
+        and bool(games.get("visible"))
+        and bool(games.get("hit")),
+    )
+    report(
+        "на смартфоне блок .home-quick в две колонки (is-single: %s, колонки: %s)"
+        % (quick.get("single"), quick.get("columns")),
+        not bool(quick.get("single"))
+        and len(str(quick.get("columns") or "").split()) == 2,
+    )
+    report(
+        "на смартфоне «Кинозал» тоже видим (visible: %s)" % cinema.get("visible"),
+        bool(cinema.get("visible")),
+    )
+    report(
+        "на смартфоне нет горизонтального переполнения — %s px" % data.get("overflowX"),
+        int(data.get("overflowX") or 0) <= 1,
+    )
+
+
+async def check_ui(page: Page, port: int) -> None:
     await page.send(
         "Emulation.setDeviceMetricsOverride",
         width=SIZE[0],
@@ -402,6 +482,9 @@ async def check_ui(page: Page) -> None:
         " && document.getElementById('home-screen').classList.contains('is-active')",
     )
 
+    # Смартфонная ветка не должна пострадать: в ?shell=android обе кнопки на месте.
+    await check_mobile_shell(page, port)
+
 
 async def main_async(debug_port: int, port: int) -> bool:
     from websockets.asyncio.client import connect
@@ -420,7 +503,7 @@ async def main_async(debug_port: int, port: int) -> bool:
         if hook != "object":
             report("window.GarnyDS: %s" % hook, False)
             return False
-        await check_ui(page)
+        await check_ui(page, port)
     finally:
         await page.close()
     return failed == 0

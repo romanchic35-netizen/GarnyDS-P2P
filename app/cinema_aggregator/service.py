@@ -27,6 +27,7 @@ JSON и заголовки.
 
 from __future__ import annotations
 
+import inspect
 import re
 import threading
 import time
@@ -98,6 +99,7 @@ POSTER_HOSTS = (
     "filmix.my",
     "filmixapp.cyou",
     "filmixapp.vip",
+    "filmixapp.me",
     "fxapp.biz",
     "filmix.tv",
     "rezka.ag",
@@ -315,8 +317,11 @@ def variants(
 ) -> Dict[str, Any]:
     """Варианты просмотра фильма: ``{source, variants, notice}``.
 
-    У источников без собственной группировки (Rutube, VK, HDVB) список
-    пустой — интерфейс просто не показывает селекторы.
+    Источники с качеством отдают по варианту на каждое разрешение: Rutube и
+    HDVB — разбор мастер-плейлиста (``RESOLUTION=WxH``), VK — ссылки
+    ``url1080..url360`` из ``files``, Filmix — шаблоны ``[1080,720,480].mp4``.
+    У источников без выбора (один поток, одна озвучка) список пустой —
+    интерфейс просто не показывает селекторы.
     """
     provider = _BY_ID.get(str(source or "").strip().lower())
     if provider is None:
@@ -353,9 +358,41 @@ def variants(
     notice = ""
     if not rows:
         hint = str(getattr(provider, "TOKEN_HINT", "") or "")
-        if getattr(provider, "NEEDS_TOKEN", False) and not key_of(cfg, provider.SOURCE_ID):
+        # Filmix и подобные источники без ключа отдают карточку, но не поток,
+        # поэтому подсказка о ключе нужна и тем, у кого есть вход по коду.
+        needs_key = bool(getattr(provider, "NEEDS_TOKEN", False)) or callable(
+            getattr(provider, "device_code", None)
+        )
+        if needs_key and not key_of(cfg, provider.SOURCE_ID):
             notice = hint or "Введите личный ключ источника"
     return {"source": provider.SOURCE_ID, "variants": rows, "notice": notice}
+
+
+def _quality_text(value: Any) -> str:
+    """Выбранное качество в каноническом виде: «1080p», «720p» или «auto»."""
+    text = " ".join(str(value or "").split())[:32].lower()
+    if not text:
+        return ""
+    if text in ("авто", "auto", "адаптивно"):
+        return "auto"
+    match = re.search(r"\d{3,4}", text)
+    if match:
+        return f"{match.group(0)}p"
+    return text
+
+
+def _provider_play(
+    provider: Any, ident: str, cfg: Dict[str, Any], pick: str, quality: str
+) -> Any:
+    """Вызов ``provider.play``: качество передаём только тем, кто его принимает."""
+    func = provider.play
+    try:
+        accepts = "quality" in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts:
+        return func(ident, cfg, pick, quality)
+    return func(ident, cfg, pick)
 
 
 def play(
@@ -363,8 +400,14 @@ def play(
     item_id: str,
     options: Optional[Dict[str, Any]] = None,
     pick: str = "",
+    quality: str = "",
 ) -> Dict[str, Any]:
-    """Прямой поток выбранного варианта: ``{url, kind, title, headers}``."""
+    """Прямой поток выбранного варианта: ``{url, kind, title, headers}``.
+
+    ``pick`` — вариант из :func:`variants` (озвучка · серия · качество),
+    ``quality`` — выбранное разрешение («1080p», «720p», «Авто»): источник
+    отдаёт ссылку именно на этот поток.
+    """
     provider = _BY_ID.get(str(source or "").strip().lower())
     if provider is None:
         raise ProviderError("Неизвестный онлайн-источник")
@@ -373,11 +416,12 @@ def play(
         raise ProviderError("Не выбран фильм для запуска")
     cfg = options or {}
     choice = str(pick or "").strip()[:160]
-    cache_key = f"{provider.SOURCE_ID}|{ident}|{choice}|{_cache_tag(cfg)}"
+    wanted = _quality_text(quality)
+    cache_key = f"{provider.SOURCE_ID}|{ident}|{choice}|{wanted}|{_cache_tag(cfg)}"
     cached = _cache_get(_PLAY_CACHE, cache_key, PLAY_TTL)
     if cached is not None:
         return cached
-    data = provider.play(ident, cfg, choice)
+    data = _provider_play(provider, ident, cfg, choice, wanted)
     url = str((data or {}).get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
         raise ProviderError("Источник не отдал ссылку на поток")

@@ -1,9 +1,9 @@
-"""Filmix (filmixapp.cyou, API v2): поиск, озвучки, сезоны, качества.
+"""Filmix (мобильный шлюз filmixapp.*, API v2): поиск, озвучки, сезоны, качества.
 
 Как устроено (по исходникам модуля Filmix в lampac):
 
 1. Поиск: ``GET {host}/api/v2/search?story=<название>&<параметры приложения>``
-   отдаёт список ``{id, title, original_title, poster, year}``. Если сайт
+   отдаёт список ``{id, title, original_title, poster, year}``. Если шлюз
    молчит, поиск повторяется на ``api.filmix.tv/api-fx/list``.
 2. Карточка: ``GET {host}/api/v2/post/<id>?<параметры>`` отдаёт
    ``player_links``: для фильма — массив озвучек ``{link, translation}``, для
@@ -12,15 +12,19 @@
    подставляется заменой суффикса на ``_<q>.mp4``. Из HLS-варианта
    ``/s/<hash>/<путь>`` получается ``/hls/<путь>/index.m3u8?hash=<hash>``.
 
-Без токена Filmix отдаёт только 480p (так же работает и lampac). Токен
-бесплатный: его выдаёт консоль filmix.my после ввода кода (см. ``device_code``
-ниже); ``filmix_pro`` в настройках открывает качества выше 720p.
+Домены шлюза регулярно меняются, поэтому запросы перебирают зеркала
+(``filmix_api`` из настроек → ``API_DEFAULT`` → ``API_FALLBACK``) и запоминают
+живое на 10 минут. Все запросы идут с User-Agent мобильного приложения.
+
+Поиск и карточка работают без токена, а ссылки на поток (``player_links``)
+шлюз отдаёт только авторизованному приложению: без токена списки пустые.
+Токен бесплатный: его выдаёт консоль filmix.my после ввода кода (см.
+``device_code`` ниже); ``filmix_pro`` в настройках открывает качества выше 720p.
 """
 
 from __future__ import annotations
 
 import re
-import secrets
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -30,34 +34,76 @@ from .common import TTLCache, clean_url, digits, get_json, key_of, year_of
 
 SOURCE_ID = "filmix"
 TITLE = "Filmix"
-NOTE = "фильмы и сериалы, 480p без токена"
+NOTE = "фильмы и сериалы, поток — с токеном"
 NEEDS_TOKEN = False
 TOKEN_HINT = "Токен Filmix: кнопка «Получить код» → filmix.my/consoles, затем поле «код»"
 HELP_URL = "https://filmix.my/consoles"
 GUIDE = (
     "Нажмите «Получить код» — сервер попросит у Filmix пару код/токен.",
     "Откройте filmix.my/consoles и введите показанный код (user_code).",
-    "Нажмите «Сохранить»: токен в поле — это доступ к 720p и 1080p.",
-    "Без токена Filmix отдаёт только 480p — фильм всё равно откроется.",
+    "Нажмите «Сохранить»: токен в поле — это доступ к потоку (до 720p).",
+    "Без токена Filmix показывает карточки, но ссылки на поток не отдаёт.",
 )
 
 API_DEFAULT = "http://filmixapp.cyou"
-API_FALLBACK = ("http://filmixapp.vip", "http://fxapp.biz")
+API_FALLBACK = ("http://filmixapp.vip", "http://filmixapp.me", "http://fxapp.biz")
 FXTV_LIST = "https://api.filmix.tv/api-fx/list"
 FXTV_UA = (
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 "
     "(KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36"
 )
+# Заголовки мобильного приложения: шлюз отвечает полными карточками только
+# клиентам Filmix, браузерный UA даёт пустой ответ.
+APP_UA = (
+    "Mozilla/5.0 (Linux; Android 12; 24069PC21G) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+)
+APP_APK = "2.2.13"
+APP_OS = "12"
+APP_DEVICE_NAME = "Xiaomi"
+APP_VENDOR = "Xiaomi"
+APP_DEVICE_ID = ""
 QUALITIES = (2160, 1440, 1080, 720, 480)
 HLS_LINK_RE = re.compile(r"^(https?://[^/]+)/s/([^/]+)/(.*)$")
-DEVICE_ID = secrets.token_hex(8)
 _POST_CACHE = TTLCache(ttl=600.0, limit=64)
+# Живой домен шлюза: выбирается перебором и живёт в кэше 10 минут.
+_LIVE_HOST = TTLCache(ttl=600.0, limit=8)
+
+
+def _hosts(options: Any) -> List[str]:
+    """Домены шлюза по порядку: ``filmix_api`` из настроек, основной, запасные."""
+    cfg = options if isinstance(options, dict) else {}
+    raw = str(cfg.get("filmix_api") or "").strip().rstrip("/")
+    hosts: List[str] = []
+    if raw.startswith(("http://", "https://")):
+        hosts.append(raw)
+    for host in (API_DEFAULT,) + tuple(API_FALLBACK):
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _host_key(options: Any) -> str:
+    """Ключ кэша живого домена: свой список зеркал — свой живой домен."""
+    return "|".join(_hosts(options))
 
 
 def _api(options: Any) -> str:
-    cfg = options if isinstance(options, dict) else {}
-    value = str(cfg.get("filmix_api") or API_DEFAULT).strip().rstrip("/")
-    return value if value.startswith(("http://", "https://")) else API_DEFAULT
+    """Действующий домен шлюза: живой из кэша или первый из списка зеркал."""
+    hosts = _hosts(options)
+    cached = _LIVE_HOST.get(_host_key(options))
+    if isinstance(cached, str) and cached in hosts:
+        return cached
+    return hosts[0]
+
+
+def _headers() -> Dict[str, str]:
+    """Заголовки запросов к шлюзу: UA мобильного приложения Filmix."""
+    return {
+        "User-Agent": APP_UA,
+        "Accept": "application/json",
+        "Accept-Language": "ru-RU,ru;q=0.9",
+    }
 
 
 def _token(options: Any) -> str:
@@ -67,11 +113,46 @@ def _token(options: Any) -> str:
 def _app_args(token: str) -> str:
     """Параметры приложения Filmix: без них API v2 отвечает пустым списком."""
     return (
-        "app_lang=ru_RU&user_dev_apk=2.2.13"
-        f"&user_dev_id={DEVICE_ID}&user_dev_name=Xiaomi+24069PC21G"
-        f"&user_dev_os=12&user_dev_token={quote(token, safe='')}"
-        "&user_dev_vendor=Xiaomi"
+        f"app_lang=ru_RU&user_dev_apk={APP_APK}"
+        f"&user_dev_id={APP_DEVICE_ID}&user_dev_name={APP_DEVICE_NAME}"
+        f"&user_dev_os={APP_OS}&user_dev_token={quote(token, safe='')}"
+        f"&user_dev_vendor={APP_VENDOR}"
     )
+
+
+def _gateway(
+    path: str, options: Any, *, timeout: float = 12.0, what: str = "Filmix"
+) -> Tuple[Any, str]:
+    """GET к шлюзу Filmix с перебором зеркал: ``(ответ, ответивший домен)``.
+
+    Живой домен из кэша пробуется первым, остальные — по порядку списка.
+    Сетевая ошибка или HTTP-код не 200 уводят запрос к следующему зеркалу.
+    """
+    hosts = _hosts(options)
+    cached = _LIVE_HOST.get(_host_key(options))
+    if isinstance(cached, str) and cached in hosts:
+        hosts = [cached] + [host for host in hosts if host != cached]
+    error: Optional[ProviderError] = None
+    for host in hosts:
+        try:
+            data = get_json(
+                f"{host}{path}", headers=_headers(), timeout=timeout, what=what
+            )
+        except ProviderError as exc:
+            error = exc
+            continue
+        _LIVE_HOST.put(_host_key(options), host)
+        return data, host
+    raise error or ProviderError(f"{what} не отвечает")
+
+
+def _no_links_error(options: Any) -> ProviderError:
+    """Причина пустых ``player_links``: без токена шлюз поток не отдаёт."""
+    if not _token(options):
+        return ProviderError(
+            "Filmix: нужен токен — нажмите «Получить код» в «Ключи источников»"
+        )
+    return ProviderError("Filmix не отдал поток: фильм недоступен")
 
 
 def _max_quality(options: Any) -> int:
@@ -95,7 +176,9 @@ def _search_fxtv(query: str) -> List[Dict[str, Any]]:
 def _looks_alive(api: str) -> bool:
     """Отвечает ли зеркало Filmix хоть каким-то кодом (не сетевой сбой)."""
     try:
-        status, _, _ = http(f"{api}/api/v2/search?story=matrix", timeout=8)
+        status, _, _ = http(
+            f"{api}/api/v2/search?story=matrix", headers=_headers(), timeout=8
+        )
     except ProviderError:
         return False
     return 200 <= status < 500
@@ -103,13 +186,15 @@ def _looks_alive(api: str) -> bool:
 
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Поиск Filmix по названию (при сбое — через поиск Filmix TV)."""
-    api = _api(options)
     token = _token(options)
-    url = f"{api}/api/v2/search?story={quote(query)}&{_app_args(token)}"
     error: Optional[ProviderError] = None
     rows: List[Dict[str, Any]] = []
     try:
-        data = get_json(url, timeout=12, what="Filmix")
+        data, _host = _gateway(
+            f"/api/v2/search?story={quote(query)}&{_app_args(token)}",
+            options,
+            timeout=12,
+        )
         if isinstance(data, list):
             rows = [row for row in data if isinstance(row, dict)]
         elif isinstance(data, dict):
@@ -122,7 +207,7 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         except ProviderError as exc:
             if error is None:
                 error = exc
-    if not rows and error is not None and not _looks_alive(api):
+    if not rows and error is not None and not _looks_alive(_api(options)):
         raise error
     items: List[Dict[str, Any]] = []
     seen = set()
@@ -164,14 +249,14 @@ def _links(item_id: str, options: Dict[str, Any]) -> Dict[str, Any]:
     ident = str(item_id or "").strip()
     if not ident.isdigit():
         raise ProviderError("Некорректный идентификатор Filmix")
-    api = _api(options)
     token = _token(options)
-    cache_key = f"{api}|{ident}|{token}"
+    cache_key = f"{_host_key(options)}|{ident}|{token}"
     cached = _POST_CACHE.get(cache_key)
     if isinstance(cached, dict):
         return cached
-    url = f"{api}/api/v2/post/{ident}?{_app_args(token)}"
-    data = get_json(url, timeout=15, what="Filmix")
+    data, host = _gateway(
+        f"/api/v2/post/{ident}?{_app_args(token)}", options, timeout=15
+    )
     if not isinstance(data, dict):
         raise ProviderError("Filmix вернул непонятный ответ")
     links = data.get("player_links")
@@ -179,7 +264,11 @@ def _links(item_id: str, options: Dict[str, Any]) -> Dict[str, Any]:
         raise ProviderError("Filmix не отдал озвучки этого фильма")
     if links.get("playlist") == []:
         links["playlist"] = None
-    result = {"links": links, "quality": str(data.get("quality") or "")}
+    result = {
+        "links": links,
+        "quality": str(data.get("quality") or ""),
+        "host": host,
+    }
     _POST_CACHE.put(cache_key, result)
     return result
 
@@ -302,17 +391,40 @@ def _parse_pick(pick: str) -> Tuple[str, List[str]]:
     return kind, rest.split(":") if rest else []
 
 
-def _movie_url(links: Dict[str, Any], pick: str, cap: int) -> str:
+def _pick_quality(pick: str, quality: str) -> str:
+    """Подставляет выбранное разрешение («720p») в ``pick`` Filmix.
+
+    Формат выбора: ``m:<озвучка>:<качество>`` для фильма и
+    ``s:<сезон>:<озвучка>:<серия>:<качество>`` для сериала.
+    """
+    height = digits(quality, 0)
+    if height <= 0:
+        return str(pick or "")
+    kind, parts = _parse_pick(pick)
+    if kind == "m":
+        index = digits(parts[0], 0) if parts else 0
+        return f"m:{index}:{height}"
+    if kind == "s":
+        season_key = parts[0] if len(parts) > 0 else ""
+        voice_index = digits(parts[1], 0) if len(parts) > 1 else 0
+        episode_key = parts[2] if len(parts) > 2 else ""
+        return f"s:{season_key}:{voice_index}:{episode_key}:{height}"
+    return str(pick or "")
+
+
+def _movie_url(
+    links: Dict[str, Any], pick: str, cap: int, wanted: int = 0
+) -> str:
     movie = links.get("movie")
     rows = [row for row in (movie if isinstance(movie, list) else []) if isinstance(row, dict)]
     if not rows:
         raise ProviderError("Filmix не отдал озвучки этого фильма")
     index = 0
-    wanted = 0
     _, parts = _parse_pick(pick)
-    if len(parts) >= 2:
+    if parts:
         index = digits(parts[0], 0)
-        wanted = digits(parts[1], 0)
+    if len(parts) >= 2:
+        wanted = digits(parts[1], 0) or wanted
     if index < 0 or index >= len(rows):
         index = 0
     link = str(rows[index].get("link") or "")
@@ -324,7 +436,9 @@ def _movie_url(links: Dict[str, Any], pick: str, cap: int) -> str:
     return re.sub(r"_\d{3,4}\.mp4", f"_{quality}.mp4", link)
 
 
-def _episode_url(links: Dict[str, Any], pick: str, cap: int) -> str:
+def _episode_url(
+    links: Dict[str, Any], pick: str, cap: int, wanted: int = 0
+) -> str:
     playlist = links.get("playlist")
     if not isinstance(playlist, dict) or not playlist:
         raise ProviderError("Filmix не отдал серии этого сериала")
@@ -332,7 +446,7 @@ def _episode_url(links: Dict[str, Any], pick: str, cap: int) -> str:
     season_key = parts[0] if len(parts) > 0 else ""
     voice_index = digits(parts[1], 0) if len(parts) > 1 else 0
     episode_key = parts[2] if len(parts) > 2 else ""
-    wanted = digits(parts[3], 0) if len(parts) > 3 else 0
+    wanted = (digits(parts[3], 0) if len(parts) > 3 else 0) or wanted
     if season_key not in playlist:
         season_key = next(iter(playlist))
     voices = playlist.get(season_key)
@@ -370,27 +484,32 @@ def _to_hls(url: str, options: Any) -> str:
     return f"{match.group(1)}/hls/{match.group(3)}/index.m3u8?hash={match.group(2)}"
 
 
-def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any]:
+def play(
+    item_id: str, options: Dict[str, Any], pick: str = "", quality: str = ""
+) -> Dict[str, Any]:
     """Поток Filmix для выбранного варианта (озвучка/серия/качество)."""
     data = _links(item_id, options)
     links = data.get("links") or {}
+    movie = links.get("movie")
+    playlist = links.get("playlist")
+    has_movie = isinstance(movie, list) and bool(movie)
+    has_playlist = isinstance(playlist, dict) and bool(playlist)
+    if not has_movie and not has_playlist:
+        raise _no_links_error(options)
     cap = _max_quality(options)
-    kind, _ = _parse_pick(pick)
+    wanted = digits(quality, 0)
+    choice = _pick_quality(pick, quality)
+    kind, _ = _parse_pick(choice)
     if kind == "s":
-        url = _episode_url(links, pick, cap)
+        url = _episode_url(links, choice, cap, wanted)
     elif kind == "m":
-        url = _movie_url(links, pick, cap)
+        url = _movie_url(links, choice, cap, wanted)
+    elif has_movie:
+        url = _movie_url(links, choice, cap, wanted)
     else:
-        playlist = links.get("playlist")
-        movie = links.get("movie")
-        if isinstance(movie, list) and movie:
-            url = _movie_url(links, "", cap)
-        elif isinstance(playlist, dict) and playlist:
-            url = _episode_url(links, "", cap)
-        else:
-            raise ProviderError("Filmix не отдал поток: фильм недоступен")
+        url = _episode_url(links, choice, cap, wanted)
     stream = _to_hls(url, options)
-    api = _api(options)
+    api = str(data.get("host") or _api(options))
     return {
         "url": stream,
         "kind": "hls" if ".m3u8" in stream.lower() else "video",
@@ -401,9 +520,8 @@ def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any
 
 def device_code(options: Dict[str, Any]) -> Dict[str, Any]:
     """Код для консоли Filmix: ``user_code`` вводится на сайте, ``value`` — токен."""
-    api = _api(options)
-    data = get_json(
-        f"{api}/api/v2/token_request?{_app_args('')}", timeout=12, what="Filmix"
+    data, _host = _gateway(
+        f"/api/v2/token_request?{_app_args('')}", options, timeout=12
     )
     if not isinstance(data, dict):
         raise ProviderError("Filmix не выдал код")

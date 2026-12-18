@@ -4,7 +4,8 @@
 
 * без интернета — список источников, контракт провайдеров, белый список
   афиш, ошибки на короткий запрос, неизвестный источник, пустой
-  идентификатор и пропуск источников без личного ключа;
+  идентификатор, пропуск источников без личного ключа, а также разбор
+  мастер-плейлистов HLS и выбор качества (Rutube, VK, HDVB, Filmix);
 * вживую — поиск по открытым источникам (Rutube, VK Видео, HDVB, Filmix,
   Kodik, VideoHUB, Rezka), варианты и выдача потока, его открытие: HLS
   начинается с ``#EXTM3U``, mp4 отдаёт видео. Если источник не отвечает
@@ -17,6 +18,7 @@
 
 from __future__ import annotations
 
+import inspect
 import sys
 import urllib.error
 import urllib.request
@@ -39,6 +41,8 @@ from cinema_aggregator import (  # noqa: E402
     sources,
     variants,
 )
+from cinema_aggregator import service as catalog_service  # noqa: E402
+from cinema_aggregator.providers import common as provider_common  # noqa: E402
 
 REPORT = ROOT / "tools" / "cinema_aggregator_report.txt"
 QUERY = "матрица"
@@ -207,6 +211,9 @@ def local_checks() -> None:
         and rezka_provider._explicit_host({"keys": {"rezka": "a=b; c=d"}}) == "",
     )
     meta_checks()
+    quality_checks()
+    quality_extra_checks()
+    filmix_checks()
 
 
 def meta_checks() -> None:
@@ -250,6 +257,319 @@ def meta_checks() -> None:
         == "Фантастика, Боевик"
         and rutube_provider._rating({"kinopoisk_rating": 8.5}) == "8.5"
         and rutube_provider._rating({"kinopoisk_rating": 0}) == "",
+    )
+
+
+def quality_checks() -> None:
+    """Качества источников: разбор плейлистов и выбор разрешения без сети."""
+    report("--- качества и выбор разрешения (без сети) ---")
+    master = "\n".join(
+        [
+            "#EXTM3U",
+            "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720",
+            "720/index.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2100000,RESOLUTION=1920x1080",
+            "1080/index.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=854x480",
+            "https://cdn.example/480/index.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720",
+            "720b/index.m3u8",
+        ]
+    )
+    rows = provider_common.hls_streams(
+        master, "https://cdn.example/master/index.m3u8"
+    )
+    check(
+        "мастер-плейлист HLS: разрешения по убыванию, дубли убраны, ссылки полные",
+        [height for height, _link in rows] == [1080, 720, 480]
+        and rows[0][1] == "https://cdn.example/master/1080/index.m3u8"
+        and rows[1][1] == "https://cdn.example/master/720/index.m3u8"
+        and rows[2][1] == "https://cdn.example/480/index.m3u8",
+    )
+    check(
+        "медиа-плейлист без RESOLUTION не даёт разрешений",
+        provider_common.hls_streams(
+            "#EXTM3U\n#EXTINF:4,\nseg0.ts\n", "https://a.example/b.m3u8"
+        )
+        == [],
+    )
+    check(
+        "подпись качества и разбор выбора q:",
+        provider_common.quality_label(1080) == "1080p"
+        and provider_common.quality_label("720p") == "720p"
+        and provider_common.pick_height("q:720", "") == 720
+        and provider_common.pick_height("q:auto", "Авто") == 0
+        and provider_common.pick_height("", "1080p") == 1080,
+    )
+
+    rutube_provider = next(
+        provider for provider in PROVIDERS if provider.SOURCE_ID == "rutube"
+    )
+    rutube_video = "0" * 32
+    rutube_provider._STREAM_CACHE.put(
+        rutube_video,
+        {
+            "master": "https://bl.rutube.ru/master.m3u8",
+            "streams": [
+                (1080, "https://bl.rutube.ru/1080.m3u8"),
+                (720, "https://bl.rutube.ru/720.m3u8"),
+            ],
+            "title": "Матрица",
+        },
+    )
+    rutube_rows = rutube_provider.variants(rutube_video, {})
+    check(
+        "Rutube: варианты качества из мастер-плейлиста",
+        [row["pick"] for row in rutube_rows] == ["q:auto", "q:1080", "q:720"]
+        and [row["quality"] for row in rutube_rows] == ["Авто", "1080p", "720p"],
+    )
+    rutube_picked = rutube_provider.play(rutube_video, {}, "q:720")
+    rutube_auto = rutube_provider.play(rutube_video, {}, "q:auto")
+    check(
+        "Rutube: выбор качества отдаёт нужный поток, «Авто» — мастер",
+        rutube_picked["url"] == "https://bl.rutube.ru/720.m3u8"
+        and rutube_auto["url"] == "https://bl.rutube.ru/master.m3u8",
+    )
+
+
+def quality_extra_checks() -> None:
+    """Качества VK, Filmix, HDVB и передача выбранного разрешения в play."""
+    vk_provider = next(
+        provider for provider in PROVIDERS if provider.SOURCE_ID == "vk"
+    )
+    vk_files = {
+        "mp4_1080": "https://vk.example/1080.mp4",
+        "mp4_720": {"url": "https://vk.example/720.mp4"},
+        "video_480": "https://vk.example/480.mp4",
+        "hls": "https://vk.example/index.m3u8",
+    }
+    check(
+        "VK: разрешения из files (mp4_/url<q>/video_) без hls",
+        [height for height, _link in vk_provider._quality_urls(vk_files)]
+        == [1080, 720, 480],
+    )
+    vk_provider._VIDEO_CACHE.put(
+        "%s|-1_123" % vk_provider.CLIENT_ID,
+        {"files": vk_files, "title": "Матрица"},
+    )
+    vk_rows = vk_provider.variants("-1_123", {})
+    vk_chosen = vk_provider.play("-1_123", {}, "", "720p")
+    check(
+        "VK: варианты и поток по выбранному разрешению",
+        [row["quality"] for row in vk_rows] == ["1080p", "720p", "480p"]
+        and vk_chosen["url"] == "https://vk.example/720.mp4",
+    )
+
+    filmix_provider = next(
+        provider for provider in PROVIDERS if provider.SOURCE_ID == "filmix"
+    )
+    filmix_links = {
+        "movie": [
+            {
+                "translation": "Дубляж",
+                "link": "https://filmix.my/file_[1080,720,480].mp4",
+                "qualities": [1080, 720, 480],
+            }
+        ]
+    }
+    check(
+        "Filmix: качество из шаблона [1080,720,480].mp4 выбирается по запросу",
+        filmix_provider._movie_url(filmix_links, "m:0:0", 1080, 0)
+        == "https://filmix.my/file_1080.mp4"
+        and filmix_provider._movie_url(filmix_links, "m:0:0", 1080, 480)
+        == "https://filmix.my/file_480.mp4"
+        and filmix_provider._pick_quality("m:0:1080", "480p") == "m:0:480",
+    )
+
+    hdvb_provider = next(
+        provider for provider in PROVIDERS if provider.SOURCE_ID == "hdvb"
+    )
+    hdvb_token = "a" * 32
+    hdvb_provider._STREAM_CACHE.put(
+        hdvb_token,
+        {
+            "url": "https://cdn.example/master.m3u8",
+            "kind": "hls",
+            "title": "",
+            "headers": {"Referer": "https://vid.example/"},
+            "streams": [
+                (1080, "https://cdn.example/1080.m3u8"),
+                (480, "https://cdn.example/480.m3u8"),
+            ],
+        },
+    )
+    hdvb_rows = hdvb_provider.variants(hdvb_token, {})
+    hdvb_low = hdvb_provider.play(hdvb_token, {}, "q:480")
+    check(
+        "HDVB: варианты из мастер-плейлиста и поток выбранного разрешения",
+        [row["quality"] for row in hdvb_rows] == ["Авто", "1080p", "480p"]
+        and hdvb_low["url"] == "https://cdn.example/480.m3u8",
+    )
+
+    check(
+        "service: качество нормализуется («Авто» → auto, «720p», «1080» → 1080p)",
+        catalog_service._quality_text("Авто") == "auto"
+        and catalog_service._quality_text("720p") == "720p"
+        and catalog_service._quality_text("1080") == "1080p",
+    )
+
+    class _OldPlay:
+        @staticmethod
+        def play(ident, cfg, pick=""):
+            return {"url": "https://old.example/" + pick}
+
+    class _NewPlay:
+        @staticmethod
+        def play(ident, cfg, pick="", quality=""):
+            return {"url": "https://new.example/" + pick + "/" + quality}
+
+    check(
+        "service: без quality зовётся старый контракт, с quality — новый",
+        catalog_service._provider_play(_OldPlay, "1", {}, "p", "720p")["url"]
+        == "https://old.example/p"
+        and catalog_service._provider_play(_NewPlay, "1", {}, "q", "720p")["url"]
+        == "https://new.example/q/720p",
+    )
+    visible = {}
+    for row in sources({}):
+        visible[str(row.get("id"))] = bool(
+            row.get("needsToken")
+            or row.get("hasToken")
+            or row.get("device")
+            or str(row.get("tokenHint") or "").strip()
+            or str(row.get("helpUrl") or "").strip()
+            or row.get("guide")
+        )
+    check(
+        "окно ключей скрывает Rutube, VK Видео и HDVB, остальные оставляет",
+        not visible.get("rutube")
+        and not visible.get("vk")
+        and not visible.get("hdvb")
+        and all(
+            visible.get(name)
+            for name in ("filmix", "kodik", "cdnvideohub", "rezka", "kinopub")
+        ),
+    )
+
+    check(
+        "качество принимают Rutube, VK, HDVB и Filmix; у них есть variants()",
+        all(
+            callable(getattr(provider, "variants", None))
+            and "quality" in inspect.signature(provider.play).parameters
+            for provider in PROVIDERS
+            if provider.SOURCE_ID in ("rutube", "vk", "hdvb", "filmix")
+        ),
+    )
+
+
+def filmix_checks() -> None:
+    """Filmix: перебор зеркал шлюза, UA приложения и честные подсказки (без сети)."""
+    report("--- Filmix: мобильный шлюз (без сети) ---")
+    filmix_provider = next(
+        provider for provider in PROVIDERS if provider.SOURCE_ID == "filmix"
+    )
+    hosts_default = filmix_provider._hosts({})
+    check(
+        "Filmix: зеркала перебираются, filmixapp.me в списке",
+        hosts_default[0] == filmix_provider.API_DEFAULT
+        and "http://filmixapp.me" in hosts_default
+        and set(filmix_provider.API_FALLBACK).issubset(set(hosts_default)),
+        ", ".join(hosts_default),
+    )
+    hosts_custom = filmix_provider._hosts({"filmix_api": "https://mirror.example/"})
+    check(
+        "Filmix: зеркало filmix_api первое и без повторов, мусорный адрес игнорируется",
+        hosts_custom[0] == "https://mirror.example"
+        and hosts_custom.count("https://mirror.example") == 1
+        and filmix_provider._hosts({"filmix_api": "ftp://bad"})[0]
+        == filmix_provider.API_DEFAULT,
+    )
+    args = filmix_provider._app_args("tok")
+    check(
+        "Filmix: параметры приложения — apk, Xiaomi, пустой user_dev_id, токен",
+        "user_dev_apk=" in args
+        and "user_dev_id=&" in args
+        and "user_dev_name=Xiaomi" in args
+        and "user_dev_os=12" in args
+        and "user_dev_token=tok" in args
+        and "user_dev_vendor=Xiaomi" in args,
+        args[:88],
+    )
+    headers = filmix_provider._headers()
+    check(
+        "Filmix: заголовки мобильного приложения (UA Android, Accept JSON)",
+        "Android" in str(headers.get("User-Agent") or "")
+        and headers.get("Accept") == "application/json",
+        str(headers.get("User-Agent") or "")[:52],
+    )
+
+    calls: List[str] = []
+    original_get_json = filmix_provider.get_json
+
+    def fake_get_json(
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+        what: str = "источник",
+    ) -> Any:
+        calls.append(url)
+        if url.startswith(filmix_provider.API_DEFAULT):
+            raise ProviderError("нет соединения (мок)")
+        return {"ok": True}
+
+    filmix_provider.get_json = fake_get_json
+    filmix_provider._LIVE_HOST.clear()
+    try:
+        first = filmix_provider._gateway("/api/v2/search?story=x", {}, timeout=1)
+        second = filmix_provider._gateway("/api/v2/search?story=x", {}, timeout=1)
+    finally:
+        filmix_provider.get_json = original_get_json
+        filmix_provider._LIVE_HOST.clear()
+    alive = filmix_provider.API_FALLBACK[0]
+    check(
+        "Filmix: при сбое шлюза берётся следующее зеркало, живой домен кэшируется",
+        first[1] == alive
+        and second[1] == alive
+        and calls[0].startswith(filmix_provider.API_DEFAULT)
+        and calls[1].startswith(alive)
+        and calls[2].startswith(alive)
+        and len(calls) == 3,
+        "%s вызова: %s" % (len(calls), alive),
+    )
+
+    no_token = str(filmix_provider._no_links_error({}))
+    with_token = str(filmix_provider._no_links_error({"keys": {"filmix": "t"}}))
+    check(
+        "Filmix: пустые ссылки — понятная причина (без токена просит токен)",
+        "токен" in no_token.lower()
+        and "Получить код" in no_token
+        and "токен" not in with_token.lower()
+        and with_token != no_token,
+        no_token,
+    )
+    check(
+        "Filmix: подпись и гайд не обещают 480p без токена",
+        "480p" not in str(filmix_provider.NOTE)
+        and all("480p" not in line for line in filmix_provider.GUIDE)
+        and any("токен" in line.lower() for line in filmix_provider.GUIDE),
+    )
+    check(
+        "афиши: домен filmixapp.me разрешён",
+        poster_allowed("https://thumbs.filmixapp.me/i/1.jpg") is True,
+    )
+    original_variants = filmix_provider.variants
+    catalog_service.reset_caches()
+    filmix_provider.variants = lambda item_id, options: []
+    try:
+        silent = catalog_service.variants("filmix", "1113", {})
+    finally:
+        filmix_provider.variants = original_variants
+        catalog_service.reset_caches()
+    check(
+        "service: Filmix без ключа в подсказке вариантов называет токен",
+        "токен" in str(silent.get("notice") or "").lower(),
+        str(silent.get("notice") or "")[:60],
     )
 
 
@@ -361,7 +681,14 @@ def live_checks() -> None:
         try:
             stream = play(source_id, str(item.get("id")), {}, choice)
         except ProviderError as exc:
-            skip("%s: поток не выдан" % source_id, str(exc))
+            message = str(exc)
+            if source_id == "filmix" and "токен" in message.lower():
+                check(
+                    "filmix: без токена просит токен, а не «фильм недоступен»",
+                    True,
+                    message[:72],
+                )
+            skip("%s: поток не выдан" % source_id, message)
             continue
         url = str(stream.get("url") or "")
         kind = str(stream.get("kind") or "")

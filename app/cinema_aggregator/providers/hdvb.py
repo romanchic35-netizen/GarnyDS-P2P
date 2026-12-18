@@ -30,6 +30,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from ..errors import ProviderError
 from ..net import http, text_of
+from .common import TTLCache, hls_streams, pick_height, quality_label
 
 SOURCE_ID = "hdvb"
 TITLE = "HDVB"
@@ -55,6 +56,9 @@ HREF_RE = re.compile(r'"href":"([^"]+)"')
 KEY_RE = re.compile(r'"key":"([^"]+)"')
 FILE_RE = re.compile(r'"file":"([^"]+)"')
 YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+# Подписанный m3u8 живёт часами, но подпись привязана к IP: держим цепочку
+# плеера пять минут, чтобы карточка фильма и запуск не проходили её дважды.
+_STREAM_CACHE = TTLCache(ttl=300.0, limit=32)
 
 
 def _year(value: Any, title: str) -> str:
@@ -258,25 +262,100 @@ def _play_on_host(host: str, token: str) -> Dict[str, Any]:
     )
     if manifest_status != 200 or b"#EXTM3U" not in manifest[:2048]:
         raise ProviderError(f"поток HDVB не открылся (код {manifest_status})")
+    # Подписанный адрес — мастер-плейлист: в нём перечислены разрешения
+    # (``#EXT-X-STREAM-INF`` с ``RESOLUTION``), из которых и выбирает зритель.
+    streams: List[Tuple[int, str]] = hls_streams(text_of(manifest), stream)
     return {
         "url": stream,
         "kind": "hls",
         "title": "",
         "headers": stream_headers,
+        "streams": streams,
     }
 
 
-def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any]:
-    """Поток HDVB: перебираем зеркала плеера, пока одно не ответит."""
-    token = str(item_id or "").strip()
-    if not TOKEN_RE.match(token):
-        raise ProviderError("Некорректный идентификатор HDVB")
+def _stream(token: str, options: Dict[str, Any]) -> Dict[str, Any]:
+    """Цепочка плеера с кэшем 5 минут: перебираем зеркала, пока одно не ответит."""
+    cached = _STREAM_CACHE.get(token)
+    if isinstance(cached, dict):
+        return cached
     last_error = "зеркала недоступны"
     for host in _hosts(options):
         try:
-            return _play_on_host(host, token)
+            data = _play_on_host(host, token)
         except ProviderError as exc:
             last_error = str(exc)
+            continue
         except Exception as exc:  # noqa: BLE001
             last_error = f"ошибка плеера ({exc.__class__.__name__})"
+            continue
+        _STREAM_CACHE.put(token, data)
+        return data
     raise ProviderError(f"HDVB недоступен: {last_error}")
+
+
+def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Разрешения HDVB из мастер-плейлиста: «Авто» и каждый уровень качества.
+
+    Если плеер отдал один поток (или плейлист без ``RESOLUTION``), выбора
+    нет — список пустой, и интерфейс не показывает селектор качества.
+    """
+    token = str(item_id or "").strip()
+    if not TOKEN_RE.match(token):
+        raise ProviderError("Некорректный идентификатор HDVB")
+    streams = _stream(token, options).get("streams") or []
+    if len(streams) < 2:
+        return []
+    rows: List[Dict[str, Any]] = [
+        {
+            "pick": "q:auto",
+            "voice": "",
+            "season": 0,
+            "episode": 0,
+            "quality": "Авто",
+            "kind": "hls",
+        }
+    ]
+    for height, _link in streams:
+        label = quality_label(height)
+        if not label:
+            continue
+        rows.append(
+            {
+                "pick": f"q:{height}",
+                "voice": "",
+                "season": 0,
+                "episode": 0,
+                "quality": label,
+                "kind": "hls",
+            }
+        )
+    return rows if len(rows) >= 2 else []
+
+
+def play(
+    item_id: str, options: Dict[str, Any], pick: str = "", quality: str = ""
+) -> Dict[str, Any]:
+    """Поток HDVB: выбранное разрешение или мастер, с перебором зеркал плеера."""
+    token = str(item_id or "").strip()
+    if not TOKEN_RE.match(token):
+        raise ProviderError("Некорректный идентификатор HDVB")
+    data = _stream(token, options)
+    streams = data.get("streams") or []
+    url = str(data.get("url") or "")
+    height = pick_height(pick, quality)
+    if height > 0 and streams:
+        found = next((link for value, link in streams if value == height), "")
+        if not found:
+            # Выбранного разрешения нет — берём ближайшее не выше запрошенного.
+            below = [row for row in streams if row[0] <= height]
+            found = (below[0] if below else streams[0])[1]
+        url = found
+    if not url.startswith(("http://", "https://")):
+        raise ProviderError("HDVB не отдал ссылку на поток")
+    return {
+        "url": url,
+        "kind": "hls",
+        "title": str(data.get("title") or ""),
+        "headers": dict(data.get("headers") or {}),
+    }

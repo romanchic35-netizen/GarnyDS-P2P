@@ -384,6 +384,15 @@ class MainActivity : Activity() {
 
     private val audioExecutor: Executor = Executor { command -> runOnUiThread(command) }
 
+    // Отложенные повторы маршрутизации: движок WebView поднимает звук звонка
+    // сам и с задержкой, поэтому одного раннего выбора устройства мало.
+    private val routeHandler = Handler(Looper.getMainLooper())
+    private val routeFixRunnable = Runnable {
+        if (callAudioActive) {
+            applyCallRouting()
+        }
+    }
+
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             if (callAudioActive) {
@@ -401,24 +410,25 @@ class MainActivity : Activity() {
     private val communicationDeviceListener =
         AudioManager.OnCommunicationDeviceChangedListener { device ->
             // Система сама сообщила о смене устройства (подключили или убрали
-            // наушники): маршрут пересчитываем, чтобы звонок снова попал в
-            // гарнитуру или в выбранный пользователем динамик.
+            // наушники, движок WebView вернул разговорный динамик): маршрут
+            // пересчитываем, чтобы звонок снова попал в гарнитуру или в
+            // выбранный пользователем динамик.
             Log.i(TAG, "устройство связи: ${device?.type}")
-            if (callAudioActive && device != null &&
-                device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            ) {
-                val manager = getSystemService(AUDIO_SERVICE) as? AudioManager
-                if (manager != null && preferMainSpeaker && !hasExternalHeadset(manager)) {
-                    // Система вернула «у уха», хотя пользователь просил основной
-                    // динамик и гарнитуры нет: один повтор, не чаще раза в
-                    // ROUTE_FIX_MS — иначе слушатель и setCommunicationDevice
-                    // зациклятся друг на друге.
-                    val now = SystemClock.uptimeMillis()
-                    if (now - routeFixAt >= ROUTE_FIX_MS) {
-                        routeFixAt = now
-                        applyCallRouting()
-                    }
-                }
+            if (!callAudioActive) {
+                return@OnCommunicationDeviceChangedListener
+            }
+            val manager = getSystemService(AUDIO_SERVICE) as? AudioManager
+                ?: return@OnCommunicationDeviceChangedListener
+            if (routeOfDevice(device) == plannedRoute(manager)) {
+                return@OnCommunicationDeviceChangedListener
+            }
+            // Даём системе договорить смену и возвращаем нужный маршрут:
+            // не чаще раза в ROUTE_FIX_MS — иначе слушатель и
+            // setCommunicationDevice зациклятся друг на друге.
+            val now = SystemClock.uptimeMillis()
+            if (now - routeFixAt >= ROUTE_FIX_MS) {
+                routeFixAt = now
+                routeHandler.postDelayed(routeFixRunnable, ROUTE_FIX_DELAY_MS)
             }
         }
 
@@ -427,6 +437,7 @@ class MainActivity : Activity() {
         val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
         if (callAudioActive) {
             applyCallRouting()
+            scheduleRouteRetries()
             return
         }
         callAudioActive = true
@@ -446,6 +457,39 @@ class MainActivity : Activity() {
             Log.w(TAG, "разговорный режим звука недоступен", error)
         }
         applyCallRouting()
+        scheduleRouteRetries()
+    }
+
+    /**
+     * Повторяет выбор маршрута после старта звонка: звук WebView поднимается
+     * с задержкой и сам возвращает разговорный динамик, поэтому одного раннего
+     * setCommunicationDevice мало.
+     */
+    private fun scheduleRouteRetries() {
+        routeHandler.removeCallbacks(routeFixRunnable)
+        for (delay in ROUTE_RETRY_MS) {
+            routeHandler.postDelayed(routeFixRunnable, delay)
+        }
+    }
+
+    /** Снимает отложенные повторы маршрутизации. */
+    private fun cancelRouteRetries() {
+        routeHandler.removeCallbacks(routeFixRunnable)
+    }
+
+    /** Маршрут по типу аудиоустройства: «speaker», «earpiece», «headset» или "". */
+    private fun routeOfDevice(device: AudioDeviceInfo?): String {
+        val type = device?.type ?: return ""
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            return ROUTE_SPEAKER
+        }
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+            return ROUTE_EARPIECE
+        }
+        if (isHeadsetType(type)) {
+            return ROUTE_HEADSET
+        }
+        return ""
     }
 
     /** Типы устройств, которые считаются гарнитурой: Bluetooth, провод, USB. */
@@ -491,16 +535,9 @@ class MainActivity : Activity() {
                 Log.w(TAG, "не удалось прочитать устройство связи", error)
                 null
             }
-            if (device != null) {
-                if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                    return ROUTE_SPEAKER
-                }
-                if (device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                    return ROUTE_EARPIECE
-                }
-                if (isHeadsetType(device.type)) {
-                    return ROUTE_HEADSET
-                }
+            val actual = routeOfDevice(device)
+            if (actual.isNotEmpty()) {
+                return actual
             }
             return plannedRoute(manager)
         }
@@ -519,6 +556,8 @@ class MainActivity : Activity() {
         routeFixAt = 0L
         if (callAudioActive) {
             applyCallRouting()
+            // Некоторые прошивки применяют выбор с задержкой: подтверждаем.
+            routeHandler.postDelayed(routeFixRunnable, ROUTE_FIX_DELAY_MS)
         }
     }
 
@@ -535,6 +574,11 @@ class MainActivity : Activity() {
         val manager = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
         routingInProgress = true
         try {
+            if (callAudioActive && manager.mode == AudioManager.MODE_NORMAL) {
+                // Система или движок WebView вернули обычный режим: без
+                // разговорного режима выбор устройства связи не действует.
+                manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
             val route = plannedRoute(manager)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = manager.availableCommunicationDevices
@@ -552,21 +596,42 @@ class MainActivity : Activity() {
                     }
                     ROUTE_SPEAKER -> devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
+                    } ?: fallbackOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
                     else -> devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                    }
+                    } ?: fallbackOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
                 }
-                val routed = chosen != null && try {
+                if (chosen == null) {
+                    manager.isSpeakerphoneOn = route != ROUTE_EARPIECE
+                    Log.w(
+                        TAG,
+                        "звук звонка: $route -> устройство не найдено, " +
+                            "громкая связь=${manager.isSpeakerphoneOn}"
+                    )
+                    return
+                }
+                if (routeOfDevice(manager.communicationDevice) == route) {
+                    // Нужное устройство уже выбрано: лишний вызов только
+                    // дёргает слушатель смены устройства.
+                    return
+                }
+                val routed = try {
                     manager.setCommunicationDevice(chosen)
                 } catch (error: Exception) {
                     Log.w(TAG, "не удалось выбрать устройство связи", error)
                     false
                 }
-                if (!routed) {
+                val actual = routeOfDevice(manager.communicationDevice)
+                if (!routed || actual != route) {
+                    // Часть прошивок не слушает setCommunicationDevice:
+                    // добиваем старым переключателем громкой связи.
                     manager.isSpeakerphoneOn = route != ROUTE_EARPIECE
                 }
-                Log.i(TAG, "звук звонка: $route -> ${chosen?.type ?: "не выбрано"}, удачно=$routed")
+                Log.i(
+                    TAG,
+                    "звук звонка: $route -> ${chosen.type}, удачно=$routed, " +
+                        "сейчас=${actual.ifEmpty { "не выбрано" }}"
+                )
                 return
             }
             val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -598,6 +663,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Запасной поиск устройства вывода, если его нет в списке для связи. */
+    private fun fallbackOutput(manager: AudioManager, type: Int): AudioDeviceInfo? {
+        return try {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == type }
+        } catch (error: Exception) {
+            Log.w(TAG, "список аудиоустройств недоступен", error)
+            null
+        }
+    }
+
     /** Возвращает обычный режим звука после звонка. */
     @Suppress("DEPRECATION")
     private fun endCallAudio() {
@@ -605,6 +681,7 @@ class MainActivity : Activity() {
             return
         }
         callAudioActive = false
+        cancelRouteRetries()
         // Следующий звонок начинается с основного динамика, как и раньше.
         preferMainSpeaker = true
         routeFixAt = 0L
@@ -965,6 +1042,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cancelRouteRetries()
         endCallAudio()
         if (customView != null) {
             hideCustomViewNow()
@@ -993,5 +1071,13 @@ class MainActivity : Activity() {
         // Не чаще раза в 600 мс поправляем маршрут, если система вернула
         // разговорный динамик при выбранном основном.
         private const val ROUTE_FIX_MS = 600L
+
+        // Пауза перед поправкой после смены устройства и после кнопки звука:
+        // система успевает договорить собственную смену маршрута.
+        private const val ROUTE_FIX_DELAY_MS = 150L
+
+        // Повторы выбора маршрута после старта звонка: звук WebView поднимается
+        // не сразу и может вернуть разговорный динамик.
+        private val ROUTE_RETRY_MS = longArrayOf(300L, 800L, 1500L, 3000L)
     }
 }

@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus as _quote_plus
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from ..errors import ProviderError
 from ..net import fetch_json, http, text_of
@@ -294,3 +294,55 @@ def kinopoisk_lookup(title: str, options: Any = None) -> Optional[Dict[str, Any]
         break
     _KP_CACHE.put(name, found or {})
     return found
+
+
+# --- Мастер-плейлист HLS: разрешения и ссылки на дочерние потоки ---------- #
+
+HLS_RESOLUTION_RE = re.compile(r"RESOLUTION=\d+x(\d+)", re.IGNORECASE)
+
+
+def hls_streams(text: Any, base_url: str = "") -> List[Tuple[int, str]]:
+    """Потоки мастер-плейлиста ``.m3u8``: ``[(высота, ссылка), ...]``.
+
+    Каждая строка ``#EXT-X-STREAM-INF`` с атрибутом ``RESOLUTION=WxH``
+    связывается со следующей за ней строкой-ссылкой на дочерний плейлист.
+    Относительные ссылки дополняются адресом мастер-плейлиста (``base_url``),
+    повторы одной высоты отбрасываются, результат — от большего к меньшему.
+    Мастер без ``RESOLUTION`` или обычный медиа-плейлист дают пустой список.
+    """
+    rows: Dict[int, str] = {}
+    pending = 0
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            if line.upper().startswith("#EXT-X-STREAM-INF"):
+                match = HLS_RESOLUTION_RE.search(line)
+                pending = int(match.group(1)) if match else 0
+            continue
+        if pending <= 0:
+            continue
+        link = line.split("|", 1)[0].strip()
+        if base_url:
+            link = urljoin(base_url, link)
+        if link.startswith(("http://", "https://")) and pending not in rows:
+            rows[pending] = link
+        pending = 0
+    return sorted(rows.items(), key=lambda row: -row[0])
+
+
+def quality_label(height: Any) -> str:
+    """Подпись разрешения для интерфейса: ``1920x1080`` / ``1080`` → «1080p»."""
+    value = digits(height, 0)
+    return f"{value}p" if value > 0 else ""
+
+
+def pick_height(pick: Any = "", quality: Any = "") -> int:
+    """Высота из выбора ``q:1080`` и/или качества «1080p» (0 — «Авто»/не задано)."""
+    text = str(pick or "").strip().lower()
+    if text.startswith("q:"):
+        value = digits(text[2:], 0)
+        if value > 0:
+            return value
+    return digits(quality, 0)

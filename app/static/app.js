@@ -231,6 +231,12 @@
     cinemaCatalogChips: $("cinema-catalog-chips"),
     cinemaCatalogStatus: $("cinema-catalog-status"),
     cinemaCatalogGrid: $("cinema-catalog-grid"),
+    cinemaHistoryBtn: $("cinema-history-btn"),
+    cinemaHistory: $("cinema-history"),
+    cinemaSearchHistoryList: $("cinema-search-history"),
+    cinemaWatchHistoryList: $("cinema-watch-history"),
+    cinemaSearchHistoryClearBtn: $("cinema-search-history-clear"),
+    cinemaWatchHistoryClearBtn: $("cinema-watch-history-clear"),
     cinemaKeysBtn: $("cinema-keys-btn"),
     cinemaKeys: $("cinema-keys"),
     cinemaKeysCloseBtn: $("cinema-keys-close-btn"),
@@ -372,6 +378,8 @@
     emailSendHint: $("email-send-hint"),
     homeGamesBtn: $("home-games-btn"),
     homeCinemaBtn: $("home-cinema-btn"),
+    homeGamesHint: $("home-games-hint"),
+    homeQuick: document.querySelector(".home-quick"),
   };
   // -------------------------------- Состояние ------------------------------- //
   const state = {
@@ -453,7 +461,8 @@
     meterTimer: 0,
     // Звук звонка в APK: «speaker» — основной динамик, «earpiece» — «у уха».
     audioRoute: "speaker",
-    audioRouteTimer: null,
+    audioRouteWanted: "speaker",
+    audioRouteTimers: [],
     blockedAudio: [],
     cameraId: "",
     micId: "",
@@ -543,6 +552,10 @@
     cinemaSoundWatch: false,
     // Онлайн-каталог «Кинозала»: поиск по Rutube, VK Видео и HDVB.
     cinemaCatalogOpen: false,
+    // История каталога: последние запросы и открытые фильмы (localStorage).
+    cinemaHistoryOpen: false,
+    cinemaSearchHistory: [],
+    cinemaWatchHistory: [],
     cinemaCatalogSource: "",
     cinemaCatalogQuery: "",
     cinemaCatalogItems: [],
@@ -748,7 +761,25 @@
       ui.guideBtn.hidden = state.guestView;
     }
     applyMobileShellRestrictions();
+    applyHomeQuickLayout();
     return state.guestView;
+  }
+
+  // Главное меню на компьютере: в блоке .home-quick остаётся только «Кинозал» —
+  // игровой зал на ПК открывается из комнаты, лишняя кнопка только мешала.
+  // На смартфоне (shell-android, узкое окно) обе кнопки остаются на месте.
+  function applyHomeQuickLayout() {
+    const single = !state.androidShell && !state.mobile;
+    if (ui.homeGamesBtn) {
+      ui.homeGamesBtn.hidden = single;
+      ui.homeGamesBtn.setAttribute("aria-hidden", single ? "true" : "false");
+    }
+    if (ui.homeGamesHint) {
+      ui.homeGamesHint.hidden = single;
+    }
+    if (ui.homeQuick) {
+      ui.homeQuick.classList.toggle("is-single", single);
+    }
   }
 
   // --------------------------------- Тема ----------------------------------- //
@@ -1986,6 +2017,16 @@
     "Ключи источников": "Source keys",
     "Ключи источников: свои токены, подсказки и вход по коду":
       "Source keys: your tokens, tips and sign-in by code",
+    "Введите название фильма — поиск идёт по всем источникам.":
+      "Enter a movie title — the search runs across all sources.",
+    "История": "History",
+    "История поиска и просмотров": "Search and watch history",
+    "История поиска": "Search history",
+    "История просмотров": "Watch history",
+    "Запросов пока нет": "No searches yet",
+    "Просмотров пока нет": "Nothing watched yet",
+    "Каталог открывается у того, кто создал комнату":
+      "The catalog opens for the one who created the room",
     "Закрыть окно ключей": "Close the keys window",
     "Ключи источников меняет только хост комнаты":
       "Only the room host can change source keys",
@@ -11352,11 +11393,216 @@
   // комнаты ищет по открытым API Rutube, VK Видео и HDVB, а клиент показывает
   // афиши, описание и включает выбранный фильм для всех участников. После
   // выбора окно закрывается — зритель возвращается в кинозал.
+  // --- История каталога: последние запросы и открытые фильмы --- //
+  const CINEMA_SEARCH_HISTORY_KEY = "cinema-search-history";
+  const CINEMA_WATCH_HISTORY_KEY = "cinema-watch-history";
+  const CINEMA_HISTORY_LIMIT = 12;
+
+  function cinemaHistoryLoad(key, limit) {
+    try {
+      const raw = localStorage.getItem(key);
+      const rows = raw ? JSON.parse(raw) : [];
+      return Array.isArray(rows) ? rows.filter(Boolean).slice(0, limit) : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function cinemaHistorySave(key, rows) {
+    try {
+      localStorage.setItem(key, JSON.stringify(rows));
+    } catch (error) {
+      // Приватный режим или переполненное хранилище: история просто не сохранится.
+    }
+  }
+
+  function cinemaSearchHistoryRemember(query) {
+    const value = String(query || "").trim();
+    if (value.length < 2) {
+      return;
+    }
+    const rows = [value].concat(
+      (state.cinemaSearchHistory || []).filter(
+        (entry) => String(entry).toLowerCase() !== value.toLowerCase()
+      )
+    );
+    state.cinemaSearchHistory = rows.slice(0, CINEMA_HISTORY_LIMIT);
+    cinemaHistorySave(CINEMA_SEARCH_HISTORY_KEY, state.cinemaSearchHistory);
+  }
+
+  function cinemaWatchHistoryRemember(item, choice) {
+    if (!item || !item.source || !item.id) {
+      return;
+    }
+    const picked = choice || {};
+    const key = `${item.source}:${item.id}`;
+    const row = {
+      source: String(item.source),
+      id: String(item.id),
+      title: String(item.title || ""),
+      year: String(item.year || ""),
+      poster: String(item.poster || ""),
+      // Последний выбранный вариант: по нему «Продолжить» открывает карточку
+      // фильма сразу с нужной озвучкой, сезоном и серией.
+      pick: String(picked.pick || ""),
+      voice: String(picked.voice || ""),
+      quality: String(picked.quality || ""),
+      season: Number(picked.season) || 0,
+      episode: Number(picked.episode) || 0,
+    };
+    const rows = [row].concat(
+      (state.cinemaWatchHistory || []).filter(
+        (entry) => `${entry.source}:${entry.id}` !== key
+      )
+    );
+    state.cinemaWatchHistory = rows.slice(0, CINEMA_HISTORY_LIMIT);
+    cinemaHistorySave(CINEMA_WATCH_HISTORY_KEY, state.cinemaWatchHistory);
+  }
+
+  // Сохранённый вариант просмотра: передаётся в карточку фильма, чтобы
+  // «Продолжить» не сбрасывало озвучку, сезон и серию на значения по умолчанию.
+  function cinemaHistoryWanted(row) {
+    if (!row) {
+      return {};
+    }
+    return {
+      pick: String(row.pick || ""),
+      voice: String(row.voice || ""),
+      quality: String(row.quality || ""),
+      season: Number(row.season) || 0,
+      episode: Number(row.episode) || 0,
+    };
+  }
+
+  function cinemaHistoryRender() {
+    const searchWrap = ui.cinemaSearchHistoryList;
+    if (searchWrap) {
+      searchWrap.textContent = "";
+      const queries = state.cinemaSearchHistory || [];
+      if (!queries.length) {
+        const empty = document.createElement("span");
+        empty.className = "cinema-history-empty";
+        empty.textContent = t("Запросов пока нет");
+        searchWrap.appendChild(empty);
+      }
+      queries.forEach((value) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "cinema-history-chip";
+        chip.title = value;
+        const label = document.createElement("span");
+        label.textContent = value;
+        chip.appendChild(label);
+        chip.addEventListener("click", () => {
+          if (ui.cinemaCatalogInput) {
+            ui.cinemaCatalogInput.value = value;
+          }
+          cinemaHistoryShow(false);
+          cinemaCatalogSearch({ query: value });
+        });
+        searchWrap.appendChild(chip);
+      });
+    }
+    const watchWrap = ui.cinemaWatchHistoryList;
+    if (watchWrap) {
+      watchWrap.textContent = "";
+      const rows = state.cinemaWatchHistory || [];
+      if (!rows.length) {
+        const empty = document.createElement("span");
+        empty.className = "cinema-history-empty";
+        empty.textContent = t("Просмотров пока нет");
+        watchWrap.appendChild(empty);
+      }
+      rows.forEach((item) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "cinema-history-chip is-watch";
+        const posterUrl = cinemaCatalogPosterUrl(item.poster);
+        if (posterUrl) {
+          const img = document.createElement("img");
+          img.className = "cinema-history-poster";
+          img.loading = "lazy";
+          img.alt = "";
+          img.src = posterUrl;
+          img.addEventListener("error", () => img.remove());
+          chip.appendChild(img);
+        }
+        const label = document.createElement("span");
+        label.textContent = [cinemaCleanTitle(item.title), item.year]
+          .map((value) => String(value || "").trim())
+          .filter(Boolean)
+          .join(" · ");
+        // Подсказка показывает, с какой озвучки/серии продолжится фильм.
+        const resume = [];
+        if (item.voice) {
+          resume.push(String(item.voice));
+        }
+        if (item.quality) {
+          resume.push(String(item.quality));
+        }
+        if (item.season) {
+          resume.push(`${t("Сезон")} ${item.season}`);
+        }
+        if (item.episode) {
+          resume.push(`${t("Серия")} ${item.episode}`);
+        }
+        chip.title = resume.length
+          ? `${label.textContent} · ${t("Продолжить")}: ${resume.join(" · ")}`
+          : label.textContent;
+        chip.appendChild(label);
+        chip.addEventListener("click", () => {
+          cinemaHistoryShow(false);
+          cinemaCatalogStart(item, cinemaHistoryWanted(item));
+        });
+        watchWrap.appendChild(chip);
+      });
+    }
+  }
+
+  // Показ и скрытие панели истории внутри окна каталога.
+  function cinemaHistoryShow(visible) {
+    state.cinemaHistoryOpen = Boolean(visible);
+    if (ui.cinemaHistoryBtn) {
+      ui.cinemaHistoryBtn.classList.toggle("is-active", state.cinemaHistoryOpen);
+      ui.cinemaHistoryBtn.setAttribute(
+        "aria-pressed",
+        state.cinemaHistoryOpen ? "true" : "false"
+      );
+    }
+    if (ui.cinemaCatalogWindow) {
+      ui.cinemaCatalogWindow.classList.toggle("is-history", state.cinemaHistoryOpen);
+    }
+    if (ui.cinemaHistory) {
+      ui.cinemaHistory.hidden = !state.cinemaHistoryOpen;
+    }
+    if (state.cinemaHistoryOpen) {
+      cinemaHistoryRender();
+    }
+  }
+
+  function cinemaHistoryToggle() {
+    cinemaHistoryShow(!state.cinemaHistoryOpen);
+    return state.cinemaHistoryOpen;
+  }
+
+  function cinemaSearchHistoryClear() {
+    state.cinemaSearchHistory = [];
+    cinemaHistorySave(CINEMA_SEARCH_HISTORY_KEY, []);
+    cinemaHistoryRender();
+  }
+
+  function cinemaWatchHistoryClear() {
+    state.cinemaWatchHistory = [];
+    cinemaHistorySave(CINEMA_WATCH_HISTORY_KEY, []);
+    cinemaHistoryRender();
+  }
+
   function cinemaCatalogSync() {
     const guestViewer = !roomHost();
+    const locked = cinemaIsLockedViewer();
     const visible =
       Boolean(state.cinemaCatalogOpen) &&
-      !cinemaIsLockedViewer() &&
+      !locked &&
       !guestViewer &&
       Boolean(ui.cinemaCatalog);
     if (ui.cinemaCatalog) {
@@ -11364,6 +11610,21 @@
     }
     if (ui.cinemaCatalogBtn) {
       ui.cinemaCatalogBtn.classList.toggle("is-active", visible);
+    }
+    // Окно не показать, если фильм уже включил другой участник или зритель
+    // не хост (например, ведущий сменился во время звонка). Сбрасываем флаг
+    // и говорим причину, чтобы кнопка «Каталог» не выглядела «мёртвой».
+    if (state.cinemaCatalogOpen && !visible) {
+      state.cinemaCatalogOpen = false;
+      cinemaDetailsHide();
+      cinemaHistoryShow(false);
+      if (locked) {
+        showToast(
+          `Фильм включил ${state.cinemaLeaderName || "ведущий"} — смотреть можно, менять нельзя`
+        );
+      } else if (guestViewer && cinemaAvailable()) {
+        showToast("Каталог открывается у того, кто создал комнату");
+      }
     }
     return visible;
   }
@@ -11463,7 +11724,7 @@
       } else if (state.cinemaCatalogError) {
         text = t(state.cinemaCatalogError);
       } else if (!state.cinemaCatalogQuery) {
-        text = "";
+        text = t("Введите название фильма — поиск идёт по всем источникам.");
       } else if (!(state.cinemaCatalogItems || []).length) {
         text = t("Ничего не нашлось: попробуйте другое название.");
       } else {
@@ -11567,6 +11828,9 @@
       state.cinemaCatalogError = `Каталог недоступен: ${(error && error.message) || "ошибка"}`;
     }
     state.cinemaCatalogLoading = false;
+    if (!state.cinemaCatalogError) {
+      cinemaSearchHistoryRemember(query);
+    }
     cinemaCatalogRender();
     return state.cinemaCatalogItems;
   }
@@ -11777,6 +12041,9 @@
       return false;
     }
     const next = Object.assign({}, current.choice || {});
+    // Пользователь сменил озвучку, сезон, серию или качество — прошлый pick
+    // больше не актуален: иначе cinemaVariantResolve вернул бы старый вариант.
+    next.pick = "";
     next[field] =
       field === "season" || field === "episode"
         ? Number(value) || 0
@@ -11792,7 +12059,13 @@
     const time = video ? Math.max(0, Number(video.currentTime) || 0) : 0;
     const paused = video ? Boolean(video.paused) : false;
     return cinemaCatalogPlay(
-      { source: current.source, id: current.id, title: current.title },
+      {
+        source: current.source,
+        id: current.id,
+        title: current.title,
+        poster: current.poster || "",
+        year: current.year || "",
+      },
       choice.pick,
       current.variants,
       { resume: true, time: time, paused: paused }
@@ -11874,12 +12147,16 @@
     }
   }
 
-  function cinemaDetailsShow(item, variants, notice) {
+  function cinemaDetailsShow(item, variants, notice, wanted) {
+    // Детали занимают окно целиком: панель истории уступает им место.
+    cinemaHistoryShow(false);
     state.cinemaCatalogPick = {
       item: item,
       variants: Array.isArray(variants) ? variants : [],
       notice: String(notice || ""),
-      choice: cinemaVariantResolve(variants, {}),
+      // wanted приходит из истории просмотров («Продолжить») — озвучка,
+      // сезон и серия тогда восстанавливаются как в прошлый раз.
+      choice: cinemaVariantResolve(variants, wanted || {}),
     };
     if (ui.cinemaDetails) {
       ui.cinemaDetails.hidden = false;
@@ -11914,6 +12191,9 @@
       return;
     }
     const next = Object.assign({}, picked.choice || {});
+    // Прошлый pick привязан к прежней комбинации озвучки, сезона, серии и
+    // качества — сбрасываем его, чтобы новый выбор пользователя применился.
+    next.pick = "";
     next[field] =
       field === "season" || field === "episode"
         ? Number(value) || 0
@@ -11948,7 +12228,7 @@
   // сервер отдаёт варианты (озвучки, сезоны, серии, качества), а поток
   // запускается только кнопкой «Включить для всех». Так случайный клик по
   // выдаче не переключает фильм у всех участников комнаты.
-  async function cinemaCatalogStart(item) {
+  async function cinemaCatalogStart(item, wanted) {
     if (!item || !item.source || !item.id) {
       return false;
     }
@@ -11984,7 +12264,7 @@
     }
     // Карточка всегда открывает детали: фильм включается только кнопкой
     // «Включить для всех», даже если вариантов всего один.
-    cinemaDetailsShow(item, variants, notice);
+    cinemaDetailsShow(item, variants, notice, wanted || {});
     return true;
   }
 
@@ -12011,6 +12291,13 @@
     if (ui.cinemaWaiting) {
       ui.cinemaWaiting.hidden = false;
     }
+    // Качество берём из выбранной строки вариантов: сервер отдаст поток именно
+    // этого разрешения (для «Авто» и пустого выбора — мастер-плейлист).
+    const rows = Array.isArray(variants) ? variants : [];
+    const chosen =
+      rows.find((row) => String((row && row.pick) || "") === String(pick || "")) ||
+      null;
+    const quality = chosen ? String(chosen.quality || "") : "";
     let payload = null;
     try {
       const response = await fetch("/api/cinema/catalog/play", {
@@ -12020,6 +12307,7 @@
           source: item.source,
           id: item.id,
           pick: String(pick || ""),
+          quality,
           title: item.title || "",
         }),
       });
@@ -12069,13 +12357,16 @@
       ui.cinemaWaiting.hidden = true;
     }
     if (opened) {
-      const rows = Array.isArray(variants) ? variants : [];
+      const choice = cinemaVariantResolve(rows, { pick: String(pick || "") });
+      cinemaWatchHistoryRemember(item, choice);
       state.cinemaCurrent = {
         source: String(item.source),
         id: String(item.id),
         title: String(source.title),
+        poster: String(item.poster || ""),
+        year: String(item.year || ""),
         variants: rows,
-        choice: cinemaVariantResolve(rows, { pick: String(pick || "") }),
+        choice,
       };
       cinemaVariantsRender();
       if (!resume) {
@@ -12099,6 +12390,12 @@
     state.cinemaCatalogOpen = true;
     cinemaCatalogSync();
     cinemaDetailsHide();
+    cinemaHistoryShow(false);
+    // Окно открывается с начала выдачи: на телефоне старая прокрутка сетки
+    // иначе оставляла бы пользователя посреди прошлого списка.
+    if (ui.cinemaCatalogGrid) {
+      ui.cinemaCatalogGrid.scrollTop = 0;
+    }
     if (!(state.cinemaCatalogSources || []).length) {
       await cinemaCatalogLoadSources();
     }
@@ -12114,6 +12411,7 @@
   function cinemaCatalogClose() {
     state.cinemaCatalogOpen = false;
     cinemaDetailsHide();
+    cinemaHistoryShow(false);
     cinemaCatalogSync();
     return true;
   }
@@ -12301,13 +12599,28 @@
     }
   }
 
+  // В окне «Ключи источников» только те, что требуют настройки: поле ключа,
+  // код устройства или инструкция. Rutube, VK Видео и HDVB работают сразу.
+  function cinemaKeysCardWanted(row) {
+    if (!row) {
+      return false;
+    }
+    if (row.needsToken || row.hasToken || row.device) {
+      return true;
+    }
+    if (String(row.tokenHint || "").trim() || String(row.helpUrl || "").trim()) {
+      return true;
+    }
+    return Array.isArray(row.guide) && row.guide.length > 0;
+  }
+
   function cinemaKeysRender() {
     const wrap = ui.cinemaKeysList;
     if (!wrap) {
       return;
     }
     wrap.textContent = "";
-    const rows = state.cinemaKeysSources || [];
+    const rows = (state.cinemaKeysSources || []).filter(cinemaKeysCardWanted);
     // Перерисовка карточек не должна затирать «Запрашиваю код…» / «Проверяю
     // активацию…»: пока идёт запрос, строку состояния не трогаем.
     if (ui.cinemaKeysStatus && !state.cinemaKeysBusy) {
@@ -12506,6 +12819,15 @@
   }
 
   function setupCinema() {
+    // История каталога переживает перезагрузку страницы.
+    state.cinemaSearchHistory = cinemaHistoryLoad(
+      CINEMA_SEARCH_HISTORY_KEY,
+      CINEMA_HISTORY_LIMIT
+    );
+    state.cinemaWatchHistory = cinemaHistoryLoad(
+      CINEMA_WATCH_HISTORY_KEY,
+      CINEMA_HISTORY_LIMIT
+    );
     if (ui.cinemaToggleBtn) {
       ui.cinemaToggleBtn.addEventListener("click", toggleCinema);
     }
@@ -12543,6 +12865,23 @@
     }
     if (ui.cinemaCatalogSearchBtn) {
       ui.cinemaCatalogSearchBtn.addEventListener("click", () => cinemaCatalogSearch());
+    }
+    if (ui.cinemaHistoryBtn) {
+      ui.cinemaHistoryBtn.addEventListener("click", () => {
+        cinemaHistoryToggle();
+      });
+    }
+    if (ui.cinemaSearchHistoryClearBtn) {
+      ui.cinemaSearchHistoryClearBtn.addEventListener(
+        "click",
+        cinemaSearchHistoryClear
+      );
+    }
+    if (ui.cinemaWatchHistoryClearBtn) {
+      ui.cinemaWatchHistoryClearBtn.addEventListener(
+        "click",
+        cinemaWatchHistoryClear
+      );
     }
     if (ui.cinemaCatalogCloseBtn) {
       ui.cinemaCatalogCloseBtn.addEventListener("click", cinemaCatalogClose);
@@ -13224,7 +13563,11 @@
   }
 
   // Выбор звука звонка: true — основной динамик, false — разговорный.
+  // Желание пользователя хранится отдельно от фактического маршрута: система
+  // может вернуть «у уха», но повторы должны просить именно выбранный звук.
   function applyAndroidAudioRoute(preferMainSpeaker) {
+    const wanted = preferMainSpeaker ? "speaker" : "earpiece";
+    state.audioRouteWanted = wanted;
     const bridge = androidAudioRouteBridge();
     if (!bridge) {
       return;
@@ -13258,24 +13601,25 @@
   }
 
   function cancelAndroidAudioRoute() {
-    if (state.audioRouteTimer) {
-      window.clearTimeout(state.audioRouteTimer);
-      state.audioRouteTimer = null;
+    if (Array.isArray(state.audioRouteTimers)) {
+      state.audioRouteTimers.forEach((timer) => window.clearTimeout(timer));
+      state.audioRouteTimers = [];
     }
   }
 
-  // Система иногда возвращает разговорный динамик сразу после входа в
-  // разговорный режим, поэтому через 800 мс уточняем маршрут ещё раз.
+  // Система и движок WebView иногда возвращают разговорный динамик уже после
+  // входа в разговорный режим, поэтому несколько раз подтверждаем выбор.
   function scheduleAndroidAudioRoute() {
     cancelAndroidAudioRoute();
-    state.audioRouteTimer = window.setTimeout(() => {
-      state.audioRouteTimer = null;
-      if (!state.inCall) {
-        return;
-      }
-      applyAndroidAudioRoute(state.audioRoute !== "earpiece");
-      syncAudioRouteFromBridge();
-    }, 800);
+    state.audioRouteTimers = [400, 900, 1800].map((delay) =>
+      window.setTimeout(() => {
+        if (!state.inCall) {
+          return;
+        }
+        applyAndroidAudioRoute(state.audioRouteWanted !== "earpiece");
+        syncAudioRouteFromBridge();
+      }, delay)
+    );
   }
 
   // Клик по кнопке звука: меняет «основной динамик» на «у уха» и обратно.
@@ -13284,8 +13628,11 @@
       showToast("Переключение звука доступно в приложении GarnyDS");
       return;
     }
-    applyAndroidAudioRoute(state.audioRoute !== "speaker");
-    showToast(AUDIO_ROUTE_TITLES[state.audioRoute] || AUDIO_ROUTE_TITLES.speaker);
+    // Отложенные подтверждения не должны спорить с ручным выбором.
+    cancelAndroidAudioRoute();
+    const next = state.audioRouteWanted === "speaker" ? "earpiece" : "speaker";
+    applyAndroidAudioRoute(next === "speaker");
+    showToast(t(AUDIO_ROUTE_TITLES[state.audioRoute] || AUDIO_ROUTE_TITLES.speaker));
   }
 
   // Абсолютная ссылка на файл своего сервера. Мост принимает только адреса
@@ -13721,6 +14068,7 @@
       ui.lanBtn.hidden = hide;
       ui.lanBtn.setAttribute("aria-hidden", hide ? "true" : "false");
     }
+    applyHomeQuickLayout();
   }
 
   function submitChatInput() {
@@ -16211,6 +16559,7 @@
     // по умолчанию звонок идёт в основной динамик, кнопка переключает «у уха».
     androidCallAudio(true);
     state.audioRoute = "speaker";
+    state.audioRouteWanted = "speaker";
     syncAudioRouteButton("speaker");
     applyAndroidAudioRoute(true);
     scheduleAndroidAudioRoute();
@@ -16453,6 +16802,7 @@
     cancelAndroidAudioRoute();
     androidCallAudio(false);
     state.audioRoute = "speaker";
+    state.audioRouteWanted = "speaker";
     syncAudioRouteButton("speaker");
     state.inCall = false;
     // Вернулись в главное меню: продолжаем 10-минутную сессию поиска.
@@ -16921,8 +17271,12 @@
     }
     if (key === "escape" && state.cinemaCatalogOpen) {
       event.preventDefault();
-      // Esc сначала возвращает к выдаче, если открыта панель деталей,
-      // и только следующим нажатием закрывает окно выбора фильма.
+      // Esc сначала закрывает панель истории, затем возвращает к выдаче,
+      // если открыта панель деталей, и только потом закрывает окно каталога.
+      if (state.cinemaHistoryOpen) {
+        cinemaHistoryShow(false);
+        return;
+      }
       if (state.cinemaCatalogPick) {
         cinemaDetailsHide();
         return;

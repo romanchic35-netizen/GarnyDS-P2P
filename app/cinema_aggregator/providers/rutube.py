@@ -12,11 +12,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from urllib.parse import urlencode
 
 from ..errors import ProviderError
-from ..net import fetch_json
+from ..net import fetch_json, http, text_of
+from .common import TTLCache, hls_streams, pick_height, quality_label
 
 SOURCE_ID = "rutube"
 TITLE = "Rutube"
@@ -54,6 +55,9 @@ SKIP_WORDS = (
     "клип",
 )
 STREAM_HEADERS = {"Referer": "https://rutube.ru/", "Origin": "https://rutube.ru"}
+# Адреса балансера живут несколько часов: держим их пять минут, чтобы
+# открытие карточки (варианты) и запуск плеера не дёргали API дважды.
+_STREAM_CACHE = TTLCache(ttl=300.0, limit=64)
 
 
 def _year(title: str) -> str:
@@ -147,11 +151,16 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     return items
 
 
-def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any]:
-    """Прямой HLS-поток ролика: адрес берём у балансера play/options."""
-    video = str(item_id or "").strip()
-    if not ID_RE.match(video):
-        raise ProviderError("Некорректная ссылка Rutube")
+def _load_streams(video: str) -> Dict[str, Any]:
+    """Потоки ролика: ``{master, streams, title}`` (кэш 5 минут).
+
+    ``video_balancer.m3u8`` — мастер-плейлист Rutube: в нём перечислены
+    дочерние потоки с ``RESOLUTION=WxH``. Разбор даёт выбор качества
+    (1080p, 720p, 480p…), сам мастер остаётся вариантом «Авто».
+    """
+    cached = _STREAM_CACHE.get(video)
+    if isinstance(cached, dict):
+        return cached
     url = (
         OPTIONS_URL.format(video=video)
         + "?no_404=true&referer=&pver=v2&client=wdp"
@@ -164,11 +173,87 @@ def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any
     balancer = data.get("video_balancer") if isinstance(data, dict) else None
     if not isinstance(balancer, dict):
         raise ProviderError("Rutube не отдал поток: видео удалено или закрыто")
-    stream = str(balancer.get("m3u8") or balancer.get("default") or "").strip()
-    if not stream.startswith(("http://", "https://")):
+    master = str(balancer.get("m3u8") or balancer.get("default") or "").strip()
+    if not master.startswith(("http://", "https://")):
+        raise ProviderError("Rutube не отдал ссылку на поток")
+    streams: List[Tuple[int, str]] = []
+    try:
+        status, _, body = http(master, headers=dict(STREAM_HEADERS), timeout=10)
+        if status == 200:
+            streams = hls_streams(text_of(body), master)
+    except ProviderError:
+        streams = []
+    result = {
+        "master": master,
+        "streams": streams,
+        "title": str(data.get("title") or ""),
+    }
+    _STREAM_CACHE.put(video, result)
+    return result
+
+
+def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Качества Rutube из мастер-плейлиста: «Авто» и каждое разрешение.
+
+    Если балансер отдаёт один поток (или мастер без ``RESOLUTION``), выбора
+    нет — список пустой, и интерфейс не показывает селектор качества.
+    """
+    video = str(item_id or "").strip()
+    if not ID_RE.match(video):
+        raise ProviderError("Некорректная ссылка Rutube")
+    streams = _load_streams(video).get("streams") or []
+    if len(streams) < 2:
+        return []
+    rows: List[Dict[str, Any]] = [
+        {
+            "pick": "q:auto",
+            "voice": "",
+            "season": 0,
+            "episode": 0,
+            "quality": "Авто",
+            "kind": "hls",
+        }
+    ]
+    for height, _link in streams:
+        label = quality_label(height)
+        if not label:
+            continue
+        rows.append(
+            {
+                "pick": f"q:{height}",
+                "voice": "",
+                "season": 0,
+                "episode": 0,
+                "quality": label,
+                "kind": "hls",
+            }
+        )
+    return rows if len(rows) >= 2 else []
+
+
+def play(
+    item_id: str, options: Dict[str, Any], pick: str = "", quality: str = ""
+) -> Dict[str, Any]:
+    """Прямой HLS-поток ролика: выбранное разрешение или мастер («Авто»)."""
+    video = str(item_id or "").strip()
+    if not ID_RE.match(video):
+        raise ProviderError("Некорректная ссылка Rutube")
+    data = _load_streams(video)
+    streams = data.get("streams") or []
+    master = str(data.get("master") or "")
+    height = pick_height(pick, quality)
+    url = master
+    if height > 0 and streams:
+        found = next((link for value, link in streams if value == height), "")
+        if not found:
+            # Выбранного разрешения нет — берём ближайшее не выше запрошенного.
+            below = [row for row in streams if row[0] <= height]
+            found = (below[0] if below else streams[0])[1]
+        url = found
+    if not url.startswith(("http://", "https://")):
         raise ProviderError("Rutube не отдал ссылку на поток")
     return {
-        "url": stream,
+        "url": url,
         "kind": "hls",
         "title": str(data.get("title") or ""),
         "headers": dict(STREAM_HEADERS),

@@ -205,6 +205,11 @@
       <path d="M17 9h4.5"></path>
       <path d="M17 15h4.5"></path>
     </symbol>
+    <symbol id="i-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"></path>
+      <path d="M3.5 4v4h4"></path>
+      <path d="M12 8v4.4l3 1.8"></path>
+    </symbol>
     <symbol id="i-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="3" y="5" width="18" height="14" rx="2.5"></rect>
       <path d="m3.6 7.4 8.4 5.6 8.4-5.6"></path>
@@ -696,100 +701,6 @@
                 <select id="cinema-variants-quality" class="input"></select>
               </label>
             </div>
-            <div class="cinema-catalog" id="cinema-catalog" hidden>
-              <div class="cinema-catalog-window" id="cinema-catalog-window" role="dialog"
-                aria-modal="true" aria-labelledby="cinema-catalog-title">
-                <div class="cinema-catalog-head">
-                  <span class="cinema-catalog-title" id="cinema-catalog-title">Выбор фильма</span>
-                  <div class="cinema-catalog-head-actions">
-                    <button id="cinema-keys-btn" class="btn ghost tiny" type="button"
-                      title="Ключи источников: свои токены, подсказки и вход по коду">
-                      <svg class="icon"><use href="#i-gear"></use></svg>
-                      <span>Ключи источников</span>
-                    </button>
-                    <button id="cinema-catalog-close-btn" class="btn ghost tiny" type="button"
-                      title="Закрыть окно и вернуться в кинозал">
-                      <svg class="icon"><use href="#i-collapse"></use></svg>
-                      <span>Вернуться в кинозал</span>
-                    </button>
-                  </div>
-                </div>
-                <div class="cinema-catalog-bar">
-                  <input
-                    id="cinema-catalog-input"
-                    class="input"
-                    type="text"
-                    placeholder="Поиск фильма по названию: Rutube, VK Видео, HDVB"
-                    autocomplete="off"
-                    spellcheck="false"
-                  />
-                  <button id="cinema-catalog-search-btn" class="btn primary" type="button">
-                    <svg class="icon"><use href="#i-send"></use></svg>
-                    <span>Найти</span>
-                  </button>
-                </div>
-                <div class="cinema-catalog-chips" id="cinema-catalog-chips"></div>
-                <div class="cinema-details" id="cinema-details" hidden>
-                  <div class="cinema-details-head">
-                    <button id="cinema-details-back" class="btn ghost tiny" type="button"
-                      title="Вернуться к результатам поиска">
-                      <svg class="icon"><use href="#i-collapse"></use></svg>
-                      <span>Назад к поиску</span>
-                    </button>
-                    <span class="cinema-details-title" id="cinema-details-title"></span>
-                  </div>
-                  <div class="cinema-details-card">
-                    <img class="cinema-details-poster" id="cinema-details-poster" alt="" hidden />
-                    <div class="cinema-details-info">
-                      <div class="cinema-details-meta" id="cinema-details-meta"></div>
-                      <p class="cinema-details-overview" id="cinema-details-overview"></p>
-                    </div>
-                  </div>
-                  <div class="cinema-details-fields">
-                    <label class="cinema-details-field" id="cinema-details-voice-wrap" hidden>
-                      <span>Озвучка</span>
-                      <select id="cinema-details-voice" class="input"></select>
-                    </label>
-                    <label class="cinema-details-field" id="cinema-details-season-wrap" hidden>
-                      <span>Сезон</span>
-                      <select id="cinema-details-season" class="input"></select>
-                    </label>
-                    <label class="cinema-details-field" id="cinema-details-episode-wrap" hidden>
-                      <span>Серия</span>
-                      <select id="cinema-details-episode" class="input"></select>
-                    </label>
-                    <label class="cinema-details-field" id="cinema-details-quality-wrap" hidden>
-                      <span>Качество</span>
-                      <select id="cinema-details-quality" class="input"></select>
-                    </label>
-                  </div>
-                  <div class="cinema-details-actions">
-                    <button id="cinema-details-play" class="btn primary" type="button">
-                      <svg class="icon"><use href="#i-send"></use></svg>
-                      <span>Включить для всех</span>
-                    </button>
-                    <span class="cinema-details-notice" id="cinema-details-notice"></span>
-                  </div>
-                </div>
-                <div class="cinema-catalog-status" id="cinema-catalog-status"></div>
-                <div class="cinema-catalog-grid" id="cinema-catalog-grid"></div>
-              </div>
-            </div>
-            <div class="cinema-catalog cinema-keys" id="cinema-keys" hidden>
-              <div class="cinema-catalog-window cinema-keys-window" role="dialog" aria-modal="true"
-                aria-labelledby="cinema-keys-title">
-                <div class="cinema-catalog-head">
-                  <span class="cinema-catalog-title" id="cinema-keys-title">Ключи источников</span>
-                  <button id="cinema-keys-close-btn" class="btn ghost tiny" type="button"
-                    title="Закрыть окно ключей">
-                    <svg class="icon"><use href="#i-collapse"></use></svg>
-                    <span>Закрыть</span>
-                  </button>
-                </div>
-                <div class="cinema-catalog-status" id="cinema-keys-status"></div>
-                <div class="cinema-keys-list" id="cinema-keys-list"></div>
-              </div>
-            </div>
             <div class="cinema-stage" id="cinema-stage">
               <video id="cinema-video" class="cinema-video" controls playsinline preload="metadata" hidden></video>
               <div id="cinema-empty" class="cinema-empty">
@@ -977,6 +888,121 @@
       </div>
     </section>
 
+            <div class="cinema-catalog" id="cinema-catalog" hidden>
+              <div class="cinema-catalog-window" id="cinema-catalog-window" role="dialog"
+                aria-modal="true" aria-labelledby="cinema-catalog-title">
+                <div class="cinema-catalog-head">
+                  <span class="cinema-catalog-title" id="cinema-catalog-title">Выбор фильма</span>
+                  <div class="cinema-catalog-head-actions">
+                    <button id="cinema-history-btn" class="btn ghost tiny" type="button"
+                      title="История поиска и просмотров" aria-pressed="false">
+                      <svg class="icon"><use href="#i-history"></use></svg>
+                      <span>История</span>
+                    </button>
+                    <button id="cinema-keys-btn" class="btn ghost tiny" type="button"
+                      title="Ключи источников: свои токены, подсказки и вход по коду">
+                      <svg class="icon"><use href="#i-gear"></use></svg>
+                      <span>Ключи источников</span>
+                    </button>
+                    <button id="cinema-catalog-close-btn" class="btn ghost tiny" type="button"
+                      title="Закрыть окно и вернуться в кинозал">
+                      <svg class="icon"><use href="#i-collapse"></use></svg>
+                      <span>Вернуться в кинозал</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="cinema-catalog-bar">
+                  <input
+                    id="cinema-catalog-input"
+                    class="input"
+                    type="text"
+                    placeholder="Поиск фильма по названию: Rutube, VK Видео, HDVB"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button id="cinema-catalog-search-btn" class="btn primary" type="button">
+                    <svg class="icon"><use href="#i-send"></use></svg>
+                    <span>Найти</span>
+                  </button>
+                </div>
+                <div class="cinema-history" id="cinema-history" hidden>
+                  <div class="cinema-history-section">
+                    <div class="cinema-history-head">
+                      <span class="cinema-history-title">История поиска</span>
+                      <button id="cinema-search-history-clear" class="btn ghost tiny" type="button">Очистить</button>
+                    </div>
+                    <div class="cinema-history-list" id="cinema-search-history"></div>
+                  </div>
+                  <div class="cinema-history-section">
+                    <div class="cinema-history-head">
+                      <span class="cinema-history-title">История просмотров</span>
+                      <button id="cinema-watch-history-clear" class="btn ghost tiny" type="button">Очистить</button>
+                    </div>
+                    <div class="cinema-history-list" id="cinema-watch-history"></div>
+                  </div>
+                </div>
+                <div class="cinema-catalog-chips" id="cinema-catalog-chips"></div>
+                <div class="cinema-details" id="cinema-details" hidden>
+                  <div class="cinema-details-head">
+                    <button id="cinema-details-back" class="btn ghost tiny" type="button"
+                      title="Вернуться к результатам поиска">
+                      <svg class="icon"><use href="#i-collapse"></use></svg>
+                      <span>Назад к поиску</span>
+                    </button>
+                    <span class="cinema-details-title" id="cinema-details-title"></span>
+                  </div>
+                  <div class="cinema-details-card">
+                    <img class="cinema-details-poster" id="cinema-details-poster" alt="" hidden />
+                    <div class="cinema-details-info">
+                      <div class="cinema-details-meta" id="cinema-details-meta"></div>
+                      <p class="cinema-details-overview" id="cinema-details-overview"></p>
+                    </div>
+                  </div>
+                  <div class="cinema-details-fields">
+                    <label class="cinema-details-field" id="cinema-details-voice-wrap" hidden>
+                      <span>Озвучка</span>
+                      <select id="cinema-details-voice" class="input"></select>
+                    </label>
+                    <label class="cinema-details-field" id="cinema-details-season-wrap" hidden>
+                      <span>Сезон</span>
+                      <select id="cinema-details-season" class="input"></select>
+                    </label>
+                    <label class="cinema-details-field" id="cinema-details-episode-wrap" hidden>
+                      <span>Серия</span>
+                      <select id="cinema-details-episode" class="input"></select>
+                    </label>
+                    <label class="cinema-details-field" id="cinema-details-quality-wrap" hidden>
+                      <span>Качество</span>
+                      <select id="cinema-details-quality" class="input"></select>
+                    </label>
+                  </div>
+                  <div class="cinema-details-actions">
+                    <button id="cinema-details-play" class="btn primary" type="button">
+                      <svg class="icon"><use href="#i-send"></use></svg>
+                      <span>Включить для всех</span>
+                    </button>
+                    <span class="cinema-details-notice" id="cinema-details-notice"></span>
+                  </div>
+                </div>
+                <div class="cinema-catalog-status" id="cinema-catalog-status"></div>
+                <div class="cinema-catalog-grid" id="cinema-catalog-grid"></div>
+              </div>
+            </div>
+            <div class="cinema-catalog cinema-keys" id="cinema-keys" hidden>
+              <div class="cinema-catalog-window cinema-keys-window" role="dialog" aria-modal="true"
+                aria-labelledby="cinema-keys-title">
+                <div class="cinema-catalog-head">
+                  <span class="cinema-catalog-title" id="cinema-keys-title">Ключи источников</span>
+                  <button id="cinema-keys-close-btn" class="btn ghost tiny" type="button"
+                    title="Закрыть окно ключей">
+                    <svg class="icon"><use href="#i-collapse"></use></svg>
+                    <span>Закрыть</span>
+                  </button>
+                </div>
+                <div class="cinema-catalog-status" id="cinema-keys-status"></div>
+                <div class="cinema-keys-list" id="cinema-keys-list"></div>
+              </div>
+            </div>
     <div id="invite-modal" class="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>
       <div class="invite-card">
         <header class="invite-head">

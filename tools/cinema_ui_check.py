@@ -397,6 +397,40 @@ async def check_catalog(page: Page) -> None:
     )
     await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
     await asyncio.sleep(0.3)
+    chosen = await page.eval(
+        "(() => {"
+        " const pick = (id, value) => {"
+        "   const select = document.getElementById(id);"
+        "   if (!select) { return ''; }"
+        "   select.value = value;"
+        "   select.dispatchEvent(new Event('change', { bubbles: true }));"
+        "   return select.value;"
+        " };"
+        " const voice = pick('cinema-details-voice', 'Оригинал');"
+        " const quality = pick('cinema-details-quality', '720p');"
+        " const choice = (window.GarnyDS.state.cinemaCatalogPick || {}).choice"
+        "   || {};"
+        " return { voice: voice, quality: quality,"
+        "   pickedVoice: choice.voice || '', pickedQuality: choice.quality || '',"
+        "   pick: choice.pick || '' };"
+        "})()"
+    ) or {}
+    report(
+        "в деталях выбирается озвучка и качество: озвучка=%s/%s, качество=%s/%s, "
+        "вариант=%s"
+        % (
+            chosen.get("voice"),
+            chosen.get("pickedVoice"),
+            chosen.get("quality"),
+            chosen.get("pickedQuality"),
+            chosen.get("pick"),
+        ),
+        chosen.get("voice") == "Оригинал"
+        and chosen.get("pickedVoice") == "Оригинал"
+        and chosen.get("quality") == "720p"
+        and chosen.get("pickedQuality") == "720p"
+        and chosen.get("pick") == "v2|0|0|720p",
+    )
     pressed = await page.eval(
         "(() => {"
         " const button = document.getElementById('cinema-details-play');"
@@ -465,6 +499,296 @@ async def check_catalog(page: Page) -> None:
         " && document.getElementById('cinema-catalog').hidden === true"
     )
     report("каталог закрывается", bool(closed))
+
+
+async def check_history(page: Page) -> None:
+    """История поиска и просмотров в окне каталога."""
+    await page.eval(CATALOG_STUB_JS)
+    # В живой комнате у клиента всегда есть peerId и он же ведущий своего
+    # интернет-потока. Без этого зритель считался бы «ведомым» и окно каталога
+    # с деталями блокировалось бы после запуска фильма.
+    await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " s.peerId = s.peerId || 'host-1';"
+        " s.cinemaLeaderId = s.cinemaLeaderId || s.peerId;"
+        " return true;"
+        "})()"
+    )
+    await page.eval("window.GarnyDS.cinemaCatalogOpen(); true")
+    await asyncio.sleep(0.4)
+
+    async def open_history() -> bool:
+        clicked = await page.eval(
+            "(() => {"
+            " const btn = document.getElementById('cinema-history-btn');"
+            " if (!btn) { return false; }"
+            " btn.click();"
+            " return true;"
+            "})()"
+        )
+        await asyncio.sleep(0.3)
+        return bool(clicked)
+
+    opened = await open_history()
+    panel = await page.eval(
+        "(() => {"
+        " const wrap = document.getElementById('cinema-history');"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " const btn = document.getElementById('cinema-history-btn');"
+        " const list = (id) => Array.from("
+        "   document.querySelectorAll('#' + id + ' .cinema-history-chip'))"
+        "   .map((node) => node.textContent);"
+        " const titles = (id) => Array.from("
+        "   document.querySelectorAll('#' + id + ' .cinema-history-chip'))"
+        "   .map((node) => node.title || '');"
+        " const stored = (key) => {"
+        "   try { return localStorage.getItem(key) || ''; }"
+        "   catch (error) { return ''; }"
+        " };"
+        " return {"
+        "   hidden: wrap ? wrap.hidden : null,"
+        "   isHistory: Boolean(win && win.classList.contains('is-history')),"
+        "   active: Boolean(btn && btn.classList.contains('is-active')),"
+        "   pressed: btn ? String(btn.getAttribute('aria-pressed') || '') : '',"
+        "   bar: getComputedStyle("
+        "     document.querySelector('.cinema-catalog-bar')).display,"
+        "   grid: getComputedStyle("
+        "     document.getElementById('cinema-catalog-grid')).display,"
+        "   search: list('cinema-search-history'),"
+        "   watch: list('cinema-watch-history'),"
+        "   watchTitles: titles('cinema-watch-history'),"
+        "   searchStored: stored('cinema-search-history'),"
+        "   watchStored: stored('cinema-watch-history'),"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "история открывается в окне каталога: панель=%s, окно=%s, кнопка=%s/%s, "
+        "поиск=%s, сетка=%s, запросы=%s, просмотры=%s"
+        % (
+            panel.get("hidden"),
+            panel.get("isHistory"),
+            panel.get("active"),
+            panel.get("pressed"),
+            panel.get("bar"),
+            panel.get("grid"),
+            panel.get("search"),
+            panel.get("watch"),
+        ),
+        opened
+        and panel.get("hidden") is False
+        and panel.get("isHistory") is True
+        and panel.get("active") is True
+        and panel.get("pressed") == "true"
+        and panel.get("bar") == "none"
+        and panel.get("grid") == "none"
+        and panel.get("search") == ["Кино"]
+        and any("Кинотест" in str(row) for row in (panel.get("watch") or []))
+        and "Кино" in str(panel.get("searchStored") or "")
+        and "Кинотест" in str(panel.get("watchStored") or ""),
+    )
+    report(
+        "подсказка чипа просмотра помнит озвучку и качество: %s"
+        % " | ".join(str(row) for row in (panel.get("watchTitles") or [])),
+        any(
+            "Продолжить" in str(row)
+            and "Оригинал" in str(row)
+            and "720p" in str(row)
+            for row in (panel.get("watchTitles") or [])
+        ),
+    )
+
+    await page.eval(
+        "(() => {"
+        " const chip = document.querySelector("
+        "   '#cinema-search-history .cinema-history-chip');"
+        " if (!chip) { return false; }"
+        " chip.click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.6)
+    rerun = await page.eval(
+        "(() => {"
+        " const wrap = document.getElementById('cinema-history');"
+        " const input = document.getElementById('cinema-catalog-input');"
+        " const grid = document.getElementById('cinema-catalog-grid');"
+        " const status = document.getElementById('cinema-catalog-status');"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " return {"
+        "   hidden: wrap ? wrap.hidden : null,"
+        "   isHistory: Boolean(win && win.classList.contains('is-history')),"
+        "   query: input ? input.value : '',"
+        "   cards: document.querySelectorAll('#cinema-catalog-grid .cinema-card').length,"
+        "   status: status ? status.textContent : '',"
+        "   grid: grid ? getComputedStyle(grid).display : '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "чип истории запускает поиск заново: запрос=%s, карточек=%s, статус=%s"
+        % (rerun.get("query"), rerun.get("cards"), str(rerun.get("status") or "")[:40]),
+        rerun.get("hidden") is True
+        and rerun.get("isHistory") is False
+        and rerun.get("query") == "Кино"
+        and rerun.get("cards") == 2
+        and rerun.get("status") == "Найдено фильмов: 2"
+        and rerun.get("grid") != "none",
+    )
+
+    await open_history()
+    await page.eval(
+        "(() => {"
+        " const chip = document.querySelector("
+        "   '#cinema-watch-history .cinema-history-chip');"
+        " if (!chip) { return false; }"
+        " chip.click();"
+        " return true;"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    again = await page.eval(
+        "(() => {"
+        " const d = document.getElementById('cinema-details');"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " const wrap = document.getElementById('cinema-history');"
+        " const value = (id) => {"
+        "   const select = document.getElementById(id);"
+        "   return select ? select.value : '';"
+        " };"
+        " const choice = (window.GarnyDS.state.cinemaCatalogPick || {}).choice"
+        "   || {};"
+        " return {"
+        "   hidden: d ? d.hidden : null,"
+        "   isDetails: Boolean(win && win.classList.contains('is-details')),"
+        "   isHistory: Boolean(win && win.classList.contains('is-history')),"
+        "   panel: wrap ? wrap.hidden : null,"
+        "   title: (document.getElementById('cinema-details-title') || {})"
+        "     .textContent || '',"
+        "   voice: value('cinema-details-voice'),"
+        "   quality: value('cinema-details-quality'),"
+        "   pickedVoice: choice.voice || '',"
+        "   pickedQuality: choice.quality || '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "чип просмотра открывает детали фильма: details=%s, окно=%s, история=%s/%s, "
+        "название=%s, озвучка=%s, качество=%s"
+        % (
+            again.get("hidden"),
+            again.get("isDetails"),
+            again.get("isHistory"),
+            again.get("panel"),
+            again.get("title"),
+            again.get("voice"),
+            again.get("quality"),
+        ),
+        again.get("hidden") is False
+        and again.get("isDetails") is True
+        and again.get("isHistory") is False
+        and again.get("panel") is True
+        and again.get("title") == "Кинотест",
+    )
+    report(
+        "«Продолжить» восстанавливает озвучку и качество: озвучка=%s/%s, качество=%s/%s"
+        % (
+            again.get("voice"),
+            again.get("pickedVoice"),
+            again.get("quality"),
+            again.get("pickedQuality"),
+        ),
+        again.get("voice") == "Оригинал"
+        and again.get("pickedVoice") == "Оригинал"
+        and again.get("quality") == "720p"
+        and again.get("pickedQuality") == "720p",
+    )
+
+    await page.eval("document.getElementById('cinema-details-back').click(); true")
+    await asyncio.sleep(0.3)
+    await open_history()
+    await page.eval(
+        "document.dispatchEvent("
+        " new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true"
+    )
+    await asyncio.sleep(0.3)
+    escaped = await page.eval(
+        "(() => ({"
+        " history: Boolean(window.GarnyDS.state.cinemaHistoryOpen),"
+        " catalog: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        " panel: document.getElementById('cinema-history').hidden,"
+        " isHistory: document.getElementById('cinema-catalog-window')"
+        "   .classList.contains('is-history'),"
+        "}))()"
+    ) or {}
+    report(
+        "Esc при открытой истории закрывает только её: история=%s, каталог=%s"
+        % (escaped.get("history"), escaped.get("catalog")),
+        escaped.get("history") is False
+        and escaped.get("catalog") is True
+        and escaped.get("panel") is True
+        and escaped.get("isHistory") is False,
+    )
+
+    await open_history()
+    cleared = await page.eval(
+        "(() => {"
+        " const chips = (id) => document.querySelectorAll("
+        "   '#' + id + ' .cinema-history-chip').length;"
+        " const text = (id) => (document.getElementById(id).textContent || '').trim();"
+        " const stored = (key) => {"
+        "   try { return localStorage.getItem(key) || ''; }"
+        "   catch (error) { return ''; }"
+        " };"
+        " document.getElementById('cinema-search-history-clear').click();"
+        " const searchChips = chips('cinema-search-history');"
+        " const searchText = text('cinema-search-history');"
+        " const watchLeft = chips('cinema-watch-history');"
+        " const searchStored = stored('cinema-search-history');"
+        " document.getElementById('cinema-watch-history-clear').click();"
+        " return {"
+        "   searchChips: searchChips, searchText: searchText,"
+        "   watchLeft: watchLeft, searchStored: searchStored,"
+        "   watchChips: chips('cinema-watch-history'),"
+        "   watchText: text('cinema-watch-history'),"
+        "   watchStored: stored('cinema-watch-history'),"
+        "   historyOpen: Boolean(window.GarnyDS.state.cinemaHistoryOpen),"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "кнопки «Очистить» сбрасывают историю: поиск=%s (%s), просмотры=%s (%s), "
+        "было просмотров=%s, панель открыта=%s, stored=%s/%s"
+        % (
+            cleared.get("searchChips"),
+            str(cleared.get("searchText") or "")[:30],
+            cleared.get("watchChips"),
+            str(cleared.get("watchText") or "")[:30],
+            cleared.get("watchLeft"),
+            cleared.get("historyOpen"),
+            cleared.get("searchStored"),
+            cleared.get("watchStored"),
+        ),
+        cleared.get("searchChips") == 0
+        and cleared.get("searchText") == "Запросов пока нет"
+        and cleared.get("watchLeft") == 1
+        and cleared.get("searchStored") == "[]"
+        and cleared.get("watchChips") == 0
+        and cleared.get("watchText") == "Просмотров пока нет"
+        and cleared.get("watchStored") == "[]"
+        and cleared.get("historyOpen") is True,
+    )
+
+    await page.eval(
+        "(() => {"
+        " if (window.__cgRealFetch) { window.fetch = window.__cgRealFetch; }"
+        " window.GarnyDS.cinemaCatalogClose();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
 
 
 async def check_ui(page: Page) -> None:
@@ -664,6 +988,8 @@ async def check_ui(page: Page) -> None:
            bool(closed) and bool(reopened))
 
     await check_catalog(page)
+
+    await check_history(page)
 
     shot = await page.send("Page.captureScreenshot", format="png")
     data = (shot or {}).get("data") or ""

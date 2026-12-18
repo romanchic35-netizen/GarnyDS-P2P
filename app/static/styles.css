@@ -1212,6 +1212,27 @@ body {
   border-color: var(--border-soft);
 }
 
+/* Кнопка переключения звука звонка (только в APK): маленькая, только иконка —
+   в ряду кнопок занимает меньше места остальных. */
+#audio-route-btn {
+  flex: 0 0 auto;
+  gap: 0;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+}
+
+#audio-route-btn .icon {
+  width: 17px;
+  height: 17px;
+}
+
+#audio-route-caption {
+  display: none;
+}
+
 .ctrl-caption {
   font-weight: 600;
   letter-spacing: 0.2px;
@@ -5233,6 +5254,12 @@ button.cvet-card.is-playable:hover {
   border-color: rgba(var(--accent-rgb), 0.55);
 }
 
+/* Кнопка истории в шапке каталога: подсвечена, пока панель истории открыта. */
+#cinema-history-btn.is-active {
+  background: rgba(var(--accent-rgb), 0.22);
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
 .cinema-now {
   max-width: 320px;
   padding: 5px 10px;
@@ -5281,13 +5308,22 @@ button.cvet-card.is-playable:hover {
   flex-direction: column;
   gap: 8px;
   width: min(100%, 980px);
+  height: min(88vh, 760px);
+  height: min(88dvh, 760px);
+  max-height: min(88vh, 760px);
   max-height: min(88dvh, 760px);
+  min-height: 0;
   padding: 14px;
   border-radius: 16px;
   border: 1px solid var(--border-soft);
   background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.98), rgba(var(--panel-2-rgb), 0.99));
   box-shadow: var(--shadow);
   overflow: hidden;
+}
+
+/* Детали и история живут по своему содержимому, без пустой сетки под ними. */
+.cinema-catalog-window.is-details {
+  height: auto;
 }
 
 .cinema-catalog-head {
@@ -5302,8 +5338,19 @@ button.cvet-card.is-playable:hover {
 .cinema-catalog-window.is-details .cinema-catalog-bar,
 .cinema-catalog-window.is-details .cinema-catalog-chips,
 .cinema-catalog-window.is-details .cinema-catalog-status,
-.cinema-catalog-window.is-details .cinema-catalog-grid {
+.cinema-catalog-window.is-details .cinema-catalog-grid,
+.cinema-catalog-window.is-details .cinema-history,
+.cinema-catalog-window.is-history .cinema-catalog-bar,
+.cinema-catalog-window.is-history .cinema-catalog-chips,
+.cinema-catalog-window.is-history .cinema-catalog-status,
+.cinema-catalog-window.is-history .cinema-catalog-grid,
+.cinema-catalog-window.is-history .cinema-details {
   display: none;
+}
+
+/* Пока открыта история поиска и просмотров, окно тоже не тянет пустую сетку. */
+.cinema-catalog-window.is-history {
+  height: auto;
 }
 
 
@@ -5357,6 +5404,98 @@ button.cvet-card.is-playable:hover {
   font-size: 11.5px;
   color: var(--text-muted);
   min-height: 15px;
+}
+
+/* История поиска и просмотров: чипы запросов и карточки фильмов. */
+.cinema-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cinema-history[hidden] {
+  display: none;
+}
+
+.cinema-history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.cinema-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cinema-history-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.cinema-history-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cinema-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cinema-history-chip:hover {
+  border-color: rgba(var(--accent-rgb), 0.6);
+}
+
+.cinema-history-chip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cinema-history-chip.is-watch {
+  padding: 4px 10px 4px 4px;
+  border-radius: 8px;
+}
+
+.cinema-history-poster {
+  display: block;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 38px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #0a0b10;
+}
+
+.cinema-history-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 /* Выдача каталога: плотная сетка карточек-строк — мини-постер слева,
@@ -6443,12 +6582,19 @@ body.is-mobile .chat-close-btn {
     height: 16px;
   }
 
-  /* Кнопка звука звонка: иконка и короткая подпись, ряд не растягивает. */
+  /* Кнопка звука звонка: маленькая, только иконка, ряд не растягивает. */
   #audio-route-btn {
     flex: 0 0 auto;
-    min-width: 46px;
-    max-width: 64px;
-    padding: 0 4px;
+    width: 34px;
+    min-width: 34px;
+    max-width: 34px;
+    height: 34px;
+    padding: 0;
+  }
+
+  #audio-route-btn .icon {
+    width: 17px;
+    height: 17px;
   }
 
   .ctrl-btn.danger {
@@ -6588,8 +6734,15 @@ body.is-mobile .chat-close-btn {
   }
 
   #audio-route-btn {
-    min-width: 42px;
-    max-width: 56px;
+    width: 30px;
+    min-width: 30px;
+    max-width: 30px;
+    height: 30px;
+  }
+
+  #audio-route-btn .icon {
+    width: 16px;
+    height: 16px;
   }
 
   .ctrl-caption {
@@ -8692,7 +8845,13 @@ body.is-guest-view .upnp-pill {
   }
 
   #call-screen .call-main.is-cinema .cinema-title {
+    flex: 0 1 auto;
     gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  #call-screen .call-main.is-cinema .cinema-title > div {
     min-width: 0;
   }
 
@@ -8705,6 +8864,9 @@ body.is-guest-view .upnp-pill {
     margin: 0;
     font-size: 13px;
     line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   #call-screen .call-main.is-cinema .cinema-subtitle,
@@ -8715,20 +8877,31 @@ body.is-guest-view .upnp-pill {
   #call-screen .call-main.is-cinema .cinema-head-actions {
     flex: 0 0 auto;
     flex-wrap: nowrap;
-    gap: 6px;
+    gap: 4px;
   }
 
+  /* Кнопки-иконки вместо длинных подписей: шапка влезает в 360px. */
   #call-screen .call-main.is-cinema .cinema-head-actions .btn {
-    gap: 4px;
-    min-height: 0;
+    gap: 0;
+    min-width: 32px;
+    min-height: 32px;
     padding: 4px 8px;
     border-radius: 8px;
+    font-size: 0;
+  }
+
+  /* «В комнату» и «Мини-окно» остаются с подписью: по иконке их не узнать. */
+  #call-screen .call-main.is-cinema .cinema-head-actions .btn#cinema-solo-room-btn,
+  #call-screen .call-main.is-cinema .cinema-head-actions .btn#cinema-pip-btn {
+    gap: 4px;
+    min-width: 0;
+    padding: 4px 9px;
     font-size: 10.5px;
   }
 
   #call-screen .call-main.is-cinema .cinema-head-actions .btn .icon {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
   }
 
   /* Ссылка на фильм и кнопки-иконки — одна строка. */
@@ -8748,85 +8921,156 @@ body.is-guest-view .upnp-pill {
   #call-screen .call-main.is-cinema .cinema-source .btn {
     flex: 0 0 auto;
     gap: 0;
-    min-width: 30px;
-    padding: 4px 7px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 8px;
     border-radius: 8px;
     font-size: 0;
   }
 
   #call-screen .call-main.is-cinema .cinema-source .btn .icon {
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
   }
 
-  /* Окно каталога на телефоне: занимает почти весь экран. */
-  #call-screen .call-main.is-cinema .cinema-catalog {
+  /* Окно каталога на телефоне: во всю ширину и высоту экрана. Окно живёт
+     на верхнем уровне документа, поэтому префикс #call-screen не нужен. */
+  .cinema-catalog {
     padding: 8px;
+    align-items: stretch;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-window {
-    gap: 5px;
-    max-height: 92dvh;
+  .cinema-catalog-window {
+    gap: 6px;
+    width: 100%;
+    height: calc(100vh - 16px);
+    height: calc(100dvh - 16px);
+    max-height: 100%;
     padding: 8px;
     border-radius: 14px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-head .btn {
-    gap: 0;
-    min-width: 30px;
-    padding: 4px 7px;
-    border-radius: 8px;
-    font-size: 0;
+  .cinema-catalog-window.is-details,
+  .cinema-catalog-window.is-history {
+    height: auto;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-head .btn .icon {
-    width: 14px;
-    height: 14px;
+  .cinema-catalog-head {
+    flex-wrap: nowrap;
+    gap: 6px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-bar {
+  .cinema-catalog-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cinema-catalog-head-actions {
+    flex: 0 0 auto;
     flex-wrap: nowrap;
     gap: 4px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-bar .input {
-    height: 30px;
-    padding: 4px 8px;
-    font-size: 11px;
-  }
-
-  #call-screen .call-main.is-cinema .cinema-catalog-bar .btn {
-    flex: 0 0 auto;
+  .cinema-catalog-head .btn {
     gap: 0;
-    min-width: 30px;
-    padding: 4px 7px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 8px;
     border-radius: 8px;
     font-size: 0;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-bar .btn .icon {
-    width: 14px;
-    height: 14px;
+  .cinema-catalog-head .btn .icon {
+    width: 15px;
+    height: 15px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-catalog-grid {
+  .cinema-catalog-bar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .cinema-catalog-bar .input {
+    height: 34px;
+    min-width: 0;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .cinema-catalog-bar .btn {
+    flex: 0 0 auto;
+    gap: 0;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 0;
+  }
+
+  .cinema-catalog-bar .btn .icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  /* Чипы источников — одна горизонтально прокручиваемая строка. */
+  .cinema-catalog-chips {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .cinema-catalog-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cinema-chip {
+    flex: 0 0 auto;
+    padding: 5px 9px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .cinema-catalog-status {
+    flex: 0 0 auto;
+    font-size: 11px;
+  }
+
+  /* Сетка забирает всё оставшееся место и прокручивается сама. */
+  .cinema-catalog-grid {
+    flex: 1 1 auto;
+    min-height: 0;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 5px;
+    gap: 6px;
+    overflow-y: auto;
+    padding-bottom: 2px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-card {
+  .cinema-card {
     gap: 6px;
     padding: 5px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-card-poster {
-    width: 32px;
-    height: 44px;
+  .cinema-card-poster {
+    width: 38px;
+    height: 52px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-details-poster {
+  .cinema-details-poster {
     width: 52px;
     height: 74px;
+  }
+
+  .cinema-history-chip {
+    font-size: 11px;
   }
 
   /* Контейнер видео держит пропорции 16/9 и не выше трети экрана. */
@@ -9444,24 +9688,24 @@ body.is-cinema-solo .call-main.is-cinema {
 /* Перекрывает старые компактные override-блоки: на телефоне карточки остаются
    читаемыми — одна колонка, постер 64×96, название в две строки. */
 @media (max-width: 520px) {
-  #call-screen .call-main.is-cinema .cinema-catalog-grid {
+  .cinema-catalog-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 6px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-card {
-    height: 96px;
+  .cinema-card {
+    height: 76px;
     gap: 8px;
-    padding: 6px;
+    padding: 5px;
   }
 
-  #call-screen .call-main.is-cinema .cinema-card-poster {
-    width: 64px;
-    height: 96px;
+  .cinema-card-poster {
+    width: 44px;
+    height: 60px;
   }
 
   .cinema-catalog-chips {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
 
   .cinema-details-card {
@@ -9707,6 +9951,16 @@ body.is-cinema-solo .call-main.is-cinema {
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-muted);
+}
+
+.home-quick .hint[hidden] {
+  display: none;
+}
+
+/* На компьютере «Игры без комнаты» убраны: в блоке остаётся один «Кинозал»
+   во всю ширину. На смартфоне класс не ставится — там обе кнопки. */
+.home-quick.is-single {
+  grid-template-columns: 1fr;
 }
 
 body.is-guest-view .home-quick {
@@ -10684,10 +10938,14 @@ body.shell-android .home-quick .btn {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 10px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.26);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cinema-details[hidden],

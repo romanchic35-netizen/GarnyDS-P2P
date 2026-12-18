@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.3.1"
+APP_VERSION = "4.3.2"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -6539,11 +6539,14 @@ def create_app(
         source = str(body.get("source") or "").strip().lower()[:16]
         item_id = str(body.get("id") or "").strip()
         pick = str(body.get("pick") or "").strip()[:160]
+        quality = str(body.get("quality") or "").strip()[:32]
         if not source or not item_id:
             raise HTTPException(status_code=400, detail="Не выбран фильм для запуска")
         options = cinema_catalog_options()
         try:
-            data = await run_blocking(catalog.play, source, item_id, options, pick)
+            data = await run_blocking(
+                catalog.play, source, item_id, options, pick, quality
+            )
         except catalog.ProviderError as exc:
             log(f"кинозал: каталог {source} не отдал поток ({item_id}): {exc}")
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -6619,12 +6622,26 @@ def create_app(
             return "•" * len(text)
         return f"{text[:4]}…{text[-4:]}"
 
+    def cinema_catalog_key_visible(row: Dict[str, Any]) -> bool:
+        """Карточка источника в окне ключей: есть что настраивать (поле или гайд).
+
+        Rutube, VK Видео и HDVB работают сразу: у них нет ни ключа, ни
+        инструкций, поэтому в окне «Ключи источников» они не показываются.
+        """
+        if row.get("needsToken") or row.get("hasToken") or row.get("device"):
+            return True
+        hint = str(row.get("tokenHint") or "").strip()
+        help_url = str(row.get("helpUrl") or "").strip()
+        return bool(hint or help_url or row.get("guide"))
+
     def cinema_catalog_key_rows(catalog: Any, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Источники с гайдами и масками ключей — для окна «Ключи источников»."""
         keys = cinema_catalog_keys()
         rows: List[Dict[str, Any]] = []
         for row in catalog.sources(cfg):
             item = dict(row)
+            if not cinema_catalog_key_visible(item):
+                continue
             item["maskedKey"] = cinema_catalog_mask(keys.get(str(row.get("id")), ""))
             rows.append(item)
         return rows

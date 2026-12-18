@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 from ..errors import ProviderError
 from ..net import fetch_json
+from .common import TTLCache, digits, pick_height, quality_label
 
 SOURCE_ID = "vk"
 TITLE = "VK Видео"
@@ -50,6 +51,12 @@ STREAM_HEADERS = {"Referer": "https://vkvideo.ru/", "Origin": "https://vkvideo.r
 # Идентификатор каталога: «owner_id» + «_» + «video_id» (owner бывает < 0).
 ID_RE = re.compile(r"^-?\d{1,20}_\d{1,20}$")
 QUALITY_ORDER = ("mp4_1080", "mp4_720", "mp4_480", "mp4_360", "mp4_240", "mp4_144")
+# Ключи качества в ``files``: ``mp4_1080`` (веб), ``url1080`` (старый API) и
+# ``video_1080`` (приложение). Остальные поля (``hls``, ``dash_*``) — не разрешения.
+QUALITY_KEY_RE = re.compile(r"^(?:mp4_|url|video_)(\d{3,4})$")
+# Ссылки ``video.get`` живут двое суток, но зависят от IP: держим их пять минут,
+# чтобы карточка фильма (варианты) и запуск плеера не запрашивали их дважды.
+_VIDEO_CACHE = TTLCache(ttl=300.0, limit=64)
 MIN_DURATION = 2400
 SKIP_WORDS = (
     "трейлер",
@@ -143,6 +150,30 @@ def _stream_from_files(files: Any) -> Tuple[str, str]:
         if url.startswith(("http://", "https://")):
             return url, "hls"
     return "", ""
+
+
+def _quality_urls(files: Any) -> List[Tuple[int, str]]:
+    """mp4-потоки VK по разрешениям: ``[(1080, url), ...]`` от большего к меньшему.
+
+    VK кладёт в ``files`` отдельные ссылки на каждое разрешение
+    (``mp4_1080``, ``mp4_720``…), поэтому качество выбирается без HLS.
+    """
+    if not isinstance(files, dict):
+        return []
+    found: Dict[int, str] = {}
+    for key, value in files.items():
+        match = QUALITY_KEY_RE.match(str(key or "").strip().lower())
+        if not match:
+            continue
+        if isinstance(value, dict):
+            value = value.get("url")
+        url = str(value or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        height = digits(match.group(1), 0)
+        if height > 0 and height not in found:
+            found[height] = url
+    return sorted(found.items(), key=lambda row: -row[0])
 
 
 def _poster(video: Dict[str, Any]) -> str:
@@ -297,11 +328,12 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     return items
 
 
-def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any]:
-    """Свежие ссылки на поток по идентификатору ролика (``video.get``)."""
-    ident = str(item_id or "").strip()
-    if not ID_RE.match(ident):
-        raise ProviderError("Некорректный идентификатор видео VK")
+def _video(ident: str, options: Dict[str, Any]) -> Dict[str, Any]:
+    """Объект video из ``video.get`` (кэш 5 минут): свежие ссылки по id."""
+    cache_key = f"{str(options.get('vk_client_id') or CLIENT_ID)}|{ident}"
+    cached = _VIDEO_CACHE.get(cache_key)
+    if isinstance(cached, dict):
+        return cached
     form = urlencode({"videos": ident, "access_token": _TOKENS.token(options)}).encode(
         "utf-8"
     )
@@ -319,7 +351,66 @@ def play(item_id: str, options: Dict[str, Any], pick: str = "") -> Dict[str, Any
     video = items[0] if isinstance(items, list) and items else None
     if not isinstance(video, dict):
         raise ProviderError("VK Видео не отдал видео: удалено или закрыто")
-    stream, kind = _stream_from_files(video.get("files"))
+    _VIDEO_CACHE.put(cache_key, video)
+    return video
+
+
+def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Разрешения VK из ``files``: по варианту на каждое ``mp4_<качество>``.
+
+    Если VK отдал один поток (или только HLS), выбора нет — список пустой,
+    и интерфейс не показывает селектор качества.
+    """
+    ident = str(item_id or "").strip()
+    if not ID_RE.match(ident):
+        raise ProviderError("Некорректный идентификатор видео VK")
+    streams = _quality_urls(_video(ident, options).get("files"))
+    if len(streams) < 2:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for height, _link in streams:
+        label = quality_label(height)
+        if not label:
+            continue
+        rows.append(
+            {
+                "pick": f"q:{height}",
+                "voice": "",
+                "season": 0,
+                "episode": 0,
+                "quality": label,
+                "kind": "video",
+            }
+        )
+    return rows if len(rows) >= 2 else []
+
+
+def play(
+    item_id: str, options: Dict[str, Any], pick: str = "", quality: str = ""
+) -> Dict[str, Any]:
+    """Свежие ссылки на поток по идентификатору ролика (``video.get``).
+
+    Выбранное разрешение (``q:720`` / «720p») отдаёт mp4 этого качества;
+    пустой выбор — лучший поток, как раньше.
+    """
+    ident = str(item_id or "").strip()
+    if not ID_RE.match(ident):
+        raise ProviderError("Некорректный идентификатор видео VK")
+    video = _video(ident, options)
+    files = video.get("files")
+    height = pick_height(pick, quality)
+    stream, kind = "", ""
+    if height > 0:
+        streams = _quality_urls(files)
+        if streams:
+            found = next((link for value, link in streams if value == height), "")
+            if not found:
+                # Выбранного разрешения нет — берём ближайшее не выше запрошенного.
+                below = [row for row in streams if row[0] <= height]
+                found = (below[0] if below else streams[0])[1]
+            stream, kind = found, "video"
+    if not stream:
+        stream, kind = _stream_from_files(files)
     if not stream:
         raise ProviderError("VK Видео не отдал поток (нужен вход в аккаунт)")
     return {

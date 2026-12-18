@@ -54,13 +54,17 @@ class GarnyApp : Application() {
     /**
      * Распаковывает assets/static во внутреннюю память: Starlette отдаёт файлы
      * интерфейса с диска (`FileResponse`), а из APK их читать нельзя.
-     * Повторно копирует только при смене версии приложения.
+     * Повторно копирует при смене версии или после переустановки приложения:
+     * даже с тем же номером версии меняется время обновления пакета, иначе
+     * пересобранный APK оставил бы на телефоне старый интерфейс.
      */
+    @Suppress("DEPRECATION")
     private fun extractStatic(): File {
         val target = File(filesDir, "static")
         val stamp = File(target, ".version")
         val version = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "${info.versionName ?: ""}@${info.lastUpdateTime}"
         } catch (error: Exception) {
             ""
         }
