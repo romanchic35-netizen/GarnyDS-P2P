@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "4.3.2"
-EXPECTED_CODE = 4302
+EXPECTED_VERSION = "4.3.3"
+EXPECTED_CODE = 4303
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.
@@ -353,10 +353,19 @@ def check_project() -> None:
         all(name in gradle for name in ("fastapi==", "pydantic==", "uvicorn==", "wsproto==")),
     )
     report(
-        "build.gradle.kts: копирование app/*.py и статики",
+        "build.gradle.kts: копирование app/*.py, пакета cinema_aggregator и статики",
         "syncPythonSources" in gradle
         and "syncStaticAssets" in gradle
-        and 'include("*.py")' in gradle,
+        and 'include("*.py")' in gradle
+        and 'include("cinema_aggregator/**/*.py")' in gradle,
+    )
+    report(
+        "пакет cinema_aggregator: есть __init__.py",
+        (APP / "cinema_aggregator" / "__init__.py").is_file(),
+    )
+    report(
+        "пакет cinema_aggregator.providers: есть __init__.py",
+        (APP / "cinema_aggregator" / "providers" / "__init__.py").is_file(),
     )
     report(
         "build.gradle.kts: копирование подключено к задачам упаковки",
@@ -528,6 +537,7 @@ def check_apk() -> None:
             )
             try:
                 with zipfile.ZipFile(io.BytesIO(packed)) as imy:
+                    paths = {name.replace("\\", "/") for name in imy.namelist()}
                     modules = {Path(name).name for name in imy.namelist()}
             except zipfile.BadZipFile:
                 report("APK: app.imy — корректный архив Python", False)
@@ -539,6 +549,21 @@ def check_apk() -> None:
             report(
                 "APK: в app.imy есть оболочка APK",
                 "garnyds_android.pyc" in modules,
+            )
+            # Пакет каталога лежит подкаталогами: без него на смартфоне
+            # «Кинозал» отвечал «No module named 'cinema_aggregator'».
+            catalog_packed = {
+                name
+                for name in (
+                    "cinema_aggregator/__init__.pyc",
+                    "cinema_aggregator/net.pyc",
+                    "cinema_aggregator/service.pyc",
+                    "cinema_aggregator/providers/__init__.pyc",
+                )
+            }
+            report(
+                "APK: в app.imy есть пакет cinema_aggregator",
+                catalog_packed <= paths,
             )
     except OSError as exc:  # noqa: BLE001
         report(f"APK: не читается ({exc})", False)

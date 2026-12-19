@@ -12,8 +12,8 @@ android {
         applicationId = "com.garnyds.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4302
-        versionName = "4.3.2"
+        versionCode = 4303
+        versionName = "4.3.3"
 
         // Python-интерпретатор — нативная часть: реальные телефоны (arm64) и
         // эмуляторы на x86_64.
@@ -80,14 +80,21 @@ chaquopy {
 }
 
 /**
- * Копирует Python-модули приложения (все файлы .py из ../app) и оболочку APK в
- * один каталог: Chaquopy упаковывает его содержимое в assets/chaquopy и
- * добавляет в sys.path, поэтому `import main` и `import games` работают как на
- * настольной версии.
+ * Копирует Python-модули приложения (файлы .py из ../app и подпакеты вроде
+ * cinema_aggregator) и оболочку APK в один каталог: Chaquopy упаковывает его
+ * содержимое в assets/chaquopy и добавляет в sys.path, поэтому `import main`,
+ * `import games` и `import cinema_aggregator` работают как на настольной версии.
+ *
+ * `include("*.py")` не рекурсивный: без отдельного шаблона на подкаталоги
+ * пакет cinema_aggregator (и providers внутри него) в APK не попадал, и на
+ * смартфоне каталог отвечал «No module named 'cinema_aggregator'».
  */
 val syncPythonSources = tasks.register<Copy>("syncPythonSources") {
     from(rootProject.file("../app")) {
         include("*.py")
+        include("cinema_aggregator/**/*.py")
+        exclude("**/__pycache__/**")
+        exclude("**/*.pyc")
     }
     from(layout.projectDirectory.dir("src/main/python_shell")) {
         include("*.py")

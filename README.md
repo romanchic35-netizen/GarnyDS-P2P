@@ -113,10 +113,12 @@
   кнопку «Получить код»: сервер получает от площадки пару код/токен, вы
   вводите код на сайте площадки (например, `filmix.my/consoles`) и
   сохраняете токен.
-- Filmix работает через мобильный шлюз: зеркала `filmixapp.cyou`,
-  `filmixapp.vip`, `filmixapp.me`, `fxapp.biz` перебираются по очереди
+- Filmix работает через мобильный шлюз: зеркала `fxapp.biz`, `filmixapp.cyou`,
+  `filmixapp.vip`, `filmixapp.me` перебираются по очереди
   (своё зеркало можно задать в `cinema_catalog.filmix_api`), живой домен
-  запоминается на 10 минут, запросы идут с User-Agent приложения. Поиск и
+  запоминается на 10 минут, а ответ `{"status": "error"}` живым не считается
+  и уводит запрос к следующему зеркалу; запросы идут с User-Agent приложения.
+  Поиск и
   карточка доступны без токена, а ссылки на поток шлюз отдаёт только
   авторизованному приложению — без токена «Кинозал» честно скажет: «Filmix:
   нужен токен — нажмите «Получить код»», а не «фильм недоступен». Токен
@@ -189,7 +191,7 @@ python app\main.py --server-only --port 8000
 
 Полноценный установщик для Windows собирает `tools\build_installer.ps1`
 (Inno Setup 7, оформление в фирменных цветах приложения):
-`dist\GarnyDS-4.3.2-setup.exe`. Скрипт сам скачивает компилятор Inno Setup в
+`dist\GarnyDS-4.3.3-setup.exe`. Скрипт сам скачивает компилятор Inno Setup в
 `%LOCALAPPDATA%\GarnyDS-Build` (права администратора для этого не нужны),
 перерисовывает картинки мастера (`tools\make_installer_assets.py`) и берёт
 версию из `APP_VERSION`. Проверка готового файла — `python
@@ -225,8 +227,8 @@ GarnyDS, заменяет файлы и возвращает программу 
 Посмотреть мастер, не устанавливая программу и не подтверждая UAC:
 
 ```powershell
-& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.3.2 /DLowPriv tools\installer.iss
-# dist\GarnyDS-4.3.2-setup-preview.exe
+& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.3.3 /DLowPriv tools\installer.iss
+# dist\GarnyDS-4.3.3-setup-preview.exe
 ```
 
 Иконка окна, `.exe` и favicon собираются из `app\bear_*.png` скриптом
@@ -242,11 +244,11 @@ GarnyDS, заменяет файлы и возвращает программу 
 # один раз: JDK 17, Android SDK (platform 35), Gradle 8.11.1
 powershell -ExecutionPolicy Bypass -File tools\android_setup.ps1
 
-# сборка: dist\GarnyDS-4.3.2-android.apk
+# сборка: dist\GarnyDS-4.3.3-android.apk
 powershell -ExecutionPolicy Bypass -File tools\build_android.ps1
 ```
 
-Установка на телефон: `adb install -r "dist\GarnyDS-4.3.2-android.apk"` или
+Установка на телефон: `adb install -r "dist\GarnyDS-4.3.3-android.apk"` или
 перенос файла вручную. На смартфоне интерфейс открывается в мобильной
 раскладке: остаются комнаты, игры (в том числе «Игры без комнаты»), чат,
 передача файлов из памяти телефона и ссылка на видео в кинозале. Виртуальная
@@ -293,7 +295,7 @@ LAN, демонстрация экрана, выбор файлов с диск�
 статики, очистка профиля WebView2), `exe_version_check.py` (содержимое сборки
 `dist\GarnyDS`: версия, статика, PYZ, отсутствие headscale) и
 `installer_check.py` (версия и оформление
-`dist\GarnyDS-4.3.2-setup.exe`: картинки мастера, фон для светлой и тёмной
+`dist\GarnyDS-4.3.3-setup.exe`: картинки мастера, фон для светлой и тёмной
 темы, фирменные цвета). Точечные проверки: `cinema_check.py` и
 `cinema_exe_check.py` (прокси потоков «Кинозала», заголовки и сборка),
 `files_room_check.py` (передача файлов через комнату),

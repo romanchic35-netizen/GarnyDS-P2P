@@ -7030,24 +7030,18 @@
     }
     // Метраж — только индикатор активности: 60 кадров в секунду ему не нужны, а
     // каждый кадр читает все анализаторы. Считаем ~12 раз в секунду и молчим,
-    // когда окно скрыто или включён режим экономии.
+    // когда окно скрыто или включён режим экономии. Таймер, а не
+    // requestAnimationFrame: на телефоне кадровый цикл будил композитор
+    // WebView каждый кадр весь звонок.
     const METER_FRAME_MS = 80;
-    let last = 0;
-    const tick = (now) => {
-      state.meterTimer = window.requestAnimationFrame(tick);
+    const tick = () => {
       if (state.analysers.size === 0) {
-        window.cancelAnimationFrame(state.meterTimer);
-        state.meterTimer = 0;
+        stopMeterLoop();
         return;
       }
       if (document.hidden || state.perf.active) {
         return;
       }
-      const stamp = typeof now === "number" ? now : Date.now();
-      if (stamp - last < METER_FRAME_MS) {
-        return;
-      }
-      last = stamp;
       state.analysers.forEach((entry, key) => {
         let level = 0;
         try {
@@ -7064,7 +7058,15 @@
         applyMeterLevel(key, level);
       });
     };
-    state.meterTimer = window.requestAnimationFrame(tick);
+    state.meterTimer = window.setInterval(tick, METER_FRAME_MS);
+  }
+
+  // Останавливает опрос анализаторов микрофона/собеседников.
+  function stopMeterLoop() {
+    if (state.meterTimer) {
+      window.clearInterval(state.meterTimer);
+      state.meterTimer = 0;
+    }
   }
 
   function applyMeterLevel(key, level) {
@@ -13607,16 +13609,17 @@
     }
   }
 
-  // Система и движок WebView иногда возвращают разговорный динамик уже после
-  // входа в разговорный режим, поэтому несколько раз подтверждаем выбор.
+  // Нативная оболочка сама повторяет выбор маршрута после старта звонка
+  // (и сама ограничивает число поправок, чтобы телефон не подтормаживал от
+  // постоянного переключения звука). Интерфейсу остаётся один поздний опрос:
+  // он приводит кнопку к фактическому маршруту (например, наушникам).
   function scheduleAndroidAudioRoute() {
     cancelAndroidAudioRoute();
-    state.audioRouteTimers = [400, 900, 1800].map((delay) =>
+    state.audioRouteTimers = [900].map((delay) =>
       window.setTimeout(() => {
         if (!state.inCall) {
           return;
         }
-        applyAndroidAudioRoute(state.audioRouteWanted !== "earpiece");
         syncAudioRouteFromBridge();
       }, delay)
     );
@@ -21939,13 +21942,10 @@
     updateLocalCard();
     sendMediaState();
   }
-  // Полная остановка «рисующих» подсистем: метраж на кадре анимации и
+  // Полная остановка «рисующих» подсистем: опрос индикаторов активности и
   // полноэкранный canvas фейерверка. Всё это возвращается само при выключении.
   function perfStopEffects() {
-    if (state.meterTimer) {
-      window.cancelAnimationFrame(state.meterTimer);
-      state.meterTimer = 0;
-    }
+    stopMeterLoop();
     if (ui.fxCanvas) {
       ui.fxCanvas.classList.remove("is-active");
       try {

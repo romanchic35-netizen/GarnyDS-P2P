@@ -14,7 +14,10 @@
 
 Домены шлюза регулярно меняются, поэтому запросы перебирают зеркала
 (``filmix_api`` из настроек → ``API_DEFAULT`` → ``API_FALLBACK``) и запоминают
-живое на 10 минут. Все запросы идут с User-Agent мобильного приложения.
+живое на 10 минут. Ответ ``{"status": "error"}`` неудачного зеркала живым не
+считается: перебор идёт к следующему домену (иначе код активации не выдавался
+бы, пока первое зеркало отказывает). Все запросы идут с User-Agent
+мобильного приложения.
 
 Поиск и карточка работают без токена, а ссылки на поток (``player_links``)
 шлюз отдаёт только авторизованному приложению: без токена списки пустые.
@@ -45,8 +48,11 @@ GUIDE = (
     "Без токена Filmix показывает карточки, но ссылки на поток не отдаёт.",
 )
 
-API_DEFAULT = "http://filmixapp.cyou"
-API_FALLBACK = ("http://filmixapp.vip", "http://filmixapp.me", "http://fxapp.biz")
+# Первым идёт то зеркало, которое реально выдаёт код активации; остальные —
+# запасные: filmixapp.cyou отвечает «status: error», filmixapp.me не резолвится,
+# filmixapp.vip периодически молчит.
+API_DEFAULT = "http://fxapp.biz"
+API_FALLBACK = ("http://filmixapp.cyou", "http://filmixapp.vip", "http://filmixapp.me")
 FXTV_LIST = "https://api.filmix.tv/api-fx/list"
 FXTV_UA = (
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 "
@@ -120,13 +126,29 @@ def _app_args(token: str) -> str:
     )
 
 
+def _gateway_error(data: Any) -> str:
+    """Текст отказа шлюза: ``{"status": "error", "message": ...}``.
+
+    Пустая строка — ответ успешный. Такое зеркало не считается живым: иначе
+    первое отказавшее зеркало (``filmixapp.cyou``) на 10 минут закрывало бы
+    дорогу к рабочему (``fxapp.biz``) и код активации не выдавался бы.
+    """
+    if not isinstance(data, dict):
+        return ""
+    status = str(data.get("status") or "").strip().lower()
+    if status != "error":
+        return ""
+    return str(data.get("message") or "").strip() or "шлюз вернул ошибку"
+
+
 def _gateway(
     path: str, options: Any, *, timeout: float = 12.0, what: str = "Filmix"
 ) -> Tuple[Any, str]:
     """GET к шлюзу Filmix с перебором зеркал: ``(ответ, ответивший домен)``.
 
     Живой домен из кэша пробуется первым, остальные — по порядку списка.
-    Сетевая ошибка или HTTP-код не 200 уводят запрос к следующему зеркалу.
+    Сетевая ошибка, HTTP-код не 200 и ответ ``status: error`` уводят запрос к
+    следующему зеркалу.
     """
     hosts = _hosts(options)
     cached = _LIVE_HOST.get(_host_key(options))
@@ -140,6 +162,10 @@ def _gateway(
             )
         except ProviderError as exc:
             error = exc
+            continue
+        failed = _gateway_error(data)
+        if failed:
+            error = ProviderError(f"{what}: {failed}")
             continue
         _LIVE_HOST.put(_host_key(options), host)
         return data, host

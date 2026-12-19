@@ -39,7 +39,7 @@ ONEDIR_EXE = APP_DIR / "GarnyDS.exe"
 ONEFILE_EXE = DIST / "GarnyDS.exe"
 OUT = ROOT / "tools" / "exe_version_report.txt"
 
-EXPECTED_VERSION = "4.3.2"
+EXPECTED_VERSION = "4.3.3"
 PREV_VERSION = "4.3.1"
 PREV_VERSION2 = "4.2.3"
 OLD_VERSION = "3.6.0"

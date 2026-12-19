@@ -538,6 +538,69 @@ def filmix_checks() -> None:
         "%s вызова: %s" % (len(calls), alive),
     )
 
+    error_calls: List[str] = []
+
+    def fake_error_json(
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+        what: str = "источник",
+    ) -> Any:
+        error_calls.append(url)
+        if url.startswith(filmix_provider.API_DEFAULT):
+            return {
+                "status": "error",
+                "message": "Не удалось получить код. Попробуйте снова через минутку!",
+            }
+        return {"status": "ok", "code": "c0de", "user_code": "EBM2"}
+
+    filmix_provider.get_json = fake_error_json
+    filmix_provider._LIVE_HOST.clear()
+    try:
+        err_data, err_host = filmix_provider._gateway(
+            "/api/v2/token_request?x=1", {}, timeout=1
+        )
+        err_live = filmix_provider._LIVE_HOST.get(filmix_provider._host_key({}))
+    finally:
+        filmix_provider.get_json = original_get_json
+        filmix_provider._LIVE_HOST.clear()
+    check(
+        "Filmix: ответ status=error не считается живым — код берётся с другого зеркала",
+        isinstance(err_data, dict)
+        and err_data.get("user_code") == "EBM2"
+        and err_host == filmix_provider.API_FALLBACK[0]
+        and err_live == err_host
+        and error_calls[0].startswith(filmix_provider.API_DEFAULT)
+        and len(error_calls) == 2,
+        err_host,
+    )
+
+    def fake_all_error(
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+        what: str = "источник",
+    ) -> Any:
+        return {"status": "error", "message": "Не удалось получить код (мок)"}
+
+    filmix_provider.get_json = fake_all_error
+    filmix_provider._LIVE_HOST.clear()
+    all_error_text = ""
+    try:
+        filmix_provider.device_code({})
+    except ProviderError as exc:
+        all_error_text = str(exc)
+    finally:
+        filmix_provider.get_json = original_get_json
+        filmix_provider._LIVE_HOST.clear()
+    check(
+        "Filmix: если все зеркала вернули status=error, ошибка объясняет причину",
+        "Не удалось получить код (мок)" in all_error_text,
+        all_error_text[:72],
+    )
+
     no_token = str(filmix_provider._no_links_error({}))
     with_token = str(filmix_provider._no_links_error({"keys": {"filmix": "t"}}))
     check(
