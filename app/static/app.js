@@ -9509,6 +9509,15 @@
     return value;
   }
 
+  // Перекодирование (ffmpeg) запускает тот компьютер, где лежит фильм, а не
+  // сервер, на котором открыта страница. Хост играет поток со своего адреса,
+  // зритель — через свой /api/media/proxy, который тянет поток у сервера
+  // комнаты: иначе запрос /api/cinema/stream ушёл бы на сервер зрителя, где
+  // файла нет (ответ 404, «network=3», бесконечные повторы).
+  function cinemaStreamOwnServer() {
+    return !state.roomBase || isSameOriginUrl(roomUrl("/"));
+  }
+
   function setCinemaStatus(text) {
     if (ui.cinemaStatus) {
       ui.cinemaStatus.textContent = text || "";
@@ -9522,6 +9531,12 @@
     const title = String((state.cinemaSource && state.cinemaSource.title) || "");
     if (state.cinemaTranscode && state.cinemaTranscode.active) {
       if (code === 4) {
+        if (!cinemaStreamOwnServer()) {
+          return (
+            "Хост комнаты не смог отдать поток: проверьте, что фильм лежит на " +
+            "его компьютере, а ffmpeg.exe — в папке программы."
+          );
+        }
         return (
           "Сервер не смог отдать поток: проверьте, что фильм лежит на этом " +
           "компьютере, а ffmpeg.exe — в папке программы."
@@ -9919,11 +9934,13 @@
     const fileId = String((source && source.fileId) || "");
     const offset = Math.max(0, Number(time) || 0);
     const key = String(sid || "");
-    return (
+    const path =
       `/api/cinema/stream?fileId=${encodeURIComponent(fileId)}` +
       `&start=${encodeURIComponent(offset.toFixed(1))}` +
-      `&sid=${encodeURIComponent(key)}`
-    );
+      `&sid=${encodeURIComponent(key)}`;
+    // Адрес всегда от сервера комнаты: ffmpeg запускается там, где лежит файл.
+    // У зрителя cinemaPlayableUrl обернёт чужой адрес в свой /api/media/proxy.
+    return cinemaPlayableUrl(roomUrl(path));
   }
 
   // Общее время фильма: транскод начинается с нуля, а реальная позиция
@@ -9984,7 +10001,9 @@
   function stopCinemaTranscode(keepalive) {
     const info = state.cinemaTranscode;
     const sid = String((info && info.sid) || "");
-    if (sid) {
+    // Гасим ffmpeg только на своём сервере: у зрителя поток перекодирует
+    // компьютер хоста, и его процесс останавливать отсюда нельзя.
+    if (sid && cinemaStreamOwnServer()) {
       try {
         fetch("/api/cinema/stream/stop", {
           method: "POST",
@@ -12530,15 +12549,18 @@
     }
     try {
       const payload = await cinemaKeysDevice(source, "code", "");
-      if (payload.value) {
+      if (payload.value && !payload.userCode) {
         state.cinemaKeysPending = null;
         state.cinemaKeysBusy = false;
         return cinemaKeysSave(source, String(payload.value));
       }
+      // Filmix отдаёт вместе с кодом уже рабочий токен: код показываем, а
+      // сохраняем токен только по кнопке — иначе код активации промелькнёт.
       state.cinemaKeysPending = {
         source: String(source),
         userCode: String(payload.userCode || ""),
         code: String(payload.code || ""),
+        value: String(payload.value || ""),
         instruction: String(payload.instruction || ""),
       };
       // Статус меняем до перерисовки и держим busy: cinemaKeysRender не должен
@@ -12567,6 +12589,23 @@
       showToast(`Код не получен: ${detail}`);
       return false;
     }
+  }
+
+  // Filmix: токен получен вместе с кодом — сохраняем его по кнопке.
+  async function cinemaKeysSavePending(source) {
+    const pending = state.cinemaKeysPending;
+    const token =
+      pending && pending.source === source ? String(pending.value || "").trim() : "";
+    if (!token) {
+      return false;
+    }
+    state.cinemaKeysPending = null;
+    const saved = await cinemaKeysSave(source, token);
+    if (!saved) {
+      state.cinemaKeysPending = pending;
+      cinemaKeysRender();
+    }
+    return saved;
   }
 
   async function cinemaKeysCheckCode(source) {
@@ -12729,13 +12768,20 @@
           pending.instruction ||
           t(`Введите код ${pending.userCode} на сайте источника`);
         codeRow.appendChild(text);
+        // Источники, которые отдают токен вместе с кодом (Filmix), сохраняют
+        // его кнопкой; остальные (KinoPub) ждут подтверждения активации.
+        const pendingToken = String(pending.value || "").trim();
         const check = document.createElement("button");
         check.type = "button";
         check.className = "btn primary tiny";
-        check.dataset.role = "device-check";
-        check.textContent = t("Проверить активацию");
+        check.dataset.role = pendingToken ? "device-save" : "device-check";
+        check.textContent = pendingToken ? t("Сохранить") : t("Проверить активацию");
         check.addEventListener("click", () => {
-          cinemaKeysCheckCode(sourceId);
+          if (pendingToken) {
+            cinemaKeysSavePending(sourceId);
+          } else {
+            cinemaKeysCheckCode(sourceId);
+          }
         });
         codeRow.appendChild(check);
         card.appendChild(codeRow);

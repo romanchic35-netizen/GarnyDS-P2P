@@ -724,6 +724,210 @@ def filmix_checks() -> None:
         and all("480p" not in line for line in filmix_provider.GUIDE)
         and any("токен" in line.lower() for line in filmix_provider.GUIDE),
     )
+    dense = filmix_provider._movie_qualities(
+        {
+            "link": "https://filmix.my/file_[1080,720,480].mp4",
+            "qualities": [1080, 720, 480],
+        }
+    )
+    sparse = filmix_provider._movie_qualities(
+        {
+            "link": (
+                "https://nl101.example/s/hash/hevc/"
+                "Dune_[2160,,,,,].mp4?vs4-origin"
+            )
+        }
+    )
+    low = filmix_provider._movie_qualities(
+        {"link": "https://chache08.example/s/hash/film/Film_[,,,,480,360].mp4"}
+    )
+    series = filmix_provider._episode_qualities({"qualities": "1080 480 720"})
+    check(
+        "Filmix: маска качества разреженная, строка qualities сериала разбирается",
+        dense == [1080, 720, 480]
+        and sparse == [2160]
+        and low == [480, 360]
+        and series == [1080, 720, 480],
+        "%s | %s | %s | %s" % (dense, sparse, low, series),
+    )
+    dune_links = {
+        "movie": [
+            {
+                "translation": "Дубляж",
+                "link": (
+                    "https://nl101.example/s/hash/hevc/"
+                    "Dune_[2160,,,,,].mp4?vs4-origin"
+                ),
+                "qualities": [2160],
+            }
+        ]
+    }
+    chain = filmix_provider._candidates([2160], 720)
+    dune_url = filmix_provider._movie_url(dune_links, "m:0:0", 720, 0)
+    check(
+        "Filmix: маска [2160] не оставляет без потока — перебор даёт 720p",
+        dune_url.endswith("_720.mp4?vs4-origin")
+        and chain[:3] == [720, 480, 360]
+        and 2160 not in chain[:3],
+        "%s → %s" % (chain[:4], dune_url.rsplit("/", 1)[-1]),
+    )
+    abuse_links = {
+        "movie": [
+            {
+                "translation": "Заблокировано правообладателем!",
+                "link": "https://chache08.example/s/hash/film/abuse_[,,,,480,].mp4",
+            }
+        ]
+    }
+    abuse_error = ""
+    try:
+        filmix_provider._movie_url(abuse_links, "m:0:0", 720, 0)
+    except ProviderError as exc:
+        abuse_error = str(exc)
+    check(
+        "Filmix: заглушка abuse_[,,,,480,].mp4 не считается озвучкой",
+        filmix_provider._movie_rows(abuse_links) == []
+        and "заблокирован" in abuse_error.lower(),
+        abuse_error or "ошибок нет",
+    )
+    plain = "https://chache08.example/s/hash/HEVC/Dune_720.mp4"
+    hls_source = "https://chache08.example/s/hash/film/Dune_720.mp4"
+    check(
+        "Filmix: по умолчанию поток mp4, HLS — только по флагу filmix_hls",
+        filmix_provider._to_hls(plain, {}) == plain
+        and filmix_provider._to_hls(hls_source, {}) == hls_source
+        and filmix_provider._to_hls(hls_source, {"filmix_hls": False}) == hls_source
+        and filmix_provider._to_hls(plain, {"filmix_hls": True}) == plain
+        and filmix_provider._to_hls(hls_source, {"filmix_hls": True})
+        == (
+            "https://chache08.example/hls/film/Dune_720.mp4/"
+            "index.m3u8?hash=hash"
+        ),
+        filmix_provider._to_hls(hls_source, {}).rsplit("/", 1)[-1],
+    )
+    original_size = filmix_provider._stream_size
+    filmix_provider._stream_size = (
+        lambda url: 10_871_558 if "_1080" in url else 729_935_706
+    )
+    try:
+        alive = filmix_provider._first_alive(
+            [
+                "https://chache08.example/s/hash/film/Dune_1080.mp4",
+                "https://chache08.example/s/hash/film/Dune_720.mp4",
+            ]
+        )
+    finally:
+        filmix_provider._stream_size = original_size
+    check(
+        "Filmix: 10-мегабайтная заглушка CDN пропускается, берётся живой файл",
+        alive.endswith("_720.mp4"),
+        alive.rsplit("/", 1)[-1],
+    )
+    token_calls: List[str] = []
+
+    def fake_token_gateway(path: str, options: Any, **kwargs: Any) -> Any:
+        token_calls.append(path)
+        return (
+            {"status": "ok", "code": "auto-token-32", "user_code": "RLF6"},
+            filmix_provider.API_DEFAULT,
+        )
+
+    original_gateway = filmix_provider._gateway
+    filmix_provider._gateway = fake_token_gateway
+    filmix_provider._TOKEN_CACHE.clear()
+    try:
+        first_token = filmix_provider._effective_token({})
+        second_token = filmix_provider._effective_token({})
+        own_token = filmix_provider._effective_token({"keys": {"filmix": "my-key"}})
+        max_plain = filmix_provider._max_quality({})
+        max_pro = filmix_provider._max_quality({"filmix_pro": True})
+    finally:
+        filmix_provider._gateway = original_gateway
+        filmix_provider._TOKEN_CACHE.clear()
+    check(
+        "Filmix: без ключа берётся бесплатный авто-токен (один запрос, кэш 80 минут)",
+        first_token == "auto-token-32"
+        and second_token == "auto-token-32"
+        and own_token == "my-key"
+        and len(token_calls) == 1
+        and max_plain == 720
+        and max_pro == 2160,
+        "запросов: %s, потолок: %s" % (len(token_calls), max_plain),
+    )
+
+    link_calls: List[str] = []
+
+    def fake_links_gateway(path: str, options: Any, **kwargs: Any) -> Any:
+        link_calls.append(path)
+        if "token_request" in path:
+            return (
+                {
+                    "status": "ok",
+                    "code": "tok-%d" % len(link_calls),
+                    "user_code": "SW2Y",
+                },
+                filmix_provider.API_DEFAULT,
+            )
+        if "/post/111?" in path:
+            return (
+                {
+                    "status": "ok",
+                    "player_links": {
+                        "movie": [
+                            {
+                                "translation": "Дубляж",
+                                "link": (
+                                    "https://chache08.example/s/hash/film/"
+                                    "Film_[,,,,480,].mp4"
+                                ),
+                            }
+                        ]
+                    },
+                },
+                filmix_provider.API_DEFAULT,
+            )
+        return (
+            {
+                "status": "ok",
+                "player_links": {"movie": [], "playlist": [], "trailer": []},
+            },
+            filmix_provider.API_DEFAULT,
+        )
+
+    filmix_provider._gateway = fake_links_gateway
+    filmix_provider._TOKEN_CACHE.clear()
+    filmix_provider._POST_CACHE.clear()
+    filmix_provider._EMPTY_CACHE.clear()
+    filmix_provider._RETRY_CACHE.clear()
+    try:
+        filled = filmix_provider._links("111", {})
+        before_repeat = len(link_calls)
+        again = filmix_provider._links("111", {})
+        filmix_provider._links("222", {})
+        after_empty = len(link_calls)
+        filmix_provider._links("333", {})
+        after_retry_window = len(link_calls)
+    finally:
+        filmix_provider._gateway = original_gateway
+        filmix_provider._TOKEN_CACHE.clear()
+        filmix_provider._POST_CACHE.clear()
+        filmix_provider._EMPTY_CACHE.clear()
+        filmix_provider._RETRY_CACHE.clear()
+    token_requests = [path for path in link_calls if "token_request" in path]
+    posts_111 = [path for path in link_calls if "/post/111?" in path]
+    posts_222 = [path for path in link_calls if "/post/222?" in path]
+    check(
+        "Filmix: без ключа поток берётся по авто-токену, пустой ответ — один перевыпуск",
+        bool(filmix_provider._movie_rows(filled.get("links") or {}))
+        and again == filled
+        and before_repeat == 2
+        and len(posts_111) == 1
+        and len(token_requests) == 2
+        and len(posts_222) == 2
+        and after_empty == 5
+        and after_retry_window == 6,
+        "вызовов: %s, токенов: %s" % (len(link_calls), len(token_requests)),
+    )
     check(
         "афиши: домен filmixapp.me разрешён",
         poster_allowed("https://thumbs.filmixapp.me/i/1.jpg") is True,

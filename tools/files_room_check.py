@@ -632,11 +632,16 @@ async def ws_flow(
         and headers.get("x-garnyds-relay") != "ws",
     )
     # Убираем копию, иначе проверка «на диск хоста не записано байт» провалится.
-    try:
-        copy_entry = host_registry.get(tunnel_entry["id"]) or {}
-        Path(str(copy_entry.get("path") or "")).unlink(missing_ok=True)
-    except OSError:
-        pass
+    # Windows освобождает файл после закрытия ответа не сразу, поэтому пробуем
+    # удалить несколько раз с короткой паузой.
+    copy_entry = host_registry.get(tunnel_entry["id"]) or {}
+    copy_file = Path(str(copy_entry.get("path") or ""))
+    for attempt in range(8):
+        try:
+            copy_file.unlink(missing_ok=True)
+            break
+        except OSError:
+            time.sleep(0.25)
 
     await guest.send(json.dumps({
         "type": "cinema_load",
@@ -792,8 +797,11 @@ def run_checks() -> None:
         )
         after = disk_snapshot()
         added = sorted(set(after) - set(before))
+        names = ", ".join(Path(item).name for item in added[:3])
         report(
-            f"на диск хоста не записано байт (новых файлов: {len(added)})",
+            f"на диск хоста не записано байт (новых файлов: {len(added)}"
+            + (f": {names}" if names else "")
+            + ")",
             not added,
         )
         changed = sorted(

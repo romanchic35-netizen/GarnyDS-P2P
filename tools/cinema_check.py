@@ -7,7 +7,10 @@
   * WebSocket: cinema_load / cinema_sync / cinema_stop рассылаются участникам,
     а новый участник получает текущий фильм в welcome (позднее подключение);
   * фильм с диска включает только хост комнаты: проверяются запреты в app.js
-    (cinemaCanPickFile) и в main.py (объявление фильма и cinema_load гостя).
+    (cinemaCanPickFile) и в main.py (объявление фильма и cinema_load гостя);
+  * поток перекодирования (MKV) у зрителя идёт через его /api/media/proxy и
+    тянется с сервера хоста: свой /api/cinema/stream у зрителя отвечает 404,
+    потому что файла на его компьютере нет.
 
 Запуск: python tools/cinema_check.py
 """
@@ -91,6 +94,9 @@ def static_checks() -> None:
         ("function resolveCinemaStream", "app.js: серверный разбор ссылки"),
         ("function updateCinemaRoleUi", "app.js: роли ведущего и зрителя"),
         ("function cinemaCanPickFile", "app.js: фильм с диска только у хоста"),
+        ("function cinemaStreamOwnServer", "app.js: поток транскода идёт с сервера комнаты"),
+        ("cinemaPlayableUrl(roomUrl(path))", "app.js: адрес транскода от сервера комнаты"),
+        ('"Хост комнаты не смог отдать поток', "app.js: подсказка зрителю при отказе хоста"),
         ("function syncCinemaSoundUi", "app.js: кнопка «Включить звук» в кинозале"),
         ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
@@ -292,6 +298,146 @@ def run_server_checks() -> None:
         try:
             media_path.unlink(missing_ok=True)
             Path(tempdir).rmdir()
+        except OSError:
+            pass
+
+
+# ------------------- поток кинозала через прокси зрителя ------------------ #
+def make_test_mkv(folder: Path, ffmpeg: str) -> Optional[Path]:
+    """Короткий MKV (MPEG-4 + AAC) — такой файл браузер сам не проиграет.
+
+    Возвращает путь к файлу или None, если ffmpeg не смог его записать.
+    """
+    import subprocess
+
+    target = folder / "sample.mkv"
+    command = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=320x240:rate=15:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=3",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        "-shortest",
+        str(target),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=60,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        report(f"тестовый MKV: ffmpeg не запустился ({exc})", None)
+        return None
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        error = (result.stderr or b"").decode("utf-8", "replace").strip()
+        report(f"тестовый MKV не создан: {error or result.returncode}", None)
+        return None
+    return target
+
+
+def guest_transcode_proxy_check() -> None:
+    """Зритель получает поток перекодирования с сервера хоста.
+
+    Сервер A — компьютер хоста: фильм лежит в его реестре, ffmpeg запускается
+    там. Сервер B — компьютер зрителя: файла нет, поэтому прямой запрос
+    /api/cinema/stream вернёт 404 — именно этот адрес и уходил зрителю раньше
+    (относительный путь), из-за чего MKV не играл вовсе. Верный путь:
+    B/api/media/proxy?src=<A>/api/cinema/stream?... тянет поток у сервера A.
+    """
+    transcode = getattr(app_main, "cinema_transcode", None)
+    ffmpeg = transcode.find_ffmpeg() if transcode is not None else ""
+    if not ffmpeg:
+        report(
+            "поток перекодирования зрителю: нет cinema_transcode/ffmpeg, проверка пропущена",
+            None,
+        )
+        return
+
+    tempdir = Path(tempfile.mkdtemp(prefix="garnyds-cinema-mkv-"))
+    movie = make_test_mkv(tempdir, ffmpeg)
+    if movie is None:
+        return
+
+    host_registry = app_main.FileRegistry()
+    entry = host_registry.register(str(movie), movie.name)
+    file_id = str(entry["id"])
+
+    host_port = free_port()
+    host_share_port = free_port()
+    host_share = start_uvicorn(
+        app_main.create_share_app(host_registry), host_share_port
+    )
+    host_app = app_main.create_app(
+        host_port=host_port,
+        host_mode=True,
+        registry=host_registry,
+        share_port=host_share_port,
+    )
+    host_server = start_uvicorn(host_app, host_port)
+
+    guest_registry = app_main.FileRegistry()
+    guest_port = free_port()
+    guest_share_port = free_port()
+    guest_app = app_main.create_app(
+        host_port=guest_port,
+        host_mode=False,
+        registry=guest_registry,
+        share_port=guest_share_port,
+    )
+    guest_server = start_uvicorn(guest_app, guest_port)
+
+    try:
+        host_ready = wait_port(host_port)
+        guest_ready = wait_port(guest_port)
+        report(f"хост слушает 127.0.0.1:{host_port}", host_ready)
+        report(f"зритель слушает 127.0.0.1:{guest_port}", guest_ready)
+        if not (host_ready and guest_ready):
+            return
+
+        query = f"/api/cinema/stream?fileId={file_id}&start=0.0&sid=checker1"
+
+        status, headers, body = http_get(f"http://127.0.0.1:{guest_port}{query}")
+        report(
+            f"зритель: свой /api/cinema/stream -> {status} (файла на его диске нет)",
+            status in (404, 409),
+        )
+
+        source = f"http://127.0.0.1:{host_port}{query}"
+        proxy_url = (
+            f"http://127.0.0.1:{guest_port}/api/media/proxy"
+            f"?src={urllib.parse.quote(source, safe='')}"
+        )
+        status, headers, body = http_get(proxy_url)
+        content_type = headers.get("content-type", "")
+        head = body[:64]
+        report(
+            f"зритель: прокси -> {status} {content_type} {len(body)} байт",
+            status == 200
+            and content_type.startswith("video/mp4")
+            and len(body) > 100_000
+            and (b"ftyp" in head or b"moof" in head),
+        )
+    finally:
+        for server in (guest_server, host_server, host_share):
+            server.should_exit = True
+        time.sleep(0.6)
+        try:
+            movie.unlink(missing_ok=True)
+            tempdir.rmdir()
         except OSError:
             pass
 
@@ -558,6 +704,7 @@ def main() -> int:
     try:
         static_checks()
         run_server_checks()
+        guest_transcode_proxy_check()
     except Exception as exc:  # noqa: BLE001
         # Проверка не должна терять отчёт: печатаем причину и всё равно пишем итог.
         report(f"проверка прервана ошибкой: {exc}", False)
