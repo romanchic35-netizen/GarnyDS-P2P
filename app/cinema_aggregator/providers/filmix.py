@@ -16,8 +16,14 @@
 (``filmix_api`` из настроек → ``API_DEFAULT`` → ``API_FALLBACK``) и запоминают
 живое на 10 минут. Ответ ``{"status": "error"}`` неудачного зеркала живым не
 считается: перебор идёт к следующему домену (иначе код активации не выдавался
-бы, пока первое зеркало отказывает). Все запросы идут с User-Agent
-мобильного приложения.
+бы, пока первое зеркало отказывает). Если отказали все зеркала, текст ошибки —
+сводка причин по каждому домену, а не ошибка последнего в списке.
+
+Когда провайдер или роутер не разрешает имя зеркала (``getaddrinfo failed``),
+домен разрешается через DNS-over-HTTPS (``cloudflare-dns.com`` /
+``dns.google``), и запрос повторяется на ``http://<ip>`` с заголовком
+``Host: <домен>``: шлюз работает по http и отвечает по IP так же, как по имени.
+Все запросы идут с User-Agent мобильного приложения.
 
 Поиск и карточка работают без токена, а ссылки на поток (``player_links``)
 шлюз отдаёт только авторизованному приложению: без токена списки пустые.
@@ -29,7 +35,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from ..errors import ProviderError
 from ..net import http
@@ -49,10 +55,16 @@ GUIDE = (
 )
 
 # Первым идёт то зеркало, которое реально выдаёт код активации; остальные —
-# запасные: filmixapp.cyou отвечает «status: error», filmixapp.me не резолвится,
-# filmixapp.vip периодически молчит.
+# запасные: filmixapp.cyou отвечает «status: error», filmixapp.vip
+# периодически молчит. Домен filmixapp.me не существует (DNS-имя не найдено),
+# поэтому в переборе его нет — из-за него ошибка выглядела как «getaddrinfo
+# failed»; в белом списке афиш он остался.
 API_DEFAULT = "http://fxapp.biz"
-API_FALLBACK = ("http://filmixapp.cyou", "http://filmixapp.vip", "http://filmixapp.me")
+API_FALLBACK = ("http://filmixapp.cyou", "http://filmixapp.vip")
+# DNS-over-HTTPS: нужен, когда имя зеркала не разрешается локальным DNS.
+DOH_CLOUDFLARE = "https://cloudflare-dns.com/dns-query"
+DOH_GOOGLE = "https://dns.google/resolve"
+DOH_TIMEOUT = 6.0
 FXTV_LIST = "https://api.filmix.tv/api-fx/list"
 FXTV_UA = (
     "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 "
@@ -71,9 +83,12 @@ APP_VENDOR = "Xiaomi"
 APP_DEVICE_ID = ""
 QUALITIES = (2160, 1440, 1080, 720, 480)
 HLS_LINK_RE = re.compile(r"^(https?://[^/]+)/s/([^/]+)/(.*)$")
+IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _POST_CACHE = TTLCache(ttl=600.0, limit=64)
 # Живой домен шлюза: выбирается перебором и живёт в кэше 10 минут.
 _LIVE_HOST = TTLCache(ttl=600.0, limit=8)
+# IP доменов шлюза, разрешённые через DNS-over-HTTPS: живут 10 минут.
+_DNS_CACHE = TTLCache(ttl=600.0, limit=8)
 
 
 def _hosts(options: Any) -> List[str]:
@@ -141,35 +156,121 @@ def _gateway_error(data: Any) -> str:
     return str(data.get("message") or "").strip() or "шлюз вернул ошибку"
 
 
+def _host_name(host: str) -> str:
+    """Короткое имя зеркала для текста ошибки: ``fxapp.biz``."""
+    try:
+        return urlsplit(host).hostname or host
+    except ValueError:
+        return host
+
+
+def _is_dns_error(exc: BaseException) -> bool:
+    """Сбой DNS: имя зеркала не разрешилось (``getaddrinfo failed``)."""
+    text = str(exc).lower()
+    return "домен не найден" in text or "getaddrinfo" in text or "11001" in text
+
+
+def _reason(exc: BaseException) -> str:
+    """Короткая причина отказа зеркала для сводки в ошибке."""
+    text = " ".join(str(exc).split()).strip()
+    low = text.lower()
+    if _is_dns_error(exc):
+        return "домен не найден (DNS)"
+    if "таймаут" in low or "timed out" in low:
+        return "таймаут"
+    if "отклонил" in low or "refused" in low:
+        return "сервер отклонил подключение"
+    return text or "нет соединения"
+
+
+def _doh_ip(hostname: str) -> str:
+    """IP домена через DNS-over-HTTPS: обход DNS-сбоя провайдера.
+
+    Спрашиваем ``cloudflare-dns.com``, при сбое — ``dns.google``; берём первый
+    IPv4 из ответа ``type=A``. Найденный IP кэшируется на 10 минут.
+    """
+    name = str(hostname or "").strip().lower()
+    if not name:
+        return ""
+    cached = _DNS_CACHE.get(name)
+    if isinstance(cached, str):
+        return cached
+    for service in (DOH_CLOUDFLARE, DOH_GOOGLE):
+        try:
+            data = get_json(
+                f"{service}?name={quote(name, safe='')}&type=A",
+                headers={"Accept": "application/dns-json"},
+                timeout=DOH_TIMEOUT,
+                what="DNS",
+            )
+        except ProviderError:
+            continue
+        answer = data.get("Answer") if isinstance(data, dict) else None
+        for row in answer or []:
+            if not isinstance(row, dict):
+                continue
+            if int(row.get("type") or 0) != 1:
+                continue
+            value = str(row.get("data") or "").strip()
+            if IPV4_RE.match(value):
+                _DNS_CACHE.put(name, value)
+                return value
+    return ""
+
+
+def _request(host: str, path: str, timeout: float, what: str) -> Any:
+    """GET к зеркалу; при DNS-сбое запрос повторяется по IP с ``Host``.
+
+    Шлюз Filmix работает по http, поэтому после разрешения имени через DoH
+    достаточно обратиться на ``http://<ip>/...`` с заголовком ``Host: <домен>``.
+    Для https-зеркал (свой ``filmix_api``) запасной путь не используется:
+    без имени в SNI сервер отдаст чужой сертификат или ошибку.
+    """
+    try:
+        return get_json(f"{host}{path}", headers=_headers(), timeout=timeout, what=what)
+    except ProviderError as exc:
+        if not _is_dns_error(exc):
+            raise
+        parts = urlsplit(host)
+        if parts.scheme != "http" or not parts.hostname:
+            raise
+        ip = _doh_ip(parts.hostname)
+        if not ip:
+            raise
+        headers = _headers()
+        headers["Host"] = parts.hostname
+        return get_json(f"http://{ip}{path}", headers=headers, timeout=timeout, what=what)
+
+
 def _gateway(
     path: str, options: Any, *, timeout: float = 12.0, what: str = "Filmix"
 ) -> Tuple[Any, str]:
     """GET к шлюзу Filmix с перебором зеркал: ``(ответ, ответивший домен)``.
 
     Живой домен из кэша пробуется первым, остальные — по порядку списка.
-    Сетевая ошибка, HTTP-код не 200 и ответ ``status: error`` уводят запрос к
-    следующему зеркалу.
+    Сетевая ошибка (в том числе DNS), HTTP-код не 200 и ответ ``status: error``
+    уводят запрос к следующему зеркалу. Если отказали все, текст ошибки —
+    сводка причин по каждому домену: понятно, какой домен не резолвится,
+    какой ответил кодом, а какой вернул ``status: error``.
     """
     hosts = _hosts(options)
     cached = _LIVE_HOST.get(_host_key(options))
     if isinstance(cached, str) and cached in hosts:
         hosts = [cached] + [host for host in hosts if host != cached]
-    error: Optional[ProviderError] = None
+    reasons: List[str] = []
     for host in hosts:
         try:
-            data = get_json(
-                f"{host}{path}", headers=_headers(), timeout=timeout, what=what
-            )
+            data = _request(host, path, timeout, what)
         except ProviderError as exc:
-            error = exc
+            reasons.append(f"{_host_name(host)}: {_reason(exc)}")
             continue
         failed = _gateway_error(data)
         if failed:
-            error = ProviderError(f"{what}: {failed}")
+            reasons.append(f"{_host_name(host)}: шлюз отказал — {failed}")
             continue
         _LIVE_HOST.put(_host_key(options), host)
         return data, host
-    raise error or ProviderError(f"{what} не отвечает")
+    raise ProviderError(f"{what}: серверы недоступны ({'; '.join(reasons)})")
 
 
 def _no_links_error(options: Any) -> ProviderError:
@@ -194,7 +295,7 @@ def _max_quality(options: Any) -> int:
 def _search_fxtv(query: str) -> List[Dict[str, Any]]:
     """Запасной поиск Filmix TV: работает без токена и отдаёт те же id."""
     url = f"{FXTV_LIST}?search={quote(query)}&limit=48"
-    data = get_json(url, headers={"user-agent": FXTV_UA}, timeout=12, what="Filmix")
+    data = get_json(url, headers={"user-agent": FXTV_UA}, timeout=12, what="Filmix TV")
     items = data.get("items") if isinstance(data, dict) else None
     return [row for row in (items or []) if isinstance(row, dict)]
 
@@ -233,6 +334,8 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         except ProviderError as exc:
             if error is None:
                 error = exc
+            else:
+                error = ProviderError(f"{error}; поиск Filmix TV: {_reason(exc)}")
     if not rows and error is not None and not _looks_alive(_api(options)):
         raise error
     items: List[Dict[str, Any]] = []

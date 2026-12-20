@@ -13553,7 +13553,8 @@
     const value = route === "earpiece" || route === "headset" ? route : "speaker";
     state.audioRoute = value;
     ui.audioRouteBtn.classList.toggle("is-speaker", value === "speaker");
-    ui.audioRouteBtn.classList.toggle("is-earpiece", value !== "speaker");
+    ui.audioRouteBtn.classList.toggle("is-earpiece", value === "earpiece");
+    ui.audioRouteBtn.classList.toggle("is-headset", value === "headset");
     const title = t(AUDIO_ROUTE_TITLES[value] || AUDIO_ROUTE_TITLES.speaker);
     ui.audioRouteBtn.title = title;
     ui.audioRouteBtn.setAttribute("aria-label", title);
@@ -13626,6 +13627,8 @@
   }
 
   // Клик по кнопке звука: меняет «основной динамик» на «у уха» и обратно.
+  // Подключённая гарнитура важнее выбора: тогда оболочка оставляет звук в
+  // наушниках, и тост говорит именно об этом.
   function toggleAudioRoute() {
     if (!androidAudioRouteBridge()) {
       showToast("Переключение звука доступно в приложении GarnyDS");
@@ -13635,7 +13638,8 @@
     cancelAndroidAudioRoute();
     const next = state.audioRouteWanted === "speaker" ? "earpiece" : "speaker";
     applyAndroidAudioRoute(next === "speaker");
-    showToast(t(AUDIO_ROUTE_TITLES[state.audioRoute] || AUDIO_ROUTE_TITLES.speaker));
+    const shown = state.audioRoute === "headset" ? "headset" : state.audioRouteWanted;
+    showToast(t(AUDIO_ROUTE_TITLES[shown] || AUDIO_ROUTE_TITLES.speaker));
   }
 
   // Абсолютная ссылка на файл своего сервера. Мост принимает только адреса

@@ -520,10 +520,15 @@ class MainActivity : Activity() {
         return ""
     }
 
-    /** Типы устройств, которые считаются гарнитурой: Bluetooth, провод, USB. */
+    /**
+     * Типы устройств, которые считаются гарнитурой для звонка: Bluetooth SCO,
+     * Bluetooth LE, проводные наушники и USB-гарнитура. Медиа-профиль
+     * Bluetooth (A2DP) сюда не входит: колонка, часы или наушники без
+     * гарнитурного профиля звонок не принимают, а из-за A2DP оболочка считала
+     * гарнитуру подключённой всегда и не давала выбрать основной динамик.
+     */
     private fun isHeadsetType(type: Int): Boolean {
         if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
             type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
             type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
             type == AudioDeviceInfo.TYPE_USB_HEADSET
@@ -534,18 +539,41 @@ class MainActivity : Activity() {
             type == AudioDeviceInfo.TYPE_BLE_HEADSET
     }
 
-    /** Подключена ли гарнитура: Bluetooth (SCO/BLE), проводная или USB. */
-    private fun hasExternalHeadset(manager: AudioManager): Boolean {
-        val outputs = try {
-            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    /**
+     * Устройства, которые система отдаёт звонку: на Android 12+ — доступные
+     * устройства связи, на старых версиях — выходные устройства.
+     */
+    private fun callOutputDevices(manager: AudioManager): List<AudioDeviceInfo> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.availableCommunicationDevices.toList()
+            } else {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            }
         } catch (error: Exception) {
             Log.w(TAG, "список аудиоустройств недоступен", error)
-            return false
+            emptyList()
         }
-        return outputs.any { isHeadsetType(it.type) }
     }
 
-    /** Куда должен идти звук звонка: гарнитура важнее выбора динамика. */
+    /**
+     * Подключена ли гарнитура, которая реально может принять звонок. На
+     * Android 12+ проверяется список устройств связи: медиа-устройства (A2DP)
+     * и «пустые» профили туда не попадают. На старых версиях дополнительно
+     * учитывается активный Bluetooth SCO.
+     */
+    @Suppress("DEPRECATION")
+    private fun hasExternalHeadset(manager: AudioManager): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && manager.isBluetoothScoOn) {
+            return true
+        }
+        return callOutputDevices(manager).any { isHeadsetType(it.type) }
+    }
+
+    /**
+     * Куда должен идти звук звонка: подключённая гарнитура важнее выбора
+     * кнопки, без гарнитуры — выбранный динамик (по умолчанию основной).
+     */
     private fun plannedRoute(manager: AudioManager): String {
         if (hasExternalHeadset(manager)) {
             return ROUTE_HEADSET
@@ -666,8 +694,7 @@ class MainActivity : Activity() {
             }
             val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val bluetooth = outputs.any {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
             }
             val wired = outputs.any {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
@@ -969,7 +996,13 @@ class MainActivity : Activity() {
             preferMainSpeaker = enabled
             runOnUiThread { setMainSpeakerEnabled(enabled) }
             val manager = getSystemService(AUDIO_SERVICE) as? AudioManager
-            return if (manager == null) ROUTE_EARPIECE else plannedRoute(manager)
+            val route = if (manager == null) ROUTE_EARPIECE else plannedRoute(manager)
+            Log.i(
+                TAG,
+                "кнопка звука: основной динамик=$enabled, маршрут=$route, " +
+                    "гарнитура=${manager?.let { hasExternalHeadset(it) } ?: false}"
+            )
+            return route
         }
 
         /** Текущий маршрут звонка: «speaker», «earpiece» или «headset». */

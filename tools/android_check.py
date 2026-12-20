@@ -1,7 +1,7 @@
 """Статическая проверка смартфонной сборки GarnyDS (APK + мобильная оболочка).
 
 Проверяет без запуска телефона и Gradle:
-  * единую версию 4.2.3.2 / versionCode 4232 в main.py и android/app/build.gradle.kts;
+  * единую версию 4.3.3.1 / versionCode 4331 в main.py и android/app/build.gradle.kts;
   * обязательные элементы интерфейса гайда и кнопки «Игры без комнаты»;
   * что текст гайда понятен без техножаргона (нет IPv4/IPv6/STUN/UPnP/портов);
   * что мобильные ограничения включаются только классом body.shell-android;
@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "4.3.3"
-EXPECTED_CODE = 4303
+EXPECTED_VERSION = "4.3.3.1"
+EXPECTED_CODE = 4331
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.
@@ -213,6 +213,17 @@ def check_ui() -> None:
         and 'classList.toggle("shell-android", state.androidShell)' in js,
     )
     report("app.js: гайд скрыт у гостя по ссылке", "ui.guideBtn.hidden = state.guestView" in js)
+    report(
+        "app.js: кнопка звука различает динамик, «у уха» и наушники",
+        'classList.toggle("is-speaker", value === "speaker")' in js
+        and 'classList.toggle("is-earpiece", value === "earpiece")' in js
+        and 'classList.toggle("is-headset", value === "headset")' in js
+        and 'const shown = state.audioRoute === "headset" ? "headset" : state.audioRouteWanted;' in js,
+    )
+    report(
+        "index.html: у кнопки звука есть значок наушников",
+        'symbol id="i-headset"' in html and 'class="icon icon-headset"' in html,
+    )
     report(
         "app.js: смена камеры удержанием кнопки",
         "async function switchCameraFacing" in js
@@ -431,6 +442,22 @@ def check_project() -> None:
         'startsWith("/api/files/")' in activity
         and '"127.0.0.1"' in activity
         and "private fun isLocalFileUrl" in activity,
+    )
+    report(
+        "MainActivity: гарнитура для звонка без медиа-профиля Bluetooth",
+        "TYPE_BLUETOOTH_A2DP" not in activity
+        and "availableCommunicationDevices" in activity
+        and "private fun callOutputDevices(" in activity
+        and "private fun isHeadsetType(" in activity,
+    )
+    report(
+        "MainActivity: гарнитура важнее кнопки, иначе — выбранный динамик",
+        "private fun plannedRoute(" in activity
+        and "return if (preferMainSpeaker) ROUTE_SPEAKER else ROUTE_EARPIECE" in activity,
+    )
+    report(
+        "MainActivity: кнопка звука пишет маршрут в журнал",
+        "кнопка звука: основной динамик=" in activity,
     )
     report(
         "AndroidManifest: запись в «Загрузки» только до Android 10",

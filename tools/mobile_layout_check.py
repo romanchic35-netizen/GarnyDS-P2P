@@ -3,8 +3,11 @@
 Телефонный user-agent, три разрешения (360x740, 390x844, 412x915).
 Проверяется: отсутствие техно-плашек «комната»/«файлы», скрытый выбор камеры,
 UPnP только у ведущего, встроенный (не выдвижной) чат между сеткой участников и
-панелью управления, компактная шапка кинозала с видео 16/9 и адаптивные поля
-всех девяти настольных игр. Скриншоты складываются в tools/mobile_shots.
+панелью управления, компактная шапка кинозала с видео 16/9, адаптивные поля
+всех девяти настольных игр, а также окно «Выбор фильма»: безопасный отступ
+сверху, лента чипов с горизонтальной прокруткой, «Назад к поиску» в одну
+строку, необрезанное описание и всегда видимая кнопка «Включить для всех».
+Скриншоты складываются в tools/mobile_shots.
 
 Запуск: python tools/mobile_layout_check.py
 """
@@ -263,6 +266,113 @@ GAMES_JS = """(() => {
     tableStarted: !!(window.GarnyDS.state.gameTable || {}).started,
   };
 })()""" % BOX_JS
+
+CATALOG_JS = """(() => {
+%s
+  const modal = document.getElementById('cinema-catalog');
+  const win = document.getElementById('cinema-catalog-window');
+  const head = document.querySelector('.cinema-catalog-head');
+  const chips = document.getElementById('cinema-catalog-chips');
+  const grid = document.getElementById('cinema-catalog-grid');
+  return {
+    width: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    open: Boolean(window.GarnyDS.state.cinemaCatalogOpen),
+    modalHidden: modal ? modal.hidden : null,
+    modalPaddingTop: Math.round(parseFloat(css(modal, 'paddingTop')) || 0),
+    modalBox: box(modal),
+    winBox: box(win),
+    winClient: win ? win.clientWidth : 0,
+    winScroll: win ? win.scrollWidth : 0,
+    headBox: box(head),
+    chipsOverflowX: css(chips, 'overflowX'),
+    chipsWrap: css(chips, 'flexWrap'),
+    chipsClient: chips ? chips.clientWidth : 0,
+    chipsScroll: chips ? chips.scrollWidth : 0,
+    chipsBox: box(chips),
+    gridBox: box(grid),
+  };
+})()""" % BOX_JS
+
+CATALOG_DETAILS_JS = """(() => {
+%s
+  const win = document.getElementById('cinema-catalog-window');
+  const details = document.getElementById('cinema-details');
+  const head = document.querySelector('.cinema-details-head');
+  const back = document.getElementById('cinema-details-back');
+  const title = document.getElementById('cinema-details-title');
+  const overview = document.getElementById('cinema-details-overview');
+  const play = document.getElementById('cinema-details-play');
+  const actions = document.querySelector('.cinema-details-actions');
+  return {
+    width: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    hidden: details ? details.hidden : null,
+    winBox: box(win),
+    headBox: box(head),
+    detailsBox: box(details),
+    backBox: box(back),
+    backWhiteSpace: css(back, 'whiteSpace'),
+    backFont: css(back, 'fontSize'),
+    titleBox: box(title),
+    titleNowrap: css(title, 'whiteSpace'),
+    titleClipped: title ? title.scrollWidth > title.clientWidth + 1 : null,
+    overviewMaxHeight: css(overview, 'maxHeight'),
+    overviewBox: box(overview),
+    overviewScroll: overview ? overview.scrollHeight : 0,
+    overviewClient: overview ? overview.clientHeight : 0,
+    detailsOverflowY: css(details, 'overflowY'),
+    detailsClient: details ? details.clientHeight : 0,
+    detailsScroll: details ? details.scrollHeight : 0,
+    detailsScrollTop: details ? Math.round(details.scrollTop) : 0,
+    actionsPosition: css(actions, 'position'),
+    actionsBox: box(actions),
+    playBox: box(play),
+  };
+})()""" % BOX_JS
+
+# Заглушка каталога: длинное название (проверяем многоточие) и длинный
+# синопсис (проверяем, что детали прокручиваются, а кнопка остаётся видна).
+CATALOG_STUB_JS = """(() => {
+  const real = window.fetch.bind(window);
+  window.__mlRealFetch = window.__mlRealFetch || real;
+  const reply = (body) => Promise.resolve(new Response(JSON.stringify(body), {
+    status: 200, headers: { 'Content-Type': 'application/json' }
+  }));
+  const SYNOPSIS = 'Нео узнаёт, что мир вокруг — симуляция. Он выбирает красную'
+    + ' таблетку и оказывается в реальности, где люди порабощены машинами.'
+    + ' Морфеус верит, что Нео — Избранный, способный изменить правила системы.'
+    + ' Агент Смит преследует героев, а Тринити помогает пройти через все'
+    + ' ловушки Матрицы.';
+  window.fetch = (input, init) => {
+    const url = String(input && input.url ? input.url : input);
+    if (url.indexOf('/api/cinema/catalog/search') >= 0) {
+      return reply({ ok: true, errors: {}, items: [
+        { source: 'rutube', id: 'abc123',
+          title: '[18-2] / Кинотест: очень длинное название фильма',
+          year: '2024', note: 'Rutube · фильм',
+          poster: 'https://st.kp.yandex.net/p.jpg',
+          link: 'https://rutube.ru/video/abc123/',
+          overview: new Array(7).fill(SYNOPSIS).join(' '),
+          genre: 'Фантастика', rating: '8.5' },
+        { source: 'hdvb', id: 'e0809274b7f26da3f11813965d873a09',
+          title: 'Второй фильм', year: '2021', note: 'HDVB · Дубляж',
+          poster: '', link: '' }
+      ] });
+    }
+    if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
+      return reply({ ok: true, source: 'rutube', notice: '', variants: [
+        { pick: 'v1|0|0|1080p', voice: 'Дубляж', season: 0, episode: 0,
+          quality: '1080p', kind: 'movie' },
+        { pick: 'v2|0|0|720p', voice: 'Оригинал', season: 0, episode: 0,
+          quality: '720p', kind: 'movie' }
+      ] });
+    }
+    return real(input, init);
+  };
+  return true;
+})()"""
+
 
 async def open_room(page: Page, width: int, height: int) -> bool:
     """Телефонный режим и вход в комнату ведущим."""
@@ -527,6 +637,206 @@ async def check_cinema(page: Page, width: int, height: int) -> None:
     await asyncio.sleep(0.5)
 
 
+async def check_catalog(page: Page, width: int, height: int) -> None:
+    """Окно «Выбор фильма» на телефоне: безопасный отступ, чипы и детали."""
+    tag = "%sx%s" % (width, height)
+    await resize(page, width, height)
+    opened = await page.eval("window.GarnyDS.cinemaCatalogOpen()")
+    await wait_for(page, "document.querySelectorAll('.cinema-chip').length >= 4", 8.0)
+    await asyncio.sleep(0.3)
+    data = await probe(page, CATALOG_JS)
+    check(
+        "%s: окно «Выбор фильма» открыто" % tag,
+        bool(opened) and data.get("open") is True and data.get("modalHidden") is False,
+        "open=%s, hidden=%s" % (data.get("open"), data.get("modalHidden")),
+    )
+    win = data.get("winBox") or {}
+    report(
+        "   %s: каталог padding-top=%s, окно top=%s, размер окна=%sx%s"
+        % (tag, data.get("modalPaddingTop"), win.get("top"), win.get("width"), win.get("height"))
+    )
+    check(
+        "%s: шапка каталога не под системной панелью" % tag,
+        int(data.get("modalPaddingTop") or 0) >= 16
+        and int(win.get("top") or 0) >= int(data.get("modalPaddingTop") or 0) - 1,
+        "padding-top=%s, окно top=%s" % (data.get("modalPaddingTop"), win.get("top")),
+    )
+    check(
+        "%s: каталог без горизонтального скролла" % tag,
+        int(data.get("scrollWidth") or 0) <= width + 1
+        and int(win.get("right") or 0) <= width + 1
+        and int(data.get("winScroll") or 0) <= int(data.get("winClient") or 0) + 1,
+        "scrollWidth=%s, окно right=%s, окно scroll=%s/%s"
+        % (
+            data.get("scrollWidth"),
+            win.get("right"),
+            data.get("winScroll"),
+            data.get("winClient"),
+        ),
+    )
+    check(
+        "%s: чипы источников листаются по горизонтали" % tag,
+        data.get("chipsOverflowX") == "auto"
+        and data.get("chipsWrap") == "nowrap"
+        and int(data.get("chipsScroll") or 0) > int(data.get("chipsClient") or 0),
+        "overflowX=%s, wrap=%s, scroll=%s/%s"
+        % (
+            data.get("chipsOverflowX"),
+            data.get("chipsWrap"),
+            data.get("chipsScroll"),
+            data.get("chipsClient"),
+        ),
+    )
+    await page.eval(
+        "(() => { const chips = document.getElementById('cinema-catalog-chips');"
+        " if (chips) { chips.scrollLeft = 80; } return true; })()"
+    )
+    await asyncio.sleep(0.3)
+    chip_scroll = await page.eval(
+        "(document.getElementById('cinema-catalog-chips') || {}).scrollLeft || 0"
+    )
+    check(
+        "%s: лента чипов реально прокручивается" % tag,
+        float(chip_scroll or 0) > 0,
+        "scrollLeft=%s" % chip_scroll,
+    )
+    await shot(page, "catalog-%s.png" % tag)
+
+    await page.eval(CATALOG_STUB_JS)
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-input').value = 'Кино';"
+        " return window.GarnyDS.cinemaCatalogSearch();"
+        "})()"
+    )
+    await wait_for(
+        page, "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 1", 8.0
+    )
+    await asyncio.sleep(0.3)
+    clicked = await page.eval(
+        "(() => {"
+        " const first = document.querySelector('#cinema-catalog-grid .cinema-card');"
+        " if (!first) { return false; } first.click(); return true;"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.4)
+    details = await probe(page, CATALOG_DETAILS_JS)
+    check(
+        "%s: детали фильма открылись" % tag,
+        bool(clicked) and details.get("hidden") is False,
+        "hidden=%s" % details.get("hidden"),
+    )
+    back = details.get("backBox") or {}
+    head = details.get("headBox") or {}
+    check(
+        "%s: «Назад к поиску» в одну строку" % tag,
+        details.get("backWhiteSpace") == "nowrap"
+        and int(back.get("height") or 0) <= 34
+        and int(head.get("height") or 0) <= 40,
+        "nowrap=%s, кнопка height=%s, шапка height=%s"
+        % (details.get("backWhiteSpace"), back.get("height"), head.get("height")),
+    )
+    dwin = details.get("winBox") or {}
+    title = details.get("titleBox") or {}
+    check(
+        "%s: длинное название обрезано, а не вылезает за окно" % tag,
+        details.get("titleNowrap") == "nowrap"
+        and int(title.get("right") or 0) <= int(dwin.get("right") or 0) - 4,
+        "title right=%s, окно right=%s, обрезано=%s"
+        % (title.get("right"), dwin.get("right"), details.get("titleClipped")),
+    )
+    check(
+        "%s: описание не обрезано по высоте" % tag,
+        details.get("overviewMaxHeight") == "none"
+        and int(details.get("overviewScroll") or 0)
+        <= int(details.get("overviewClient") or 0) + 2,
+        "max-height=%s, описание scroll=%s/%s"
+        % (
+            details.get("overviewMaxHeight"),
+            details.get("overviewScroll"),
+            details.get("overviewClient"),
+        ),
+    )
+    check(
+        "%s: описание и поля прокручиваются в окне деталей" % tag,
+        details.get("detailsOverflowY") == "auto"
+        and int(details.get("detailsScroll") or 0) > int(details.get("detailsClient") or 0) + 4,
+        "overflowY=%s, детали scroll=%s/%s"
+        % (
+            details.get("detailsOverflowY"),
+            details.get("detailsScroll"),
+            details.get("detailsClient"),
+        ),
+    )
+    dbox = details.get("detailsBox") or {}
+    play = details.get("playBox") or {}
+    check(
+        "%s: «Включить для всех» видна в окне деталей" % tag,
+        details.get("actionsPosition") == "sticky"
+        and int(play.get("bottom") or 0) <= int(dbox.get("bottom") or 0) + 1
+        and int(play.get("top") or 0) >= int(dbox.get("top") or 0) - 1,
+        "position=%s, кнопка=%s..%s, окно=%s..%s"
+        % (
+            details.get("actionsPosition"),
+            play.get("top"),
+            play.get("bottom"),
+            dbox.get("top"),
+            dbox.get("bottom"),
+        ),
+    )
+    await page.eval(
+        "(() => { const d = document.getElementById('cinema-details');"
+        " if (d) { d.scrollTop = d.scrollHeight; } return true; })()"
+    )
+    await asyncio.sleep(0.4)
+    scrolled = await probe(page, CATALOG_DETAILS_JS)
+    sbox = scrolled.get("detailsBox") or {}
+    splay = scrolled.get("playBox") or {}
+    check(
+        "%s: после прокрутки описания кнопка запуска на месте" % tag,
+        int(scrolled.get("detailsScrollTop") or 0) > 0
+        and int(splay.get("bottom") or 0) <= int(sbox.get("bottom") or 0) + 1
+        and int(splay.get("top") or 0) >= int(sbox.get("top") or 0) - 1,
+        "прокрутка=%s, кнопка=%s..%s, окно=%s..%s"
+        % (
+            scrolled.get("detailsScrollTop"),
+            splay.get("top"),
+            splay.get("bottom"),
+            sbox.get("top"),
+            sbox.get("bottom"),
+        ),
+    )
+    check(
+        "%s: детали без горизонтального скролла" % tag,
+        int(details.get("scrollWidth") or 0) <= width + 1,
+        "scrollWidth=%s" % details.get("scrollWidth"),
+    )
+    await shot(page, "catalog-details-%s.png" % tag)
+
+    await page.eval("document.getElementById('cinema-details-back').click(); true")
+    await asyncio.sleep(0.3)
+    back_to = await page.eval(
+        "(() => ({"
+        " details: document.getElementById('cinema-details').hidden,"
+        " grid: document.getElementById('cinema-catalog-grid').hidden"
+        "}))()"
+    ) or {}
+    check(
+        "%s: «Назад к поиску» возвращает к выдаче" % tag,
+        back_to.get("details") is True and back_to.get("grid") is False,
+        "details=%s, grid=%s" % (back_to.get("details"), back_to.get("grid")),
+    )
+    await page.eval(
+        "(() => {"
+        " if (window.__mlRealFetch) { window.fetch = window.__mlRealFetch; }"
+        " window.GarnyDS.cinemaCatalogClose();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.4)
+
+
 async def drop_table(page: Page) -> None:
     if await click(page, '[data-act="delete"]'):
         await wait_for(page, "!window.GarnyDS.state.gameTable", timeout=8)
@@ -664,7 +974,7 @@ async def check_games(page: Page, width: int, height: int) -> None:
 
 
 async def drive(page: Page) -> None:
-    """Полный проход: комната с чатом, кинозал и все девять игр."""
+    """Полный проход: комната с чатом, кинозал, все девять игр и каталог."""
     width, height = SIZES[0]
     entered = await open_room(page, width, height)
     check("вход в комнату", entered)
@@ -678,6 +988,8 @@ async def drive(page: Page) -> None:
         await check_cinema(page, size[0], size[1])
     for size in SIZES:
         await check_games(page, size[0], size[1])
+    for size in SIZES:
+        await check_catalog(page, size[0], size[1])
 
 
 def main() -> int:

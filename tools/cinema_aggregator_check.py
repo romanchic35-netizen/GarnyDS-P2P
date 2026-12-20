@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import inspect
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -41,6 +42,7 @@ from cinema_aggregator import (  # noqa: E402
     sources,
     variants,
 )
+from cinema_aggregator import net as catalog_net  # noqa: E402
 from cinema_aggregator import service as catalog_service  # noqa: E402
 from cinema_aggregator.providers import common as provider_common  # noqa: E402
 
@@ -470,9 +472,9 @@ def filmix_checks() -> None:
     )
     hosts_default = filmix_provider._hosts({})
     check(
-        "Filmix: зеркала перебираются, filmixapp.me в списке",
+        "Filmix: зеркала перебираются, мёртвого filmixapp.me в переборе нет",
         hosts_default[0] == filmix_provider.API_DEFAULT
-        and "http://filmixapp.me" in hosts_default
+        and all("filmixapp.me" not in host for host in hosts_default)
         and set(filmix_provider.API_FALLBACK).issubset(set(hosts_default)),
         ", ".join(hosts_default),
     )
@@ -599,6 +601,111 @@ def filmix_checks() -> None:
         "Filmix: если все зеркала вернули status=error, ошибка объясняет причину",
         "Не удалось получить код (мок)" in all_error_text,
         all_error_text[:72],
+    )
+
+    def fake_dns_json(
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+        what: str = "источник",
+    ) -> Any:
+        if "cloudflare-dns.com" in url or "dns.google" in url:
+            raise ProviderError("нет соединения (мок)")
+        raise ProviderError("нет соединения (домен не найден: DNS)")
+
+    filmix_provider.get_json = fake_dns_json
+    filmix_provider._LIVE_HOST.clear()
+    filmix_provider._DNS_CACHE.clear()
+    dns_text = ""
+    try:
+        filmix_provider.device_code({})
+    except ProviderError as exc:
+        dns_text = str(exc)
+    finally:
+        filmix_provider.get_json = original_get_json
+        filmix_provider._LIVE_HOST.clear()
+        filmix_provider._DNS_CACHE.clear()
+    check(
+        "Filmix: при DNS-сбое всех зеркал ошибка — русская сводка, без urlopen",
+        "домен не найден (DNS)" in dns_text
+        and "fxapp.biz" in dns_text
+        and "filmixapp.cyou" in dns_text
+        and "<urlopen" not in dns_text
+        and "getaddrinfo" not in dns_text,
+        dns_text[:96],
+    )
+
+    ip_seen: List[Tuple[str, Dict[str, str]]] = []
+    doh_calls: List[str] = []
+
+    def fake_doh_ip(hostname: str) -> str:
+        doh_calls.append(hostname)
+        return "83.217.214.237" if hostname == "fxapp.biz" else ""
+
+    def fake_ip_json(
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 12.0,
+        what: str = "источник",
+    ) -> Any:
+        ip_seen.append((url, dict(headers or {})))
+        if url.startswith("http://83.217.214.237/"):
+            return {"status": "ok", "code": "c0de", "user_code": "HOST"}
+        raise ProviderError("нет соединения (домен не найден: DNS)")
+
+    original_doh_ip = filmix_provider._doh_ip
+    filmix_provider._doh_ip = fake_doh_ip
+    filmix_provider.get_json = fake_ip_json
+    filmix_provider._LIVE_HOST.clear()
+    ip_data: Any = None
+    ip_host = ""
+    ip_live: Any = None
+    try:
+        ip_data, ip_host = filmix_provider._gateway(
+            "/api/v2/token_request?x=1", {}, timeout=1
+        )
+        ip_live = filmix_provider._LIVE_HOST.get(filmix_provider._host_key({}))
+    finally:
+        filmix_provider.get_json = original_get_json
+        filmix_provider._doh_ip = original_doh_ip
+        filmix_provider._LIVE_HOST.clear()
+    host_headers = [h for url, h in ip_seen if url.startswith("http://83.217.214.237/")]
+    check(
+        "Filmix: при DNS-сбое домен разрешается через DoH и запрос идёт по IP с Host",
+        isinstance(ip_data, dict)
+        and ip_data.get("user_code") == "HOST"
+        and ip_host == filmix_provider.API_DEFAULT
+        and ip_live == filmix_provider.API_DEFAULT
+        and doh_calls == ["fxapp.biz"]
+        and len(host_headers) == 1
+        and host_headers[0].get("Host") == "fxapp.biz"
+        and len(ip_seen) == 2,
+        "%s → %s"
+        % (ip_seen[0][0][:36], ip_seen[1][0][:36])
+        if len(ip_seen) == 2
+        else "вызовов: %s" % len(ip_seen),
+    )
+
+    net_dns = str(
+        catalog_net.connection_error(
+            urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+        )
+    )
+    net_timeout = str(
+        catalog_net.connection_error(urllib.error.URLError(TimeoutError("timed out")))
+    )
+    net_refused = str(
+        catalog_net.connection_error(OSError("[Errno 10061] connection refused"))
+    )
+    check(
+        "net: DNS-сбой, таймаут и отказ соединения называются по-русски",
+        net_dns == "нет соединения (домен не найден: DNS)"
+        and net_timeout == "нет соединения (таймаут)"
+        and net_refused == "нет соединения (сервер отклонил подключение)"
+        and "<urlopen" not in net_dns,
+        "%s | %s" % (net_dns, net_timeout),
     )
 
     no_token = str(filmix_provider._no_links_error({}))

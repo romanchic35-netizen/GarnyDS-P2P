@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import socket
 import ssl
 import urllib.error
 import urllib.request
@@ -101,7 +102,7 @@ def http(
             body = b""
         return int(exc.code), _lower_headers(_collect_headers(exc.headers)), body
     except Exception as exc:  # noqa: BLE001
-        raise ProviderError(f"нет соединения ({exc})") from exc
+        raise connection_error(exc) from exc
     with response:
         body = response.read(max_bytes)
         status = int(getattr(response, "status", 200) or 200)
@@ -146,6 +147,28 @@ def _collect_headers(source: Any) -> Dict[str, str]:
 
 def _lower_headers(raw: Dict[str, str]) -> Dict[str, str]:
     return {str(key).lower(): str(value) for key, value in (raw or {}).items()}
+
+
+def connection_error(exc: BaseException) -> ProviderError:
+    """Понятная причина сетевого сбоя вместо сырого текста ``urllib``.
+
+    ``urllib`` прячет причину в ``<urlopen error [Errno 11001] getaddrinfo
+    failed>`` — пользователю такой текст ничего не говорит. Поэтому DNS-сбой
+    (домен не разрешился), таймаут и отказ соединения называются по-русски,
+    а остальное берётся из ``reason`` без угловых скобок.
+    """
+    reason: Any = exc
+    if isinstance(exc, urllib.error.URLError) and exc.reason is not None:
+        reason = exc.reason
+    text = " ".join(str(reason).split()).strip()
+    low = text.lower()
+    if isinstance(reason, socket.gaierror) or "getaddrinfo" in low:
+        return ProviderError("нет соединения (домен не найден: DNS)")
+    if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in low:
+        return ProviderError("нет соединения (таймаут)")
+    if isinstance(reason, ConnectionRefusedError) or "refused" in low:
+        return ProviderError("нет соединения (сервер отклонил подключение)")
+    return ProviderError(f"нет соединения ({text or 'сеть недоступна'})")
 
 
 def text_of(body: bytes) -> str:

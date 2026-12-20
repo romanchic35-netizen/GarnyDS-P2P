@@ -1200,6 +1200,18 @@ body {
   display: block;
 }
 
+.audio-route .icon-headset {
+  display: none;
+}
+
+.audio-route.is-headset .icon-speaker {
+  display: none;
+}
+
+.audio-route.is-headset .icon-headset {
+  display: block;
+}
+
 .audio-route.is-speaker {
   color: var(--ok-text);
   background: rgba(35, 165, 90, 0.16);
@@ -1210,6 +1222,12 @@ body {
   color: var(--text-dim);
   background: rgba(var(--glass-rgb), 0.05);
   border-color: var(--border-soft);
+}
+
+.audio-route.is-headset {
+  color: var(--text);
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.38);
 }
 
 /* Кнопка переключения звука звонка (только в APK): маленькая, только иконка —
@@ -8934,18 +8952,23 @@ body.is-guest-view .upnp-pill {
   }
 
   /* Окно каталога на телефоне: во всю ширину и высоту экрана. Окно живёт
-     на верхнем уровне документа, поэтому префикс #call-screen не нужен. */
+     на верхнем уровне документа, поэтому префикс #call-screen не нужен.
+     Сверху учитываем безопасную зону: шапка «Выбор фильма» и кнопка
+     закрытия не должны заезжать под часы и иконки системной панели. */
   .cinema-catalog {
     padding: 8px;
+    padding: max(16px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     align-items: stretch;
   }
 
+  /* Высоту окно берёт по stretch от родителя: так она сама учитывает
+     безопасные отступы сверху и снизу и не вылезает за экран. */
   .cinema-catalog-window {
     gap: 6px;
     width: 100%;
-    height: calc(100vh - 16px);
-    height: calc(100dvh - 16px);
+    height: auto;
     max-height: 100%;
+    min-height: 0;
     padding: 8px;
     border-radius: 14px;
   }
@@ -9017,13 +9040,19 @@ body.is-guest-view .upnp-pill {
     height: 15px;
   }
 
-  /* Чипы источников — одна горизонтально прокручиваемая строка. */
+  /* Чипы источников — одна горизонтально прокручиваемая строка. Скролл
+     только внутри этой ленты: всё окно по горизонтали не едет. */
   .cinema-catalog-chips {
     flex: 0 0 auto;
     flex-wrap: nowrap;
     gap: 4px;
+    max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
     padding-bottom: 2px;
     scrollbar-width: none;
   }
@@ -10298,6 +10327,13 @@ body.shell-android .home-quick .btn {
 }
 
 @media (max-width: 768px) {
+  /* Окно «Выбор фильма» в Android-оболочке: WebView может не отдать
+     safe-area-inset, поэтому держим страховочный отступ сверху — шапка
+     и кнопка закрытия не заезжают под часы, Wi-Fi и батарею. */
+  body.shell-android .cinema-catalog {
+    padding-top: max(env(safe-area-inset-top, 0px), 36px);
+  }
+
   /* Полноэкранный кинозал: шапка не уезжает под системную шторку телефона
      (часы, камера, батарея), кнопки остаются нажимаемыми. */
   .cinema-panel.is-fullscreen,
@@ -11082,6 +11118,67 @@ body.shell-android .home-quick .btn {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---- Детали фильма на телефоне ------------------------------------------- */
+/* Блок стоит после базовых правил .cinema-details*, иначе те перебили бы
+   мобильные значения: карточка скроллится целиком, описание не обрезается
+   по высоте, «Назад к поиску» в одну строку, «Включить для всех» всегда
+   видна под пальцем. */
+@media (max-width: 768px) {
+  .cinema-details {
+    gap: 6px;
+    padding: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cinema-details-head {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  /* «Назад к поиску» — одна строка: текст не ломается, иконка не съезжает. */
+  .cinema-details-head .btn {
+    flex: 0 0 auto;
+    gap: 4px;
+    min-height: 32px;
+    padding: 5px 9px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .cinema-details-head .btn .icon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Название фильма рядом с кнопкой сжимается и обрезается многоточием. */
+  .cinema-details-title {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cinema-details-overview {
+    max-height: none;
+    overflow: visible;
+    overscroll-behavior: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .cinema-details-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    gap: 6px;
+    padding: 6px 0 2px;
+    background: linear-gradient(180deg, rgba(6, 8, 14, 0) 0%, rgba(6, 8, 14, 0.92) 45%);
+  }
+
+  .cinema-details-actions .btn {
+    flex: 1 1 auto;
+    white-space: nowrap;
+  }
 }
 
 /* Окно «Ключи источников»: карточки с подсказкой, полем ввода и гайдом. */
