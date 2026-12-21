@@ -35,14 +35,24 @@
 поток есть и без ключа в настройках. Код активации на filmix.my/consoles
 (``device_code``) нужен, если шлюз начал ограничивать запросы: пустой ответ
 лечится перевыпуском токена, а введённый ключ пользователя идёт в приоритете.
+В каждом запросе передаётся непустой ``user_dev_id``: постоянный идентификатор
+устройства (``_device_id``: ``filmix_device_id`` из настроек или стабильный
+hex от машины), иначе на filmix.my/consoles устройство показывалось как
+«null null» и токен не привязывался к устройству.
 ``filmix_pro`` в настройках открывает качества выше 720p. Маска качества у
 фильмов бывает разреженной и нечестной (файла нет — CDN отдаёт 10-мегабайтную
 заглушку), поэтому ``_first_alive`` проверяет размер файла Range-запросом.
+Сериал шлюз отдаёт и словарём ``playlist[сезон][озвучка][серия]``, и списком
+объектов сезонов/озвучек/серий — оба вида приводит к одному словарю
+``_normalize_playlist``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import platform
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
@@ -83,16 +93,20 @@ FXTV_UA = (
 # клиентам Filmix, браузерный UA даёт пустой ответ.
 APP_UA = (
     "Mozilla/5.0 (Linux; Android 12; 24069PC21G) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 GarnyDS"
 )
 APP_APK = "2.2.13"
 APP_OS = "12"
-APP_DEVICE_NAME = "Xiaomi"
-APP_VENDOR = "Xiaomi"
-APP_DEVICE_ID = ""
+APP_DEVICE_NAME = "Desktop"
+APP_VENDOR = "GarnyDS"
+# Длина постоянного идентификатора устройства (hex) для user_dev_id.
+DEVICE_ID_LEN = 16
+# Соль для стабильного идентификатора машины, когда filmix_device_id не задан.
+DEVICE_ID_SALT = "GarnyDS"
 QUALITIES = (2160, 1440, 1080, 720, 480, 360)
 # Файл меньше этого размера — заглушка CDN (несуществующее качество: 10 МБ).
-MIN_STREAM_BYTES = 20 * 1024 * 1024
+# Короткие серии сериалов в 360p/480p весят 12–19 МБ, поэтому порог — 11 МБ.
+MIN_STREAM_BYTES = 11 * 1024 * 1024
 # Бесплатный токен устройства живёт около 1.5 часов: обновляем заранее.
 AUTO_TOKEN_TTL = 80 * 60.0
 HLS_LINK_RE = re.compile(r"^(https?://[^/]+)/s/([^/]+)/(.*)$")
@@ -111,6 +125,8 @@ _EMPTY_CACHE = TTLCache(ttl=60.0, limit=64)
 _RETRY_CACHE = TTLCache(ttl=45.0, limit=8)
 # Размер файла потока по ссылке: 0 — файла нет или это заглушка.
 _STREAM_CACHE = TTLCache(ttl=600.0, limit=256)
+# Постоянный идентификатор машины (hex): считается один раз на процесс.
+_DEVICE_FALLBACK = ""
 
 
 def _hosts(options: Any) -> List[str]:
@@ -164,7 +180,7 @@ def _auto_token(options: Any) -> str:
     if isinstance(cached, str) and cached.strip():
         return cached.strip()
     data, _host = _gateway(
-        f"/api/v2/token_request?{_app_args('')}", options, timeout=12
+        f"/api/v2/token_request?{_app_args('', options)}", options, timeout=12
     )
     code = str(data.get("code") or "").strip() if isinstance(data, dict) else ""
     if code:
@@ -183,11 +199,45 @@ def _effective_token(options: Any) -> str:
         return ""
 
 
-def _app_args(token: str) -> str:
+def _device_id(options: Any) -> str:
+    """Постоянный идентификатор устройства для filmix.my/consoles.
+
+    Пустой ``user_dev_id`` шлюз показывал на сайте как «null null» и не
+    привязывал к нему токен, поэтому id всегда непустой: ``filmix_device_id``
+    из настроек, иначе стабильный 16-символьный hex от ``uuid.getnode()`` и
+    ``platform.node()`` — он не меняется между запусками и не требует ручной
+    правки конфига.
+    """
+    cfg = options if isinstance(options, dict) else {}
+    raw = str(cfg.get("filmix_device_id") or "").strip()
+    cleaned = re.sub(r"[^0-9a-zA-Z_.\-]", "", raw)
+    if cleaned:
+        return cleaned[:64]
+    return _fallback_device_id()
+
+
+def _fallback_device_id() -> str:
+    """Стабильный hex-идентификатор машины: кэшируется на процесс."""
+    global _DEVICE_FALLBACK
+    if _DEVICE_FALLBACK:
+        return _DEVICE_FALLBACK
+    node = str(platform.node() or "").strip()
+    mac = uuid.getnode()
+    # Случайный MAC (multicast-бит) меняется от запуска к запуску — берём
+    # только имя машины, чтобы идентификатор оставался постоянным.
+    seed = f"{node}|{DEVICE_ID_SALT}"
+    if not mac & 0x010000000000:
+        seed = f"{node}|{mac:x}|{DEVICE_ID_SALT}"
+    _DEVICE_FALLBACK = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:DEVICE_ID_LEN]
+    return _DEVICE_FALLBACK
+
+
+def _app_args(token: str, options: Any = None) -> str:
     """Параметры приложения Filmix: без них API v2 отвечает пустым списком."""
     return (
         f"app_lang=ru_RU&user_dev_apk={APP_APK}"
-        f"&user_dev_id={APP_DEVICE_ID}&user_dev_name={APP_DEVICE_NAME}"
+        f"&user_dev_id={quote(_device_id(options), safe='')}"
+        f"&user_dev_name={APP_DEVICE_NAME}"
         f"&user_dev_os={APP_OS}&user_dev_token={quote(token, safe='')}"
         f"&user_dev_vendor={APP_VENDOR}"
     )
@@ -369,7 +419,7 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     rows: List[Dict[str, Any]] = []
     try:
         data, _host = _gateway(
-            f"/api/v2/search?story={quote(query)}&{_app_args(token)}",
+            f"/api/v2/search?story={quote(query)}&{_app_args(token, options)}",
             options,
             timeout=12,
         )
@@ -424,14 +474,203 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     return items
 
 
+# Ключи шлюза в объектах сезонов/озвучек/серий (player_links.playlist).
+EPISODE_LINK_KEYS = ("link", "file", "url", "src")
+SEASON_LABEL_KEYS = (
+    "season",
+    "season_number",
+    "seasonnumber",
+    "season_id",
+    "seasonid",
+)
+VOICE_LABEL_KEYS = (
+    "translation",
+    "voice",
+    "voice_name",
+    "voicename",
+    "dubbing",
+    "dub",
+)
+# «name»/«title» — общие ярлыки: у сезона это «Сезон 1», у озвучки — имя.
+VOICE_WEAK_KEYS = ("name", "title")
+EPISODE_LABEL_KEYS = (
+    "episode",
+    "episode_number",
+    "episodenumber",
+    "episode_id",
+    "episodeid",
+    "series",
+    "serie",
+    "num",
+    "number",
+    "ep",
+)
+CHILD_KEYS = (
+    "playlist",
+    "seasons",
+    "voices",
+    "translations",
+    "episodes",
+    "series",
+    "items",
+    "data",
+    "list",
+    "files",
+)
+
+
+def _is_episode(value: Any) -> bool:
+    """Похож ли словарь на серию: есть ссылка на файл."""
+    if not isinstance(value, dict):
+        return False
+    return any(str(value.get(key) or "").strip() for key in EPISODE_LINK_KEYS)
+
+
+def _label_of(value: Dict[str, Any], keys: Tuple[str, ...]) -> str:
+    """Первое непустое значение-ярлык по списку ключей."""
+    for key in keys:
+        raw = value.get(key)
+        if isinstance(raw, bool) or raw is None:
+            continue
+        if isinstance(raw, (str, int, float)):
+            text = str(raw).strip()
+            if text:
+                return text
+    return ""
+
+
+def _season_key(raw: Any, fallback: str) -> str:
+    """Ключ сезона: номер из ярлыка («1 сезон» → «1») или исходная строка."""
+    num = digits(raw, 0)
+    if num > 0:
+        return str(num)
+    text = str(raw or "").strip()
+    return text or fallback
+
+
+def _looks_season_label(text: str) -> bool:
+    """Похож ли общий ярлык (name/title) на сезон: «Сезон 1», «1 сезон», «1»."""
+    low = str(text or "").strip().lower()
+    if not low:
+        return False
+    if "сезон" in low or "season" in low:
+        return True
+    return low.isdigit()
+
+
+def _normalize_playlist(playlist: Any) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Любой формат ``player_links.playlist`` → ``{сезон: {озвучка: {серия: данные}}}``.
+
+    Шлюз Filmix отдаёт сериал и словарём ``playlist[сезон][озвучка][серия]``,
+    и списком объектов сезонов/озвучек/серий (или смесью). Приводим оба вида к
+    одному словарю: сезон — строковый номер (``"1"``), озвучка — её имя,
+    серия — ключ серии; значения — исходные словари серий.
+    """
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+    def add_episode(
+        season: Any, voice: Any, ep_key: Any, episode: Dict[str, Any]
+    ) -> None:
+        voices = out.setdefault(_season_key(season, "1"), {})
+        name = str(voice or "").strip() or "Озвучка"
+        episodes = voices.setdefault(name, {})
+        key = str(ep_key or "").strip()
+        if not key or key in episodes:
+            key = str(len(episodes) + 1)
+            while key in episodes:
+                key = str(digits(key, 0) + 1)
+        episodes[key] = episode
+
+    def walk(node: Any, season: str, voice: str, depth: int) -> None:
+        if depth > 8:
+            return
+        if isinstance(node, (list, tuple)):
+            for index, item in enumerate(node, start=1):
+                if _is_episode(item):
+                    key = _label_of(item, EPISODE_LABEL_KEYS) or str(index)
+                    add_episode(season, voice, key, item)
+                elif isinstance(item, (list, tuple)):
+                    # Список списков серий: внешний индекс — сезон.
+                    walk(item, season or str(index), voice, depth + 1)
+                else:
+                    walk(item, season, voice, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        if _is_episode(node):
+            add_episode(season, voice, _label_of(node, EPISODE_LABEL_KEYS), node)
+            return
+        own_season = _label_of(node, SEASON_LABEL_KEYS)
+        own_voice = _label_of(node, VOICE_LABEL_KEYS)
+        weak = _label_of(node, VOICE_WEAK_KEYS)
+        season_child = any(
+            isinstance(node.get(key), (dict, list, tuple))
+            for key in ("seasons", "playlist")
+        )
+        if not own_season and weak and (season_child or _looks_season_label(weak)):
+            own_season = weak
+        elif weak and not own_voice:
+            own_voice = weak
+        if own_season:
+            season = _season_key(own_season, season or "1")
+        if own_voice:
+            voice = own_voice
+        containers = [
+            node.get(key)
+            for key in CHILD_KEYS
+            if isinstance(node.get(key), (dict, list, tuple))
+        ]
+        if containers:
+            for child in containers:
+                walk(child, season, voice, depth + 1)
+            return
+        values = list(node.values())
+        # Карта серий: {"1": {"link": ...}, "2": {...}}.
+        if values and all(_is_episode(value) for value in values):
+            for key, episode in node.items():
+                add_episode(season, voice, str(key), episode)
+            return
+        # Карта списков серий: {"Дубляж": [...]} или {"1": [[...]]}.
+        if values and all(
+            isinstance(value, (list, tuple))
+            and value
+            and all(_is_episode(item) for item in value)
+            for value in values
+        ):
+            keys = [str(key).strip() for key in node]
+            by_season = all(digits(key, 0) > 0 for key in keys)
+            for key, episodes in node.items():
+                for index, episode in enumerate(episodes, start=1):
+                    ep_key = _label_of(episode, EPISODE_LABEL_KEYS) or str(index)
+                    if by_season:
+                        add_episode(str(key), voice, ep_key, episode)
+                    else:
+                        add_episode(season, str(key), ep_key, episode)
+            return
+        # Вложенные уровни: ключ становится ярлыком сезона или озвучки.
+        for key, value in node.items():
+            if not isinstance(value, (dict, list, tuple)):
+                continue
+            text = str(key).strip()
+            num = digits(text, 0)
+            if num > 0 and not voice:
+                walk(value, str(num), voice, depth + 1)
+            elif num > 0:
+                walk(value, season, str(num), depth + 1)
+            else:
+                walk(value, season, text, depth + 1)
+
+    walk(playlist, "", "", 0)
+    return out
+
+
 def _has_stream(links: Any) -> bool:
     """Есть ли в ``player_links`` хоть одна живая озвучка или серия."""
     if not isinstance(links, dict):
         return False
     if _movie_rows(links):
         return True
-    playlist = links.get("playlist")
-    return isinstance(playlist, dict) and bool(playlist)
+    return bool(_normalize_playlist(links.get("playlist")))
 
 
 def _links(item_id: str, options: Dict[str, Any]) -> Dict[str, Any]:
@@ -458,7 +697,7 @@ def _links(item_id: str, options: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(empty, dict):
             return empty
     data, host = _gateway(
-        f"/api/v2/post/{ident}?{_app_args(token)}", options, timeout=15
+        f"/api/v2/post/{ident}?{_app_args(token, options)}", options, timeout=15
     )
     if not isinstance(data, dict):
         raise ProviderError("Filmix вернул непонятный ответ")
@@ -473,7 +712,7 @@ def _links(item_id: str, options: Dict[str, Any]) -> Dict[str, Any]:
         fresh = _effective_token(options)
         if fresh and fresh != token:
             data, host = _gateway(
-                f"/api/v2/post/{ident}?{_app_args(fresh)}", options, timeout=15
+                f"/api/v2/post/{ident}?{_app_args(fresh, options)}", options, timeout=15
             )
             if not isinstance(data, dict):
                 raise ProviderError("Filmix вернул непонятный ответ")
@@ -598,11 +837,7 @@ def _variants_from_movie(
 
 
 def _variants_from_playlist(playlist: Any, cap: int, out: List[Dict[str, Any]]) -> None:
-    if not isinstance(playlist, dict):
-        return
-    for season_key, voices in playlist.items():
-        if not isinstance(voices, dict):
-            continue
+    for season_key, voices in _normalize_playlist(playlist).items():
         season_num = digits(season_key, 1)
         if season_num <= 0:
             season_num = 1
@@ -644,7 +879,7 @@ def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
         raise ProviderError("Filmix: фильм заблокирован правообладателем")
     else:
         _variants_from_playlist(links.get("playlist"), cap, out)
-    if not out and not rows and not links.get("playlist"):
+    if not out and not rows and not _normalize_playlist(links.get("playlist")):
         raise _no_links_error(options)
     return out[:800]
 
@@ -722,8 +957,8 @@ def _episode_urls(
     links: Dict[str, Any], pick: str, cap: int, wanted: int = 0
 ) -> List[str]:
     """Ссылки серии по кандидатам качества: сначала лучшее допустимое."""
-    playlist = links.get("playlist")
-    if not isinstance(playlist, dict) or not playlist:
+    playlist = _normalize_playlist(links.get("playlist"))
+    if not playlist:
         raise ProviderError("Filmix не отдал серии этого сериала")
     _, parts = _parse_pick(pick)
     season_key = parts[0] if len(parts) > 0 else ""
@@ -773,7 +1008,10 @@ def _stream_size(url: str) -> int:
     """Размер файла потока по Range-запросу: 0 — файла нет (или сбой сети).
 
     CDN Filmix на несуществующее качество отвечает 206 с заглушкой в 10 МБ,
-    поэтому одного кода ответа мало — сравниваем размер с ``MIN_STREAM_BYTES``.
+    поэтому одного кода ответа мало — сравниваем размер с ``MIN_STREAM_BYTES``
+    (11 МБ: короткие серии 360p/480p весят 12–19 МБ и раньше отбрасывались).
+    Заголовки — как у приложения (UA и Referer шлюза), таймаут 6 секунд, чтобы
+    перебор качеств не подвешивал запуск видео.
     """
     cached = _STREAM_CACHE.get(url)
     if isinstance(cached, int):
@@ -781,7 +1019,14 @@ def _stream_size(url: str) -> int:
     size = 0
     try:
         status, headers, _body = http(
-            url, headers={"Range": "bytes=0-1"}, timeout=15, max_bytes=2
+            url,
+            headers={
+                "Range": "bytes=0-1",
+                "User-Agent": APP_UA,
+                "Referer": f"{API_DEFAULT}/",
+            },
+            timeout=6,
+            max_bytes=2,
         )
     except ProviderError:
         return 0
@@ -796,6 +1041,8 @@ def _stream_size(url: str) -> int:
 def _first_alive(urls: List[str]) -> str:
     """Первый реально существующий файл: заглушки CDN пропускаются.
 
+    Заглушка CDN весит ~10 МБ, поэтому порог ``MIN_STREAM_BYTES`` — 11 МБ:
+    короткие серии сериалов (360p/480p, 12–19 МБ) считаются живыми.
     Если ни один кандидат не подтвердился (сеть моргнула), отдаётся лучший:
     тогда решение остаётся за плеером.
     """
@@ -831,7 +1078,7 @@ def play(
     movie = links.get("movie")
     playlist = links.get("playlist")
     has_movie = isinstance(movie, list) and bool(movie)
-    has_playlist = isinstance(playlist, dict) and bool(playlist)
+    has_playlist = bool(_normalize_playlist(playlist))
     if not has_movie and not has_playlist:
         raise _no_links_error(options)
     cap = _max_quality(options)
@@ -860,7 +1107,7 @@ def play(
 def device_code(options: Dict[str, Any]) -> Dict[str, Any]:
     """Код для консоли Filmix: ``user_code`` вводится на сайте, ``value`` — токен."""
     data, _host = _gateway(
-        f"/api/v2/token_request?{_app_args('')}", options, timeout=12
+        f"/api/v2/token_request?{_app_args('', options)}", options, timeout=12
     )
     if not isinstance(data, dict):
         raise ProviderError("Filmix не выдал код")

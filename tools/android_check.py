@@ -1,7 +1,7 @@
 """Статическая проверка смартфонной сборки GarnyDS (APK + мобильная оболочка).
 
 Проверяет без запуска телефона и Gradle:
-  * единую версию 4.4.1 / versionCode 4401 в main.py и android/app/build.gradle.kts;
+  * единую версию 4.4.2 / versionCode 4402 в main.py и android/app/build.gradle.kts;
   * обязательные элементы интерфейса гайда и кнопки «Игры без комнаты»;
   * что текст гайда понятен без техножаргона (нет IPv4/IPv6/STUN/UPnP/портов);
   * что мобильные ограничения включаются только классом body.shell-android;
@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "4.4.1"
-EXPECTED_CODE = 4401
+EXPECTED_VERSION = "4.4.2"
+EXPECTED_CODE = 4402
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.

@@ -486,23 +486,36 @@ def filmix_checks() -> None:
         and filmix_provider._hosts({"filmix_api": "ftp://bad"})[0]
         == filmix_provider.API_DEFAULT,
     )
-    args = filmix_provider._app_args("tok")
+    args = filmix_provider._app_args("tok", {})
+    device = filmix_provider._device_id({})
     check(
-        "Filmix: параметры приложения — apk, Xiaomi, пустой user_dev_id, токен",
+        "Filmix: параметры приложения — apk, непустой user_dev_id, Desktop, GarnyDS, токен",
         "user_dev_apk=" in args
-        and "user_dev_id=&" in args
-        and "user_dev_name=Xiaomi" in args
+        and ("user_dev_id=%s&" % device) in args
+        and len(device) == filmix_provider.DEVICE_ID_LEN
+        and all(ch in "0123456789abcdef" for ch in device)
+        and "user_dev_id=&" not in args
+        and "user_dev_name=Desktop" in args
         and "user_dev_os=12" in args
         and "user_dev_token=tok" in args
-        and "user_dev_vendor=Xiaomi" in args,
-        args[:88],
+        and "user_dev_vendor=GarnyDS" in args,
+        args[:104],
+    )
+    check(
+        "Filmix: user_dev_id постоянный, filmix_device_id из настроек в приоритете",
+        device == filmix_provider._device_id({"filmix_device_id": ""})
+        and device == filmix_provider._device_id({"filmix_device_id": "  "})
+        and filmix_provider._device_id({"filmix_device_id": "my device!"}) == "mydevice"
+        and "user_dev_id=box42&" in filmix_provider._app_args("t", {"filmix_device_id": "box42"}),
+        device,
     )
     headers = filmix_provider._headers()
     check(
-        "Filmix: заголовки мобильного приложения (UA Android, Accept JSON)",
+        "Filmix: заголовки мобильного приложения (UA Android и GarnyDS, Accept JSON)",
         "Android" in str(headers.get("User-Agent") or "")
+        and "GarnyDS" in str(headers.get("User-Agent") or "")
         and headers.get("Accept") == "application/json",
-        str(headers.get("User-Agent") or "")[:52],
+        str(headers.get("User-Agent") or "")[-60:],
     )
 
     calls: List[str] = []
@@ -822,6 +835,164 @@ def filmix_checks() -> None:
         "Filmix: 10-мегабайтная заглушка CDN пропускается, берётся живой файл",
         alive.endswith("_720.mp4"),
         alive.rsplit("/", 1)[-1],
+    )
+
+    def ep_link(number: int) -> str:
+        return "https://chache08.example/s/hash/serial/S01E%02d_%%s.mp4" % number
+
+    playlist_dict = {
+        "1": {
+            "Дубляж": {
+                "1": {"link": ep_link(1), "qualities": "480 360"},
+                "2": {"link": ep_link(2), "qualities": "480 360"},
+            },
+            "LostFilm": {"1": {"link": ep_link(1), "qualities": "480 360"}},
+        }
+    }
+    playlist_list = [
+        {
+            "season": 1,
+            "voices": [
+                {
+                    "translation": "Дубляж",
+                    "episodes": [
+                        {"episode": 1, "link": ep_link(1), "qualities": "480 360"},
+                        {"episode": 2, "link": ep_link(2), "qualities": "480 360"},
+                    ],
+                },
+                {
+                    "translation": "LostFilm",
+                    "episodes": [
+                        {"episode": 1, "link": ep_link(1), "qualities": "480 360"}
+                    ],
+                },
+            ],
+        }
+    ]
+    norm_dict = filmix_provider._normalize_playlist(playlist_dict)
+    norm_list = filmix_provider._normalize_playlist(playlist_list)
+    check(
+        "Filmix: playlist сериала словарём и списком даёт один и тот же словарь",
+        list(norm_dict) == ["1"]
+        and list(norm_list) == ["1"]
+        and list(norm_dict["1"]) == ["Дубляж", "LostFilm"]
+        and list(norm_list["1"]) == ["Дубляж", "LostFilm"]
+        and list(norm_dict["1"]["Дубляж"]) == ["1", "2"]
+        and list(norm_list["1"]["Дубляж"]) == ["1", "2"]
+        and filmix_provider._normalize_playlist([]) == {}
+        and filmix_provider._normalize_playlist(None) == {}
+        and filmix_provider._normalize_playlist({"movie": []}) == {},
+        "%s озвучек" % (len(norm_list["1"]) if norm_list else 0),
+    )
+    check(
+        "Filmix: _has_stream видит сериал и со списком playlist",
+        filmix_provider._has_stream({"playlist": playlist_list})
+        and filmix_provider._has_stream({"playlist": playlist_dict})
+        and not filmix_provider._has_stream({"movie": [], "playlist": []}),
+    )
+
+    series_calls: List[str] = []
+
+    def fake_series_gateway(path: str, options: Any, **kwargs: Any) -> Any:
+        series_calls.append(path)
+        if "token_request" in path:
+            return (
+                {"status": "ok", "code": "series-token", "user_code": "SER1"},
+                filmix_provider.API_DEFAULT,
+            )
+        playlist = playlist_list if "/post/502?" in path else playlist_dict
+        return (
+            {"status": "ok", "player_links": {"movie": [], "playlist": playlist}},
+            filmix_provider.API_DEFAULT,
+        )
+
+    original_series_size = filmix_provider._stream_size
+    original_series_gateway = filmix_provider._gateway
+    filmix_provider._gateway = fake_series_gateway
+    filmix_provider._stream_size = lambda url: 14 * 1024 * 1024
+    filmix_provider._TOKEN_CACHE.clear()
+    filmix_provider._POST_CACHE.clear()
+    filmix_provider._EMPTY_CACHE.clear()
+    filmix_provider._RETRY_CACHE.clear()
+    filmix_provider._STREAM_CACHE.clear()
+    try:
+        dict_variants = filmix_provider.variants("501", {})
+        list_variants = filmix_provider.variants("502", {})
+        dict_pick = dict_variants[0]["pick"] if dict_variants else ""
+        list_pick = list_variants[0]["pick"] if list_variants else ""
+        dict_play = filmix_provider.play("501", {}, dict_pick, "480p")
+        list_play = filmix_provider.play("502", {}, list_pick, "480p")
+    finally:
+        filmix_provider._gateway = original_series_gateway
+        filmix_provider._stream_size = original_series_size
+        filmix_provider._TOKEN_CACHE.clear()
+        filmix_provider._POST_CACHE.clear()
+        filmix_provider._EMPTY_CACHE.clear()
+        filmix_provider._RETRY_CACHE.clear()
+        filmix_provider._STREAM_CACHE.clear()
+    check(
+        "Filmix: сериал со списком playlist — озвучки, сезон, серия, качество",
+        len(dict_variants) == 6
+        and len(list_variants) == 6
+        and all(row["season"] == 1 and row["kind"] == "video" for row in list_variants)
+        and [row["episode"] for row in list_variants[:4]] == [1, 1, 2, 2]
+        and [row["quality"] for row in list_variants[:2]] == ["480p", "360p"]
+        and {row["voice"] for row in list_variants} == {"Дубляж", "LostFilm"}
+        and list_pick.startswith("s:1:0:1:"),
+        "%s вариантов, %s" % (len(list_variants), list_pick),
+    )
+    check(
+        "Filmix: серия в 14 МБ (и словарём, и списком) отдаётся в поток",
+        list_play.get("url", "").endswith("S01E01_480.mp4")
+        and dict_play.get("url", "").endswith("S01E01_480.mp4")
+        and list_play.get("kind") == "video"
+        and list_play.get("headers", {}).get("Referer")
+        == filmix_provider.API_DEFAULT + "/",
+        str(list_play.get("url") or "").rsplit("/", 1)[-1],
+    )
+    size_calls: List[Tuple[str, Dict[str, str], float]] = []
+
+    def fake_stream_http(url: str, **kwargs: Any) -> Any:
+        size_calls.append(
+            (
+                url,
+                dict(kwargs.get("headers") or {}),
+                float(kwargs.get("timeout") or 0),
+            )
+        )
+        return 206, {"content-range": "bytes 0-1/14680064"}, b"\x00\x00"
+
+    original_http = filmix_provider.http
+    filmix_provider.http = fake_stream_http
+    filmix_provider._STREAM_CACHE.clear()
+    episode_url = "https://chache08.example/s/hash/serial/S01E01_480.mp4"
+    try:
+        first_size = filmix_provider._stream_size(episode_url)
+        second_size = filmix_provider._stream_size(episode_url)
+    finally:
+        filmix_provider.http = original_http
+        filmix_provider._STREAM_CACHE.clear()
+    head_url, head_headers, head_timeout = (
+        size_calls[0] if size_calls else ("", {}, 0.0)
+    )
+    check(
+        "Filmix: размер серии — Range, UA и Referer шлюза, таймаут 6 с, кэш",
+        first_size == 14 * 1024 * 1024
+        and second_size == 14 * 1024 * 1024
+        and len(size_calls) == 1
+        and head_url == episode_url
+        and head_headers.get("Range") == "bytes=0-1"
+        and head_headers.get("User-Agent") == filmix_provider.APP_UA
+        and head_headers.get("Referer") == filmix_provider.API_DEFAULT + "/"
+        and head_timeout == 6.0,
+        "%s Б, таймаут %s с" % (first_size, head_timeout),
+    )
+    check(
+        "Filmix: порог размера 11 МБ — серия 14 МБ живая, заглушка 10 МБ нет",
+        filmix_provider.MIN_STREAM_BYTES == 11 * 1024 * 1024
+        and 14 * 1024 * 1024 >= filmix_provider.MIN_STREAM_BYTES
+        and 10_871_558 < filmix_provider.MIN_STREAM_BYTES,
+        "%s Б" % filmix_provider.MIN_STREAM_BYTES,
     )
     token_calls: List[str] = []
 
