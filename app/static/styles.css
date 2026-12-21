@@ -10986,6 +10986,7 @@ body.shell-android .home-quick .btn {
 
 .cinema-details[hidden],
 .cinema-variants[hidden],
+.cinema-tracks[hidden],
 .cinema-keys[hidden],
 .cinema-catalog-grid[hidden] {
   display: none;
@@ -11057,7 +11058,8 @@ body.shell-android .home-quick .btn {
 }
 
 .cinema-details-fields,
-.cinema-variants {
+.cinema-variants,
+.cinema-tracks {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -11065,7 +11067,8 @@ body.shell-android .home-quick .btn {
 }
 
 .cinema-details-field,
-.cinema-variants-field {
+.cinema-variants-field,
+.cinema-track-field {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -11076,12 +11079,14 @@ body.shell-android .home-quick .btn {
 }
 
 .cinema-details-field[hidden],
-.cinema-variants-field[hidden] {
+.cinema-variants-field[hidden],
+.cinema-track-field[hidden] {
   display: none;
 }
 
 .cinema-details-field .input,
-.cinema-variants-field .input {
+.cinema-variants-field .input,
+.cinema-track-field .input {
   width: 100%;
   min-width: 0;
   height: 30px;
@@ -11102,7 +11107,8 @@ body.shell-android .home-quick .btn {
   min-height: 15px;
 }
 
-.cinema-variants {
+.cinema-variants,
+.cinema-tracks {
   flex: 0 0 auto;
   padding: 6px 8px;
   border: 1px solid var(--border-soft);

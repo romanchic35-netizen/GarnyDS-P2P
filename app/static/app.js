@@ -268,6 +268,12 @@
     cinemaVariantsEpisode: $("cinema-variants-episode"),
     cinemaVariantsQualityWrap: $("cinema-variants-quality-wrap"),
     cinemaVariantsQuality: $("cinema-variants-quality"),
+    // Дорожки фильма с диска: звук (выбирает ведущий) и субтитры (у каждого свои).
+    cinemaTracks: $("cinema-tracks"),
+    cinemaAudioWrap: $("cinema-audio-wrap"),
+    cinemaAudioSelect: $("cinema-audio-select"),
+    cinemaSubtitlesWrap: $("cinema-subtitles-wrap"),
+    cinemaSubtitlesSelect: $("cinema-subtitles-select"),
     cinemaVideo: $("cinema-video"),
     cinemaSoundBtn: $("cinema-sound-btn"),
     cinemaEmpty: $("cinema-empty"),
@@ -535,7 +541,12 @@
       title: "",
       transcode: false,
       duration: 0,
+      audio: 0,
+      audioTracks: [],
+      subtitleTracks: [],
     },
+    // Субтитры зритель выбирает только себе: -1 — выключены.
+    cinemaSubtitles: -1,
     cinemaClock: null,
     cinemaPending: null,
     // Перекодированный фильм: sid процесса ffmpeg и смещение потока.
@@ -2007,6 +2018,15 @@
     "Сезон": "Season",
     "Серия": "Episode",
     "Качество": "Quality",
+    "Звук": "Sound",
+    "Звуковая дорожка": "Audio track",
+    "Субтитры": "Subtitles",
+    "Выкл.": "Off",
+    "Звук переключает ведущий": "The host switches the audio track",
+    "Субтитры этой дорожки не поддерживаются: нужны текстовые (SRT/ASS)":
+      "These subtitles are not supported: text tracks (SRT/ASS) are required",
+    "Субтитры включены": "Subtitles on",
+    "Субтитры выключены": "Subtitles off",
     "Включить для всех": "Start for everyone",
     "Вернуться в кинозал": "Back to the cinema hall",
     "Закрыть окно и вернуться в кинозал":
@@ -8233,6 +8253,13 @@
             title: handoverSource.title,
             transcode: Boolean(handoverSource.transcode),
             duration: Number(handoverSource.duration) || 0,
+            audio: Math.max(0, Number(handoverSource.audio) || 0),
+            audioTracks: Array.isArray(handoverSource.audioTracks)
+              ? handoverSource.audioTracks
+              : [],
+            subtitleTracks: Array.isArray(handoverSource.subtitleTracks)
+              ? handoverSource.subtitleTracks
+              : [],
           },
           time,
           paused,
@@ -9665,6 +9692,9 @@
     if (action === "seek") {
       return `[${author}] перемотал на ${time}`;
     }
+    if (action === "audio") {
+      return `[${author}] переключил звук`;
+    }
     return `[${author}] управляет просмотром`;
   }
   function cinemaSetClock(time, playing) {
@@ -9867,6 +9897,8 @@
         label.textContent = cinemaIsLeader() ? "Завершить для всех" : "Выйти из просмотра";
       }
     }
+    // Звук переключает ведущий: у зрителя список дорожек только для чтения.
+    renderCinemaTracks();
   }
 
   // Все участники играют один и тот же поток через сервер комнаты:
@@ -9930,17 +9962,264 @@
     return Boolean(info && info.active);
   }
 
+  // Нужен ли поток ffmpeg: MKV/HEVC/AC-3 браузер не играет сам, а выбранная
+  // звуковая дорожка (не первая) в прямом проигрыше недоступна.
+  function cinemaNeedsTranscode(source) {
+    const info = source || {};
+    if (!info.fileId) {
+      return false;
+    }
+    return Boolean(info.transcode || Number(info.audio || 0) > 0);
+  }
+
   function cinemaTranscodeUrl(source, time, sid) {
     const fileId = String((source && source.fileId) || "");
     const offset = Math.max(0, Number(time) || 0);
     const key = String(sid || "");
+    const audio = Math.max(0, Number((source && source.audio) || 0) || 0);
     const path =
       `/api/cinema/stream?fileId=${encodeURIComponent(fileId)}` +
       `&start=${encodeURIComponent(offset.toFixed(1))}` +
-      `&sid=${encodeURIComponent(key)}`;
+      `&sid=${encodeURIComponent(key)}` +
+      `&audio=${encodeURIComponent(String(audio))}`;
     // Адрес всегда от сервера комнаты: ffmpeg запускается там, где лежит файл.
     // У зрителя cinemaPlayableUrl обернёт чужой адрес в свой /api/media/proxy.
     return cinemaPlayableUrl(roomUrl(path));
+  }
+
+  // ------------------- Дорожки фильма: звук и субтитры --------------------- //
+  // Звуковую дорожку ведущий выбирает для всех (ffmpeg перезапускается с
+  // другой -map), субтитры каждый зритель включает себе сам: сервер отдаёт
+  // WebVTT, браузер накладывает текст на видео.
+  const CINEMA_LANG_NAMES = {
+    rus: "Русский",
+    ru: "Русский",
+    eng: "English",
+    en: "English",
+    ukr: "Українська",
+    uk: "Українська",
+    ger: "Deutsch",
+    deu: "Deutsch",
+    de: "Deutsch",
+    fra: "Français",
+    fre: "Français",
+    fr: "Français",
+    spa: "Español",
+    es: "Español",
+    ita: "Italiano",
+    it: "Italiano",
+    jpn: "日本語",
+    ja: "日本語",
+    kor: "한국어",
+    ko: "한국어",
+    zho: "中文",
+    chi: "中文",
+    zh: "中文",
+    pol: "Polski",
+    pl: "Polski",
+    tur: "Türkçe",
+    tr: "Türkçe",
+    und: "",
+  };
+
+  function cinemaLangLabel(code) {
+    const key = String(code || "").trim().toLowerCase();
+    if (!key) {
+      return "";
+    }
+    if (Object.prototype.hasOwnProperty.call(CINEMA_LANG_NAMES, key)) {
+      return CINEMA_LANG_NAMES[key];
+    }
+    return key.toUpperCase();
+  }
+
+  function cinemaTrackLabel(track, fallback) {
+    const info = track || {};
+    const title = String(info.title || "").trim();
+    const lang = cinemaLangLabel(info.language);
+    const parts = [];
+    if (title) {
+      parts.push(title);
+    }
+    if (lang && lang !== title) {
+      parts.push(lang);
+    }
+    if (!parts.length) {
+      const codec = String(info.codec || "").trim();
+      parts.push(codec ? codec.toUpperCase() : String(fallback || ""));
+    }
+    return parts.join(" · ");
+  }
+
+  function cinemaSubtitlesUrl(source, index) {
+    const fileId = String((source && source.fileId) || "");
+    const track = Math.max(0, Number(index) || 0);
+    const path =
+      `/api/cinema/subtitles?fileId=${encodeURIComponent(fileId)}` +
+      `&track=${encodeURIComponent(String(track))}`;
+    // Субтитры отдаёт сервер комнаты (как и поток), зритель берёт их через
+    // свой прокси — так же, как поток перекодирования.
+    return cinemaPlayableUrl(roomUrl(path));
+  }
+
+  function cinemaTracksList(name) {
+    const source = state.cinemaSource || {};
+    const list = source[name];
+    return Array.isArray(list) ? list : [];
+  }
+
+  // Показывает селекторы звука и субтитров, когда у фильма есть из чего выбрать.
+  function renderCinemaTracks() {
+    const box = ui.cinemaTracks;
+    const audioTracks = cinemaTracksList("audioTracks");
+    const subtitleTracks = cinemaTracksList("subtitleTracks");
+    const hasSource = Boolean(state.cinemaSource && state.cinemaSource.url);
+    const canAudio = hasSource && audioTracks.length > 0;
+    const canSubtitles =
+      hasSource && subtitleTracks.some((track) => track && track.supported !== false);
+    if (ui.cinemaAudioWrap) {
+      ui.cinemaAudioWrap.hidden = !canAudio;
+    }
+    if (ui.cinemaSubtitlesWrap) {
+      ui.cinemaSubtitlesWrap.hidden = !canSubtitles;
+    }
+    if (box) {
+      box.hidden = !(canAudio || canSubtitles);
+    }
+    const audioSelect = ui.cinemaAudioSelect;
+    if (audioSelect) {
+      const current = Math.max(0, Number(state.cinemaSource.audio) || 0);
+      audioSelect.textContent = "";
+      audioTracks.forEach((track, index) => {
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = cinemaTrackLabel(track, `№${index + 1}`);
+        audioSelect.appendChild(option);
+      });
+      const lastIndex = Math.max(0, audioTracks.length - 1);
+      audioSelect.value = String(Math.min(current, lastIndex));
+      // Звук переключает ведущий: у зрителя список только для информации.
+      const leader = cinemaIsLeader() || Boolean(state.cinemaSolo);
+      audioSelect.disabled = !leader;
+      audioSelect.title = leader ? "" : t("Звук переключает ведущий");
+    }
+    const subtitleSelect = ui.cinemaSubtitlesSelect;
+    if (subtitleSelect) {
+      const current = Number(state.cinemaSubtitles);
+      subtitleSelect.textContent = "";
+      const off = document.createElement("option");
+      off.value = "-1";
+      off.textContent = t("Выкл.");
+      subtitleSelect.appendChild(off);
+      subtitleTracks.forEach((track, index) => {
+        if (!track || track.supported === false) {
+          return;
+        }
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = cinemaTrackLabel(track, `№${index + 1}`);
+        subtitleSelect.appendChild(option);
+      });
+      subtitleSelect.value = String(
+        current >= 0 && subtitleTracks[current] ? current : -1
+      );
+    }
+  }
+
+  // Прикрепляет выбранные зрителем субтитры к <video> (WebVTT с сервера).
+  function applyCinemaSubtitles(value) {
+    const video = ui.cinemaVideo;
+    const source = state.cinemaSource || {};
+    const tracks = cinemaTracksList("subtitleTracks");
+    const index = Number(value);
+    const valid =
+      Number.isFinite(index) &&
+      index >= 0 &&
+      tracks[index] &&
+      tracks[index].supported !== false &&
+      source.fileId
+        ? index
+        : -1;
+    state.cinemaSubtitles = valid;
+    if (!video) {
+      return valid;
+    }
+    Array.from(video.querySelectorAll("track[data-cinema]")).forEach((node) => {
+      node.remove();
+    });
+    if (valid < 0) {
+      return valid;
+    }
+    const element = document.createElement("track");
+    element.kind = "subtitles";
+    element.label = cinemaTrackLabel(tracks[valid], `№${valid + 1}`);
+    element.srclang = String(tracks[valid].language || "und");
+    element.src = cinemaSubtitlesUrl(source, valid);
+    element.default = true;
+    element.dataset.cinema = String(valid);
+    video.appendChild(element);
+    try {
+      if (element.track) {
+        element.track.mode = "showing";
+      }
+    } catch (error) {
+      /* браузер сам включит дорожку после загрузки WebVTT */
+    }
+    return valid;
+  }
+
+  function cinemaSelectSubtitles(value) {
+    const track = applyCinemaSubtitles(value);
+    renderCinemaTracks();
+    flashCinema(track >= 0 ? t("Субтитры включены") : t("Субтитры выключены"));
+    return track;
+  }
+
+  // Переключение звуковой дорожки: ведущий выбирает для всех участников.
+  function cinemaSelectAudio(value) {
+    const source = state.cinemaSource || {};
+    const tracks = cinemaTracksList("audioTracks");
+    if (!source.url || !source.fileId || !tracks.length) {
+      return false;
+    }
+    if (!cinemaIsLeader() && !state.cinemaSolo) {
+      flashCinema(t("Звук переключает ведущий"));
+      renderCinemaTracks();
+      return false;
+    }
+    const next = Math.max(0, Math.min(Number(value) || 0, tracks.length - 1));
+    const previous = Math.max(0, Number(source.audio) || 0);
+    if (next === previous) {
+      renderCinemaTracks();
+      return true;
+    }
+    source.audio = next;
+    const video = ui.cinemaVideo;
+    const time = cinemaGlobalTime();
+    const playing =
+      Boolean(video && !video.paused) ||
+      Boolean(state.cinemaClock && state.cinemaClock.playing);
+    if (cinemaNeedsTranscode(source)) {
+      // Поток ffmpeg перезапускается с другой дорожкой: звук начинается с
+      // той же секунды, чтобы зрители не отстали от ведущего.
+      restartCinemaTranscode(time, playing);
+    } else {
+      // Файл шёл напрямую — возвращаемся к прямому источнику без ffmpeg.
+      applyCinemaSource(source, { time, autoplay: playing });
+    }
+    renderCinemaTracks();
+    flashCinema(`🔊 ${cinemaTrackLabel(tracks[next], "№" + (next + 1))}`);
+    if (state.inCall && cinemaIsLeader()) {
+      // Остальным участникам: та же дорожка и то же место фильма.
+      sendCinemaMessage({
+        type: "cinema_sync",
+        action: "audio",
+        audio: next,
+        time,
+        paused: !playing,
+      });
+    }
+    return true;
   }
 
   // Общее время фильма: транскод начинается с нуля, а реальная позиция
@@ -10041,6 +10320,11 @@
     video.classList.add("is-transcode");
     video.src = cinemaTranscodeUrl(source, offset, sid);
     video.load();
+    // video.load() пересобирает дорожки: выбранные зрителем субтитры
+    // возвращаем на место, иначе после перемотки они бы пропали.
+    if (Number(state.cinemaSubtitles) >= 0) {
+      applyCinemaSubtitles(state.cinemaSubtitles);
+    }
     if (opts.autoplay) {
       seekWhenReady(video, 0, () => tryPlayRemote(video));
     }
@@ -10051,7 +10335,7 @@
 
   function restartCinemaTranscode(time, playing) {
     const source = state.cinemaSource || {};
-    if (!source.transcode || !source.fileId) {
+    if (!cinemaNeedsTranscode(source)) {
       return false;
     }
     const video = ui.cinemaVideo;
@@ -10303,6 +10587,9 @@
       } catch (error) {
         /* пустой источник */
       }
+      Array.from(video.querySelectorAll("track[data-cinema]")).forEach((node) => {
+        node.remove();
+      });
       video.hidden = true;
       video.playbackRate = 1;
       video.muted = false;
@@ -10326,7 +10613,12 @@
       title: "",
       transcode: false,
       duration: 0,
+      audio: 0,
+      audioTracks: [],
+      subtitleTracks: [],
     };
+    // Субтитры и выбранный звук закрытого фильма к новому не относятся.
+    state.cinemaSubtitles = -1;
     state.cinemaClock = null;
     state.cinemaWaiting = false;
     state.cinemaLeaderId = null;
@@ -10334,6 +10626,7 @@
     // Фильм каталога закрыт — селекторы озвучки/серии над плеером убираем.
     state.cinemaCurrent = null;
     cinemaVariantsRender();
+    renderCinemaTracks();
     updateCinemaRoleUi();
     updateCinemaNow();
     syncMediaSession();
@@ -10384,9 +10677,21 @@
       title: source.title || "Видео",
       transcode: Boolean(source.transcode),
       duration: Math.max(0, Number(source.duration) || 0),
+      // Звук выбирает ведущий (он же рассылает выбор всем), списки дорожек
+      // приходят с сервера или от ведущего в cinema_load.
+      audio: Math.max(0, Number(source.audio) || 0),
+      audioTracks: Array.isArray(source.audioTracks) ? source.audioTracks.slice() : [],
+      subtitleTracks: Array.isArray(source.subtitleTracks)
+        ? source.subtitleTracks.slice()
+        : [],
     };
+    // Выбор субтитров у зрителя свой: к фильму без субтитров он сбрасывается.
+    if (!state.cinemaSource.subtitleTracks.length) {
+      state.cinemaSubtitles = -1;
+    }
     updateCinemaNow();
     updateCinemaRoleUi();
+    renderCinemaTracks();
     syncMediaSession();
     if (ui.cinemaUrlInput) {
       ui.cinemaUrlInput.value = state.cinemaSource.link;
@@ -10407,8 +10712,9 @@
       }
     };
     // MKV/HEVC/AC-3 браузер не играет: поток готовит ffmpeg сервера, и
-    // перемотка у него своя (seekCinemaTo), а не currentTime.
-    if (state.cinemaSource.transcode && state.cinemaSource.fileId) {
+    // перемотка у него своя (seekCinemaTo), а не currentTime. Выбранная
+    // звуковая дорожка (не первая) тоже требует потока.
+    if (cinemaNeedsTranscode(state.cinemaSource)) {
       const started = startCinemaTranscode(state.cinemaSource, startAt, {
         autoplay: Boolean(opts.autoplay),
       });
@@ -10465,6 +10771,10 @@
     }
     video.src = url;
     video.load();
+    // Прямой проигрыш тоже уважает выбранные зрителем субтитры.
+    if (Number(state.cinemaSubtitles) >= 0) {
+      applyCinemaSubtitles(state.cinemaSubtitles);
+    }
     seekWhenReady(video, startAt, start);
     startCinemaBufferWatch();
     return true;
@@ -10614,6 +10924,11 @@
         title: source.title,
         transcode: Boolean(source.transcode),
         duration: Number(source.duration) || 0,
+        audio: Math.max(0, Number(source.audio) || 0),
+        audioTracks: Array.isArray(source.audioTracks) ? source.audioTracks : [],
+        subtitleTracks: Array.isArray(source.subtitleTracks)
+          ? source.subtitleTracks
+          : [],
       },
       time,
       paused,
@@ -10745,7 +11060,8 @@
       action !== "play" &&
       action !== "pause" &&
       action !== "seek" &&
-      action !== "heartbeat"
+      action !== "heartbeat" &&
+      action !== "audio"
     ) {
       return;
     }
@@ -10762,6 +11078,36 @@
     const paused =
       action === "pause" ? true : action === "play" ? false : Boolean(message.paused);
     cinemaSetClock(time, !paused);
+    if (action === "audio") {
+      // Ведущий сменил звуковую дорожку: у всех тот же дубляж и то же место.
+      const tracks = cinemaTracksList("audioTracks");
+      const next = Math.max(0, Number(message.audio) || 0);
+      if (!tracks.length || next >= tracks.length) {
+        return;
+      }
+      if (state.cinemaSource) {
+        state.cinemaSource.audio = next;
+      }
+      if (state.cinemaPending && state.cinemaPending.source) {
+        state.cinemaPending.source.audio = next;
+      }
+      if (!state.cinemaSource.url) {
+        return;
+      }
+      if (!state.cinemaOpen || cinemaRemoteWindowOpen()) {
+        renderCinemaTracks();
+        return;
+      }
+      renderCinemaTracks();
+      flashCinema(
+        `🔊 ${cinemaAuthor(message)}: ${cinemaTrackLabel(
+          tracks[next],
+          "№" + (next + 1)
+        )}`
+      );
+      applyCinemaSource(state.cinemaSource, { time, autoplay: !paused });
+      return;
+    }
     if (!state.cinemaSource.url) {
       // Фильм ещё не открыт: держим ожидающий источник в актуальном состоянии.
       if (state.cinemaPending && state.cinemaPending.source) {
@@ -10967,6 +11313,7 @@
       updateCinemaSeekUi();
     }
     updateCinemaRoleUi();
+    renderCinemaTracks();
     syncMediaSession();
     collapseChatForWorkspace();
   }
@@ -11320,6 +11667,9 @@
       title: payload.name || name || "Локальный файл",
       transcode: Boolean(info && info.transcode),
       duration: Number(info && info.duration) || 0,
+      audio: 0,
+      audioTracks: (info && info.audioTracks) || [],
+      subtitleTracks: (info && info.subtitleTracks) || [],
     };
     if (info && info.transcode) {
       setCinemaStatus("Сервер перекодирует фильм для браузера (MKV/HEVC/AC-3)…");
@@ -11372,6 +11722,9 @@
       title: payload.name || file.name || "Локальный файл",
       transcode: Boolean(info && info.transcode),
       duration: Number(info && info.duration) || 0,
+      audio: 0,
+      audioTracks: (info && info.audioTracks) || [],
+      subtitleTracks: (info && info.subtitleTracks) || [],
     };
     if (info && info.transcode) {
       setCinemaStatus("Сервер перекодирует фильм для браузера (MKV/HEVC/AC-3)…");
@@ -12991,6 +13344,18 @@
     });
     if (ui.cinemaFullscreenBtn) {
       ui.cinemaFullscreenBtn.addEventListener("click", toggleCinemaFullscreen);
+    }
+    if (ui.cinemaAudioSelect) {
+      ui.cinemaAudioSelect.addEventListener("change", () => {
+        if (!cinemaSelectAudio(ui.cinemaAudioSelect.value)) {
+          renderCinemaTracks();
+        }
+      });
+    }
+    if (ui.cinemaSubtitlesSelect) {
+      ui.cinemaSubtitlesSelect.addEventListener("change", () => {
+        cinemaSelectSubtitles(ui.cinemaSubtitlesSelect.value);
+      });
     }
     if (ui.cinemaPipBtn) {
       ui.cinemaPipBtn.addEventListener("click", () => {
@@ -23100,6 +23465,9 @@
     startCinemaSolo,
     loadCinemaSource,
     detectCinemaSource,
+    cinemaSelectAudio,
+    cinemaSelectSubtitles,
+    renderCinemaTracks,
     pickCinemaFile,
     toggleCinemaFullscreen,
     toggleCinemaPip,

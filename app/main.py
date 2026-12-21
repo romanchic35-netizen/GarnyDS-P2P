@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.3.4"
+APP_VERSION = "4.4.0"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -339,6 +339,9 @@ def data_dir() -> Path:
 
 
 UPLOADS_DIR_NAME = "uploads"
+# Скачанные обновления: установщик лежит здесь до запуска, а после установки
+# папка полностью очищается при старте новой версии.
+UPDATES_DIR_NAME = "updates"
 # Временные файлы браузерных загрузок и копии «Через сервер» живут сутки: сами
 # файлы комнаты раздаются с дисков участников, а копия на сервере нужна только
 # пока идёт скачивание или перемотка в кинозале. Когда копия удаляется, ссылка
@@ -429,6 +432,36 @@ def cleanup_uploads(max_age: float = UPLOADS_MAX_AGE) -> int:
     if removed:
         log(f"временные загрузки: удалено файлов {removed}")
     return removed
+
+
+def cleanup_update_leftovers(attempts: int = 15, delay: float = 2.0) -> int:
+    """Полностью очищает папку скачанных обновлений при старте программы.
+
+    После установки обновления в папке остаётся сам установщик (и, бывает,
+    недокачанный ``.part``): удалить его изнутри установки нельзя — Inno Setup
+    ещё держит файл. Поэтому чистит уже новая версия при старте; если файл
+    ещё занят, попытка повторяется через ``delay`` секунд (всего ``attempts``).
+    Несуществующую папку функция не создаёт. Возвращает число оставшихся файлов.
+    """
+    if updater is None:
+        return 0
+    folder = data_dir() / UPDATES_DIR_NAME
+    if not folder.is_dir():
+        return 0
+    tries = max(1, int(attempts))
+    leftover = 0
+    for attempt in range(tries):
+        try:
+            leftover = int(updater.cleanup_downloads(folder, APP_VERSION))
+        except Exception as exc:  # noqa: BLE001 - уборка не должна ломать старт
+            log(f"Обновление: очистка папки загрузок не удалась: {exc}")
+            return 0
+        if not leftover:
+            return 0
+        if attempt + 1 < tries:
+            time.sleep(delay)
+    log(f"Обновление: папка загрузок очистится при следующем запуске (осталось {leftover})")
+    return leftover
 
 
 def static_dir() -> Path:
@@ -2576,6 +2609,55 @@ def clean_file_name(raw: Optional[str]) -> str:
     return text[:MAX_FILE_NAME] or "file"
 
 
+# Сколько дорожек фильма хранить в памяти комнаты: в фильме их единицы.
+CINEMA_TRACKS_MAX = 32
+
+
+def clean_cinema_tracks(raw: Any, limit: int = CINEMA_TRACKS_MAX) -> List[Dict[str, Any]]:
+    """Дорожки фильма из сообщения клиента: только известные поля и длина.
+
+    Номер дорожки (``index``) сервер выдаёт сам по порядку: клиент не должен
+    подсунуть ``-map 0:a:999`` или отрицательный номер в команду ffmpeg.
+    """
+    result: List[Dict[str, Any]] = []
+    if not isinstance(raw, (list, tuple)):
+        return result
+    for item in raw:
+        if len(result) >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        try:
+            channels = int(item.get("channels") or 0)
+        except (TypeError, ValueError):
+            channels = 0
+        result.append(
+            {
+                "index": len(result),
+                "codec": str(item.get("codec") or "")[:24],
+                "channels": max(0, min(8, channels)),
+                "language": str(item.get("language") or "")[:16],
+                "title": str(item.get("title") or "")[:80],
+                "default": bool(item.get("default")),
+                "supported": bool(item.get("supported", True)),
+            }
+        )
+    return result
+
+
+def clean_cinema_audio(raw: Any, tracks: Any = None) -> int:
+    """Номер выбранной звуковой дорожки с проверкой по списку дорожек."""
+    try:
+        index = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    if index < 0:
+        return 0
+    if isinstance(tracks, (list, tuple)) and tracks:
+        return index if index < len(tracks) else 0
+    return index if index < CINEMA_TRACKS_MAX else 0
+
+
 def human_size(size: int) -> str:
     value = float(max(0, int(size)))
     for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
@@ -2843,6 +2925,11 @@ class Room:
         # говорит зрителям, что играть нужно через /api/cinema/stream, а не
         # напрямую (иначе MKV/HEVC у них не откроется).
         transcode = bool(source.get("transcode"))
+        # Дорожки фильма: звуковую переключает ведущий для всех, субтитры
+        # каждый зритель включает себе сам (в памяти комнаты — только список,
+        # чтобы его увидел и поздний участник).
+        audio_tracks = clean_cinema_tracks(source.get("audioTracks"))
+        subtitle_tracks = clean_cinema_tracks(source.get("subtitleTracks"))
         self._cinema = {
             "kind": str(source.get("kind") or "video")[:16],
             "provider": provider,
@@ -2859,6 +2946,9 @@ class Room:
             else "",
             "transcode": transcode,
             "duration": duration,
+            "audio": clean_cinema_audio(source.get("audio"), audio_tracks),
+            "audioTracks": audio_tracks,
+            "subtitleTracks": subtitle_tracks,
             "updated": time.time(),
         }
 
@@ -2873,6 +2963,12 @@ class Room:
             merged["time"] = 0.0
         merged["paused"] = bool(payload.get("paused"))
         merged["fromName"] = clean_peer_name(payload.get("fromName"))
+        # Ведущий переключил звуковую дорожку: новым участникам она тоже
+        # достанется выбранной (список дорожек уже хранится в комнате).
+        if payload.get("audio") is not None:
+            merged["audio"] = clean_cinema_audio(
+                payload.get("audio"), merged.get("audioTracks")
+            )
         merged["updated"] = time.time()
         self._cinema = merged
 
@@ -2905,6 +3001,18 @@ class Room:
             return True
         if str(self._cinema.get("provider") or "") != "internet":
             return True
+        leader = str(self._cinema.get("fromId") or "")
+        return not leader or leader == str(peer_id)
+
+    def cinema_can_set_audio(self, peer_id: str) -> bool:
+        """Звуковую дорожку фильма переключает ведущий — для всех зрителей.
+
+        Ведущий — тот, кто включил фильм (``fromId``): у фильма с диска и
+        интернет-потока это владелец источника. Если ведущий неизвестен
+        (старые клиенты без ``from``), переключение не запрещаем.
+        """
+        if self._cinema is None:
+            return False
         leader = str(self._cinema.get("fromId") or "")
         return not leader or leader == str(peer_id)
 
@@ -4351,6 +4459,11 @@ def create_app(
         try:
             # Копии браузерных загрузок не должны копиться на диске хоста.
             threading.Thread(target=cleanup_uploads, name="GarnyDS-Uploads", daemon=True).start()
+            # Скачанный установщик обновления после установки больше не нужен:
+            # новая версия при старте полностью очищает папку загрузок.
+            threading.Thread(
+                target=cleanup_update_leftovers, name="GarnyDS-Updates", daemon=True
+            ).start()
             if email_svc is not None:
                 try:
                     email_svc.autostart()
@@ -4467,7 +4580,7 @@ def create_app(
 
     def update_download_dir() -> Path:
         """Куда скачивается установщик: updates в каталоге данных."""
-        return data_dir() / "updates"
+        return data_dir() / UPDATES_DIR_NAME
 
     _update_auto_lock = threading.Lock()
     _update_auto_started = False
@@ -4521,6 +4634,7 @@ def create_app(
             APP_VERSION,
             update_download_dir(),
             run_update_exit_hooks,
+            release_single_instance,
         )
         return JSONResponse(data)
 
@@ -6854,7 +6968,9 @@ def create_app(
 
         MP4 с H.264/yuv420p и понятным браузеру звуком (AAC, MP3, Opus,
         Vorbis) играет сам (``directPlay``), остальное (MKV, AVI, HEVC,
-        AC-3, DTS, десять дорожек) требует ``transcode``.
+        AC-3, DTS, десять дорожек) требует ``transcode``. Здесь же списки
+        дорожек: ``audioTracks`` (выбирает ведущий) и ``subtitleTracks``
+        (субтитры каждый зритель включает себе сам).
         """
         empty = {
             "ok": False,
@@ -6868,6 +6984,9 @@ def create_app(
             "videoCodec": "",
             "pixelFormat": "",
             "audioCodec": "",
+            "audioTracks": [],
+            "subtitleTracks": [],
+            "multiAudio": False,
             "error": "",
             "cached": False,
         }
@@ -6894,7 +7013,7 @@ def create_app(
 
     @app.get("/api/cinema/stream")
     async def api_cinema_stream(
-        fileId: str = "", start: float = 0.0, sid: str = ""
+        fileId: str = "", start: float = 0.0, sid: str = "", audio: int = 0
     ) -> Response:
         """Отдаёт любой фильм как MP4 (H.264 + AAC) без кодеков в браузере.
 
@@ -6902,7 +7021,8 @@ def create_app(
         с диска и отдаёт fragmented MP4. Процесс ffmpeg живёт ровно столько,
         сколько идёт ответ; при перемотке клиент присылает новый ``start`` с
         тем же ``sid`` — прежний процесс гасится здесь же и не остаётся
-        читать диск.
+        читать диск. ``audio`` — номер звуковой дорожки фильма: ведущий
+        выбирает дубляж или оригинал для всех участников.
         """
         if cinema_transcode is None or cinema_streams is None:
             raise HTTPException(
@@ -6938,6 +7058,19 @@ def create_app(
             # Перемотка того же зрителя: старый поток останавливаем до запуска
             # нового, иначе на каждый seek накапливался бы лишний ffmpeg.
             await run_blocking(cinema_streams.stop, key)
+        # Номер дорожки приходит из адреса: проверяем его по списку файла,
+        # чтобы ffmpeg не искал несуществующий звук.
+        audio_tracks = probe.get("audioTracks") or []
+        try:
+            audio_index = int(audio or 0)
+        except (TypeError, ValueError):
+            audio_index = 0
+        if audio_index < 0:
+            audio_index = 0
+        if audio_tracks and audio_index >= len(audio_tracks):
+            raise HTTPException(status_code=400, detail="Нет такой звуковой дорожки")
+        if not audio_tracks and audio_index >= CINEMA_TRACKS_MAX:
+            audio_index = 0
         try:
             handle = await run_blocking(
                 cinema_streams.start,
@@ -6948,6 +7081,7 @@ def create_app(
                 path.name,
                 offset,
                 probe,
+                audio_index,
             )
         except RuntimeError as exc:
             log("кинозал: не удалось запустить ffmpeg: %s" % exc)
@@ -6960,6 +7094,67 @@ def create_app(
                 "Access-Control-Allow-Origin": "*",
                 "X-Cinema-Copy": "1" if handle.copy_video else "0",
                 "X-Cinema-Sid": key,
+                "X-Cinema-Audio": str(handle.audio),
+            },
+        )
+
+    @app.get("/api/cinema/subtitles")
+    async def api_cinema_subtitles(fileId: str = "", track: int = 0) -> Response:
+        """Субтитры фильма как WebVTT: каждый зритель включает их себе сам.
+
+        Дорожка не вжигается в картинку и не зависит от потока ffmpeg:
+        браузер сам накладывает текст на видео (``<track>``), поэтому у
+        одного зрителя субтитры есть, у другого — нет, а ведущий ничего не
+        переключает. Графические дорожки (PGS/DVD) не переводятся в текст —
+        для них возвращается понятная ошибка.
+        """
+        if cinema_transcode is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Субтитры недоступны: модуль перекодирования не загружен",
+            )
+        clean_id = str(fileId or "").strip()
+        if not FILE_ID_RE.match(clean_id):
+            raise HTTPException(status_code=400, detail="Некорректный идентификатор файла")
+        path, note = cinema_local_video(clean_id)
+        if path is None:
+            raise HTTPException(
+                status_code=409 if note else 404,
+                detail=note or "Файл не найден",
+            )
+        probe = await run_blocking(cinema_transcode.probe_file, str(path), log)
+        if not probe.get("ok"):
+            raise HTTPException(
+                status_code=415,
+                detail=str(probe.get("error") or "Формат файла не читается"),
+            )
+        tracks = probe.get("subtitleTracks") or []
+        try:
+            index = int(track)
+        except (TypeError, ValueError):
+            index = 0
+        if index < 0 or index >= len(tracks):
+            raise HTTPException(status_code=404, detail="Нет такой дорожки субтитров")
+        if not tracks[index].get("supported"):
+            raise HTTPException(
+                status_code=415,
+                detail="Графические субтитры (PGS/DVD) не поддерживаются: нужны текстовые (SRT/ASS)",
+            )
+        result = await run_blocking(
+            cinema_transcode.extract_subtitles, str(path), index, log
+        )
+        if not result.get("ok"):
+            raise HTTPException(
+                status_code=422,
+                detail=str(result.get("error") or "Субтитры не читаются"),
+            )
+        return Response(
+            content=bytes(result.get("data") or b""),
+            media_type="text/vtt; charset=utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*",
+                "X-Cinema-Track": str(index),
             },
         )
 
@@ -7600,6 +7795,14 @@ def create_app(
                     # Интернет-потоком управляет только ведущий: чужие команды
                     # не рассылаем, иначе зритель уводит фильм у всех.
                     if not room.cinema_can_control(peer_id):
+                        continue
+                    # Аудиодорожку фильма переключает ведущий: зритель не должен
+                    # менять звук остальным участникам комнаты.
+                    if (
+                        message_type == "cinema_sync"
+                        and str(message.get("action") or "") == "audio"
+                        and not room.cinema_can_set_audio(peer_id)
+                    ):
                         continue
                     # Отправителя подставляет сервер: клиент не подделает ведущего.
                     message["from"] = peer_id
@@ -8908,6 +9111,34 @@ def ensure_single_instance() -> bool:
         log(f"Мьютекс {name}: этот экземпляр первый")
         return True
     return True
+
+
+def release_single_instance() -> bool:
+    """Отдаёт именованный мьютекс перед запуском установщика обновления.
+
+    В installer.iss задан ``AppMutex``: пока мьютекс существует, Inno Setup
+    показывает окно «Обнаружен запущенный экземпляр GarnyDS» и ждёт нажатия
+    «Повторить» (даже при /SILENT). Поэтому перед стартом установщика хендл
+    закрывается, а окно и серверы закрывает хук выхода. Возвращает True, если
+    мьютекс был и закрыт.
+    """
+    global _single_instance_handle
+    handle = _single_instance_handle
+    if not handle:
+        return False
+    _single_instance_handle = None
+    if os.name != "nt":
+        return True
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        closed = bool(kernel32.CloseHandle(handle))
+    except AttributeError as exc:  # noqa: BLE001
+        log(f"Мьютекс: не удалось освободить ({exc})")
+        return False
+    log("Мьютекс: освобождён перед запуском установщика обновления")
+    return closed
 
 
 def find_app_window(timeout: float = 3.0) -> int:

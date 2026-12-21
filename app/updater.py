@@ -7,11 +7,17 @@
      кэшируется на ``CHECK_TTL`` секунд, чтобы не упираться в лимит GitHub;
   2. ``status()`` отдаёт состояние без сети — его опрашивает интерфейс;
   3. ``install()`` скачивает установщик в фоне (прогресс виден в статусе),
-     сверяет SHA-256 (digest из API или файл ``SHA256SUMS.txt`` релиза) и
-     запускает его с ключами ``/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS``.
+     сверяет SHA-256 (digest из API или файл ``SHA256SUMS.txt`` релиза),
+     отдаёт мьютекс одного экземпляра (``before_launch``) и запускает
+     установщик с ключами ``/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS``.
      Сразу после запуска приложение закрывается: Inno Setup сам освобождает
      занятые файлы, а программу после тихой установки запускает [Run] из
-     installer.iss.
+     installer.iss. Мьютекс отдаётся ДО запуска: с открытым хендлом установщик
+     (``AppMutex`` в installer.iss) показал бы окно «обнаружен запущенный
+     экземпляр GarnyDS» и ждал бы нажатия «Повторить»;
+  4. ``cleanup_downloads()`` полностью очищает папку скачанных обновлений —
+     её вызывает новая версия при старте: удалить установщик изнутри установки
+     нельзя, Inno Setup ещё держит файл.
 
 Модуль намеренно не знает про FastAPI и pywebview: пути и «как закрыться»
 передаёт ``main.py``. На телефоне (APK) установка не поддерживается — интерфейс
@@ -24,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -345,16 +352,75 @@ def _open_apk(current: str) -> Dict[str, Any]:
     return data
 
 
+def _keeps_installer(name: str, current: str) -> bool:
+    """Установщик новее установленной версии не трогаем: обновление не прошло."""
+    if not name.lower().endswith(SETUP_SUFFIX):
+        return False
+    version = _version_from_text(name)
+    return bool(version) and is_newer(version, current)
+
+
+def cleanup_downloads(target_dir: Path, current: str) -> int:
+    """Полностью очищает папку скачанных обновлений; возвращает число оставшихся.
+
+    Вызывается новая версия при старте (после установки обновления) и
+    ``install()`` перед новой загрузкой. Установщик новее текущей версии
+    остаётся: значит, установка не состоялась и файл ещё пригодится. Занятые
+    файлы (их ещё держит установщик) пропускаются — попытку повторит фоновый
+    поток при старте или следующий запуск. Несуществующую папку не создаёт.
+    """
+    folder = Path(target_dir)
+    with _lock:
+        if str(_state.get("stage") or "") in ("downloading", "installing", "ready"):
+            return 0
+    if not folder.is_dir():
+        return 0
+    try:
+        entries = list(folder.iterdir())
+    except OSError as exc:
+        _log("Обновление: папка загрузок недоступна: %s" % exc)
+        return 0
+    removed = 0
+    left = 0
+    for item in entries:
+        try:
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+                if item.exists():
+                    left += 1
+                else:
+                    removed += 1
+                continue
+            if _keeps_installer(item.name, current):
+                left += 1
+                continue
+            item.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            left += 1
+            continue
+    if removed:
+        _log("Обновление: папка загрузок очищена (удалено файлов %d)" % removed)
+    if left:
+        _log("Обновление: в папке загрузок осталось файлов %d" % left)
+    return left
+
+
 def install(
     current: str,
     target_dir: Path,
     before_install: Optional[Callable[[], None]] = None,
+    before_launch: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     """Скачивает установщик в фоне и запускает его.
 
-    ``before_install`` вызывается после запуска установщика: приложение
-    закрывает окно и серверы, чтобы Inno Setup заменил файлы.
-    На Android вместо загрузки возвращается ссылка на APK (``action=open``).
+    ``before_launch`` вызывается перед запуском установщика: приложение отдаёт
+    именованный мьютекс одного экземпляра (``AppMutex`` в installer.iss), иначе
+    Inno Setup показывает окно «обнаружен запущенный экземпляр GarnyDS» и ждёт,
+    пока программу закроют вручную. ``before_install`` вызывается после запуска
+    установщика: приложение закрывает окно и серверы, чтобы Inno Setup заменил
+    файлы. На Android вместо загрузки возвращается ссылка на APK
+    (``action=open``).
     """
     global _worker
     mode = platform_mode()
@@ -384,6 +450,11 @@ def install(
     if not asset_url or not is_newer(version, current):
         _fail("в последнем релизе нет установщика для Windows")
         return status(current)
+    # Прежние установщики в папке загрузок не копим: убираем их до скачивания.
+    try:
+        cleanup_downloads(Path(target_dir), current)
+    except Exception as exc:  # noqa: BLE001 - уборка не должна мешать обновлению
+        _log("Обновление: очистка папки загрузок не удалась: %s" % exc)
     with _lock:
         _state.update(
             {
@@ -403,6 +474,7 @@ def install(
                 Path(target_dir),
                 asset_sha,
                 before_install,
+                before_launch,
             ),
             name="garnyds-updater",
             daemon=True,
@@ -420,27 +492,35 @@ def _download(url: str, target: Path) -> None:
         url, headers={"User-Agent": "%s updater" % APP_NAME}
     )
     temp = target.with_name(target.name + ".part")
-    with urllib.request.urlopen(request, timeout=NETWORK_TIMEOUT) as response:
+    try:
+        with urllib.request.urlopen(request, timeout=NETWORK_TIMEOUT) as response:
+            try:
+                total = int(response.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            with _lock:
+                _state.update({"total": total, "downloaded": 0, "percent": 0.0})
+            done = 0
+            with temp.open("wb") as handle:
+                while True:
+                    chunk = response.read(DOWNLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    done += len(chunk)
+                    percent = (done * 100.0 / total) if total else 0.0
+                    with _lock:
+                        _state.update(
+                            {"downloaded": done, "percent": round(percent, 1)}
+                        )
+        temp.replace(target)
+    except BaseException:
+        # Обрыв сети, отмена или ошибка диска: недокачанный .part не оставляем.
         try:
-            total = int(response.headers.get("Content-Length") or 0)
-        except (TypeError, ValueError):
-            total = 0
-        with _lock:
-            _state.update({"total": total, "downloaded": 0, "percent": 0.0})
-        done = 0
-        with temp.open("wb") as handle:
-            while True:
-                chunk = response.read(DOWNLOAD_CHUNK)
-                if not chunk:
-                    break
-                handle.write(chunk)
-                done += len(chunk)
-                percent = (done * 100.0 / total) if total else 0.0
-                with _lock:
-                    _state.update(
-                        {"downloaded": done, "percent": round(percent, 1)}
-                    )
-    temp.replace(target)
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _sha256_file(path: Path) -> str:
@@ -478,6 +558,7 @@ def _download_and_launch(
     target_dir: Path,
     expected_sha: str,
     before_install: Optional[Callable[[], None]],
+    before_launch: Optional[Callable[[], None]] = None,
 ) -> None:
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset_name or "")
     if not name.lower().endswith(SETUP_SUFFIX):
@@ -522,11 +603,26 @@ def _download_and_launch(
             }
         )
     _log("Обновление: файл готов (%s байт), запускаю установщик" % size)
+    # Мьютекс одного экземпляра отдаём ДО старта установщика: с открытым
+    # хендлом Inno Setup (AppMutex в installer.iss) показал бы окно «обнаружен
+    # запущенный экземпляр GarnyDS» и ждал бы нажатия «Повторить».
+    if before_launch is not None:
+        try:
+            before_launch()
+        except Exception as exc:  # noqa: BLE001 - установку это не срывает
+            _log("Обновление: подготовка к запуску установщика не удалась: %s" % exc)
     try:
         _launch(target)
     except Exception as exc:  # noqa: BLE001
         _fail(str(exc) or exc.__class__.__name__)
         return
+    # Установщик уже работает из своей временной копии: если Windows отдала
+    # файл — убираем его сразу, иначе папку очистит старт новой версии.
+    try:
+        target.unlink(missing_ok=True)
+        _log("Обновление: установщик удалён из папки загрузок")
+    except OSError:
+        pass
     with _lock:
         _state.update({"stage": "installing"})
     _log("Обновление: установщик запущен, закрываю приложение")

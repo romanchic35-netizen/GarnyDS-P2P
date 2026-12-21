@@ -8,6 +8,8 @@
     а новый участник получает текущий фильм в welcome (позднее подключение);
   * фильм с диска включает только хост комнаты: проверяются запреты в app.js
     (cinemaCanPickFile) и в main.py (объявление фильма и cinema_load гостя);
+  * дорожки файла с диска: ffmpeg разбирает звук и субтитры, ведущий выбирает
+    звуковую дорожку для всех, субтитры каждый зритель включает себе сам;
   * поток перекодирования (MKV) у зрителя идёт через его /api/media/proxy и
     тянется с сервера хоста: свой /api/cinema/stream у зрителя отвечает 404,
     потому что файла на его компьютере нет.
@@ -77,6 +79,9 @@ def static_checks() -> None:
         ("cinema-catalog-btn", "index.html: кнопка «Каталог»"),
         ("cinema-catalog-input", "index.html: поиск по онлайн-каталогу"),
         ("cinema-catalog-grid", "index.html: сетка фильмов каталога"),
+        ("cinema-tracks", "index.html: панель дорожек фильма"),
+        ("cinema-audio-select", "index.html: выбор звуковой дорожки"),
+        ("cinema-subtitles-select", "index.html: выбор субтитров"),
         ("/static/vendor/hls/hls.min.js", "index.html: локальный hls.js"),
     ):
         report(f"{name}: {'есть' if needle in html else 'ОТСУТСТВУЕТ'}", needle in html)
@@ -106,6 +111,12 @@ def static_checks() -> None:
         ("/api/cinema/poster", "app.js: афиши через сервер комнаты"),
         ("function cinemaCatalogSearch", "app.js: поиск каталога"),
         ("function cinemaCatalogStart", "app.js: включение фильма из каталога"),
+        ("function renderCinemaTracks", "app.js: селекторы звука и субтитров"),
+        ("function cinemaSelectAudio", "app.js: ведущий меняет звук для всех"),
+        ("function cinemaSelectSubtitles", "app.js: зритель включает субтитры себе"),
+        ("function applyCinemaSubtitles", "app.js: WebVTT накладывается на <video>"),
+        ("function cinemaNeedsTranscode", "app.js: выбор дорожки требует потока"),
+        ("/api/cinema/subtitles", "app.js: субтитры отдельным WebVTT"),
         ("set_fullscreen", "app.js: нативный полный экран окна"),
     ):
         report(f"{name}: {'есть' if needle in js else 'ОТСУТСТВУЕТ'}", needle in js)
@@ -121,6 +132,7 @@ def static_checks() -> None:
     report("styles.css: .cinema-catalog", ".cinema-catalog" in css)
     report("styles.css: .cinema-card", ".cinema-card" in css)
     report("styles.css: .cinema-chip", ".cinema-chip" in css)
+    report("styles.css: .cinema-tracks", ".cinema-tracks" in css)
 
     for needle, name in (
         ('@app.get("/media/{file_id}")', "main.py: /media/<id>"),
@@ -140,6 +152,12 @@ def static_checks() -> None:
         ('"cinema": room.cinema_now()', "main.py: фильм в welcome"),
         ('if kind == "cinema" and not is_host', "main.py: фильм гостя не объявляется"),
         ("фильм с диска гостя не включён", "main.py: cinema_load гостя отклоняется"),
+        ('@app.get("/api/cinema/stream")', "main.py: поток перекодирования"),
+        ('@app.get("/api/cinema/info")', "main.py: параметры файла"),
+        ('@app.get("/api/cinema/subtitles")', "main.py: субтитры WebVTT"),
+        ("def clean_cinema_tracks", "main.py: списки дорожек из сообщения"),
+        ("def clean_cinema_audio", "main.py: номер звуковой дорожки"),
+        ("def cinema_can_set_audio", "main.py: звук переключает ведущий"),
     ):
         report(f"{name}: {'есть' if needle in server else 'ОТСУТСТВУЕТ'}", needle in server)
 
@@ -442,6 +460,237 @@ def guest_transcode_proxy_check() -> None:
             pass
 
 
+# ------------------- дорожки фильма: звук и субтитры --------------------- #
+def make_tracks_mkv(folder: Path, ffmpeg: str) -> Optional[Path]:
+    """MKV с двумя звуковыми дорожками и текстовыми субтитрами.
+
+    Первая дорожка — русская (440 Гц), вторая — английская (880 Гц):
+    по ним видно, что ffmpeg получил именно выбранный ``-map 0:a:N``.
+    """
+    import subprocess
+
+    subs = folder / "subs.srt"
+    subs.write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nПривет из субтитров\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nВторая строка\n",
+        encoding="utf-8",
+    )
+    target = folder / "multi.mkv"
+    command = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=320x240:rate=15:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=3",
+        "-i",
+        str(subs),
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:a",
+        "-map",
+        "3:s",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        "-c:s",
+        "srt",
+        "-metadata:s:a:0",
+        "language=rus",
+        "-metadata:s:a:1",
+        "language=eng",
+        "-metadata:s:a:0",
+        "title=Русский",
+        "-metadata:s:a:1",
+        "title=English",
+        "-metadata:s:s:0",
+        "language=rus",
+        "-shortest",
+        str(target),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=90,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        report(f"многодорожечный MKV: ffmpeg не запустился ({exc})", None)
+        return None
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        error = (result.stderr or b"").decode("utf-8", "replace").strip()
+        report(f"многодорожечный MKV не создан: {error or result.returncode}", None)
+        return None
+    return target
+
+
+def tracks_http_checks(port: int, file_id: str, plain_id: str) -> None:
+    """HTTP-часть дорожек: списки в /info, поток с audio=N и WebVTT."""
+    status, _, body = http_get(
+        f"http://127.0.0.1:{port}/api/cinema/info?fileId={file_id}"
+    )
+    info = json.loads(body.decode("utf-8") or "{}") if status == 200 else {}
+    report(
+        "/api/cinema/info: %s, дорожек звука=%s, субтитров=%s, transcode=%s"
+        % (
+            status,
+            len(info.get("audioTracks") or []),
+            len(info.get("subtitleTracks") or []),
+            info.get("transcode"),
+        ),
+        status == 200
+        and len(info.get("audioTracks") or []) == 2
+        and len(info.get("subtitleTracks") or []) == 1
+        and info.get("transcode") is True,
+    )
+
+    status, headers, body = http_get(
+        f"http://127.0.0.1:{port}/api/cinema/stream"
+        f"?fileId={file_id}&start=0.0&sid=tracks1&audio=1"
+    )
+    report(
+        "поток со второй дорожкой: %s %s %s байт, X-Cinema-Audio=%s"
+        % (
+            status,
+            headers.get("content-type", ""),
+            len(body),
+            headers.get("x-cinema-audio", "-"),
+        ),
+        status == 200
+        and headers.get("content-type", "").startswith("video/mp4")
+        and len(body) > 50_000
+        and headers.get("x-cinema-audio") == "1",
+    )
+
+    status, _, _ = http_get(
+        f"http://127.0.0.1:{port}/api/cinema/stream"
+        f"?fileId={file_id}&start=0.0&sid=tracks2&audio=9"
+    )
+    report(f"несуществующая дорожка звука -> {status}", status == 400)
+
+    status, headers, body = http_get(
+        f"http://127.0.0.1:{port}/api/cinema/subtitles?fileId={file_id}&track=0"
+    )
+    text = body.decode("utf-8", "replace")
+    report(
+        "субтитры WebVTT: %s %s %s"
+        % (status, headers.get("content-type", ""), text[:16].replace("\n", " ")),
+        status == 200
+        and headers.get("content-type", "").startswith("text/vtt")
+        and "WEBVTT" in text
+        and "Привет из субтитров" in text,
+    )
+
+    status, _, _ = http_get(
+        f"http://127.0.0.1:{port}/api/cinema/subtitles?fileId={file_id}&track=7"
+    )
+    report(f"несуществующая дорожка субтитров -> {status}", status == 404)
+
+    if plain_id:
+        status, _, _ = http_get(
+            f"http://127.0.0.1:{port}/api/cinema/subtitles?fileId={plain_id}&track=0"
+        )
+        report(f"файл без субтитров -> {status}", status == 404)
+
+
+def tracks_check() -> None:
+    """Выбор звука ведущим и субтитры для каждого зрителя.
+
+    Проверяется весь путь файла с диска: ffmpeg разбирает дорожки, сервер
+    хранит их списки, поток идёт с ``audio=N``, а субтитры отдаются
+    отдельным WebVTT и не зависят от потока.
+    """
+    transcode = getattr(app_main, "cinema_transcode", None)
+    ffmpeg = transcode.find_ffmpeg() if transcode is not None else ""
+    if not ffmpeg:
+        report("дорожки фильма: нет cinema_transcode/ffmpeg, проверка пропущена", None)
+        return
+
+    tempdir = Path(tempfile.mkdtemp(prefix="garnyds-cinema-tracks-"))
+    movie = make_tracks_mkv(tempdir, ffmpeg)
+    single = make_test_mkv(tempdir, ffmpeg)
+    if movie is None:
+        return
+
+    probe = transcode.probe_file(str(movie))
+    audio_tracks = probe.get("audioTracks") or []
+    subtitle_tracks = probe.get("subtitleTracks") or []
+    report(
+        f"ffmpeg разобрал дорожки: звук={len(audio_tracks)}, субтитры={len(subtitle_tracks)}",
+        probe.get("ok") is True
+        and len(audio_tracks) == 2
+        and len(subtitle_tracks) == 1
+        and bool(subtitle_tracks[0].get("supported")),
+    )
+    report(
+        "названия и языки дорожек: %s"
+        % " | ".join(
+            "%s/%s" % (row.get("language") or "-", row.get("title") or "-")
+            for row in audio_tracks
+        ),
+        len(audio_tracks) == 2
+        and str(audio_tracks[1].get("language") or "") == "eng"
+        and "English" in str(audio_tracks[1].get("title") or ""),
+    )
+    command = transcode.build_command(ffmpeg, str(movie), audio=1)
+    report(
+        "вторая дорожка попадает в команду ffmpeg: -map 0:a:1?",
+        any(str(part).startswith("0:a:1") for part in command)
+        and not any(str(part).startswith("0:a:0") for part in command),
+    )
+
+    registry = app_main.FileRegistry()
+    entry = registry.register(str(movie), movie.name)
+    file_id = str(entry["id"])
+    plain_id = ""
+    if single is not None:
+        plain_id = str(registry.register(str(single), single.name)["id"])
+
+    share_port = free_port()
+    share_server = start_uvicorn(app_main.create_share_app(registry), share_port)
+    app_port = free_port()
+    app = app_main.create_app(
+        host_port=app_port,
+        host_mode=True,
+        registry=registry,
+        share_port=share_port,
+    )
+    app_server = start_uvicorn(app, app_port)
+
+    try:
+        if not (wait_port(share_port) and wait_port(app_port)):
+            report("сервер дорожек не поднялся", False)
+            return
+        tracks_http_checks(app_port, file_id, plain_id)
+    finally:
+        for server in (app_server, share_server):
+            server.should_exit = True
+        time.sleep(0.6)
+        try:
+            for item in tempdir.iterdir():
+                if item.is_file():
+                    item.unlink(missing_ok=True)
+            tempdir.rmdir()
+        except OSError:
+            pass
+
+
 # ------------------------------- WebSocket -------------------------------- #
 async def recv_type(
     websocket: Any, wanted: str, timeout: float = 8.0
@@ -534,6 +783,14 @@ async def ws_flow(port: int) -> None:
         "url": "http://127.0.0.1:9/stream.mp4",
         "link": "https://example.com/watch/1",
         "title": "Интернет-поток",
+        "audio": 1,
+        "audioTracks": [
+            {"index": 0, "codec": "aac", "channels": 2, "language": "rus", "title": "Русский"},
+            {"index": 1, "codec": "aac", "channels": 2, "language": "eng", "title": "English"},
+        ],
+        "subtitleTracks": [
+            {"index": 0, "codec": "subrip", "language": "rus", "title": "Русские", "supported": True},
+        ],
     }
     await host.send(
         json.dumps(
@@ -558,6 +815,19 @@ async def ws_flow(port: int) -> None:
         and leader_cinema.get("provider") == "internet"
         and leader_cinema.get("fromId") == welcome_host.get("peerId"),
     )
+    report(
+        "поздний участник видит выбранный звук и списки дорожек: audio=%s, "
+        "звук=%s, субтитры=%s"
+        % (
+            leader_cinema.get("audio"),
+            len(leader_cinema.get("audioTracks") or []),
+            len(leader_cinema.get("subtitleTracks") or []),
+        ),
+        leader_cinema.get("audio") == 1
+        and len(leader_cinema.get("audioTracks") or []) == 2
+        and len(leader_cinema.get("subtitleTracks") or []) == 1
+        and (leader_cinema.get("audioTracks") or [{}])[1].get("language") == "eng",
+    )
 
     await guest.send(
         json.dumps({"type": "cinema_sync", "action": "seek", "time": 5.0, "paused": True})
@@ -565,6 +835,28 @@ async def ws_flow(port: int) -> None:
     report(
         "команда зрителя не рассылается (управляет ведущий)",
         await recv_type(host, "cinema_sync", timeout=1.5) is None,
+    )
+    # Звук переключает только ведущий: зритель не меняет дорожку остальным.
+    await guest.send(
+        json.dumps(
+            {"type": "cinema_sync", "action": "audio", "audio": 1, "time": 5.0}
+        )
+    )
+    report(
+        "зритель не переключает звук остальным",
+        await recv_type(host, "cinema_sync", timeout=1.5) is None,
+    )
+    await host.send(
+        json.dumps({"type": "cinema_sync", "action": "audio", "audio": 0, "time": 9.0})
+    )
+    switched = await recv_type(guest, "cinema_sync")
+    report(
+        "ведущий переключил звук: гость получил дорожку %s"
+        % (switched or {}).get("audio"),
+        bool(switched)
+        and switched.get("action") == "audio"
+        and switched.get("audio") == 0
+        and switched.get("from") == welcome_host.get("peerId"),
     )
     await guest.send(json.dumps({"type": "cinema_stop"}))
     report(
@@ -705,6 +997,7 @@ def main() -> int:
         static_checks()
         run_server_checks()
         guest_transcode_proxy_check()
+        tracks_check()
     except Exception as exc:  # noqa: BLE001
         # Проверка не должна терять отчёт: печатаем причину и всё равно пишем итог.
         report(f"проверка прервана ошибкой: {exc}", False)

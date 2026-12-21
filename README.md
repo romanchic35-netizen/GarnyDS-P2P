@@ -246,11 +246,23 @@ tools\installer_check.py` (версия в ресурсе, свежесть сб
 GarnyDS, заменяет файлы и возвращает программу в работу. На Android кнопка
 открывает ссылку на APK: установить пакет изнутри приложения Android не даёт.
 
+Установщик складывается в `%APPDATA%\GarnyDS\updates` (во время загрузки рядом
+лежит `*.part`). Папка не копится: новая версия при старте полностью её
+очищает (`updater.cleanup_downloads`), а если файл ещё держит установщик —
+повторяет попытку; недокачанный `*.part` удаляется сразу при обрыве загрузки,
+старые установщики — перед новой загрузкой. Не удаляется только установщик
+новее установленной версии: значит, обновление не состоялось и файл ещё нужен.
+
+Перед запуском установщика приложение отдаёт именованный мьютекс одного
+экземпляра (`release_single_instance`), поэтому окно установщика «Обнаружен
+запущенный экземпляр GarnyDS» не появляется: Inno Setup сразу закрывает
+программу по `/CLOSEAPPLICATIONS` и ставит новую версию.
+
 Посмотреть мастер, не устанавливая программу и не подтверждая UAC:
 
 ```powershell
-& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.3.3 /DLowPriv tools\installer.iss
-# dist\GarnyDS-4.3.3-setup-preview.exe
+& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.4.0 /DLowPriv tools\installer.iss
+# dist\GarnyDS-4.4.0-setup-preview.exe
 ```
 
 Иконка окна, `.exe` и favicon собираются из `app\bear_*.png` скриптом
@@ -266,11 +278,11 @@ GarnyDS, заменяет файлы и возвращает программу 
 # один раз: JDK 17, Android SDK (platform 35), Gradle 8.11.1
 powershell -ExecutionPolicy Bypass -File tools\android_setup.ps1
 
-# сборка: dist\GarnyDS-4.3.4-android.apk
+# сборка: dist\GarnyDS-4.4.0-android.apk
 powershell -ExecutionPolicy Bypass -File tools\build_android.ps1
 ```
 
-Установка на телефон: `adb install -r "dist\GarnyDS-4.3.4-android.apk"` или
+Установка на телефон: `adb install -r "dist\GarnyDS-4.4.0-android.apk"` или
 перенос файла вручную. На смартфоне интерфейс открывается в мобильной
 раскладке: остаются комнаты, игры (в том числе «Игры без комнаты»), чат,
 передача файлов из памяти телефона и ссылка на видео в кинозале. Виртуальная

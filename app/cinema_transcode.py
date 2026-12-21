@@ -13,14 +13,20 @@
 * :func:`find_ffmpeg` — поиск ``ffmpeg.exe`` (переменная окружения, папка
   сборки, ``tools/ffmpeg``, PATH);
 * :func:`probe_file` — разбор вывода ``ffmpeg -i``: длительность, контейнер,
-  видеокодек с пиксельным форматом и звуковой кодек первой дорожки;
+  видеокодек с пиксельным форматом, звуковой кодек первой дорожки и списки
+  звуковых (:data:`parse_tracks`) и субтитровых дорожек;
 * :func:`direct_play_safe` — можно ли отдать файл браузеру как есть. Прямой
   проигрыш разрешён только для MP4/MOV с h264+yuv420p и понятным браузеру
   звуком (AAC, MP3, Opus, Vorbis) либо для WebM с VP8/VP9/AV1. Иначе MKV с
   AC-3 или DTS играл бы без звука: контейнер Chromium разбирает, а звук нет;
 * :func:`build_command` — команда перекодирования: ``-c:v copy`` для
   h264/yuv420p (видео можно не трогать) либо ``libx264`` с настройками
-  «быстро и без задержек», звук всегда AAC stereo 48 кГц;
+  «быстро и без задержек», звук всегда AAC stereo 48 кГц. Параметр ``audio``
+  выбирает звуковую дорожку (``-map 0:a:N``): в MKV их часто несколько
+  (дубляж, оригинал, комментарий), а браузер играет только первую;
+* :func:`extract_subtitles` — текстовая дорожка субтитров в WebVTT: каждый
+  зритель выбирает субтитры сам, они не вжигаются в картинку и не зависят от
+  перекодирования видео;
 * :class:`StreamManager` — учёт процессов по ``sid`` клиента: остановка
   потока зрителя не трогает потоки остальных, а при закрытии кинозала,
   выходе из комнаты и остановке сервера все процессы гарантированно
@@ -108,6 +114,41 @@ WEBM_VIDEO_CODECS = {"vp8", "vp9", "av1"}
 # перекодируется в AAC.
 DIRECT_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis"}
 
+# Субтитры, которые ffmpeg переводит в WebVTT (текстовые). Графические
+# (PGS от Blu-ray, DVD) в текст не переводятся: их пришлось бы вжигать в
+# картинку, а это перекодирование видео — такие дорожки не предлагаем.
+TEXT_SUBTITLE_CODECS = {
+    "subrip",
+    "srt",
+    "ass",
+    "ssa",
+    "mov_text",
+    "webvtt",
+    "text",
+    "microdvd",
+    "mpl2",
+    "jacosub",
+    "sami",
+    "realtext",
+    "subviewer",
+    "subviewer1",
+    "vplayer",
+    "pjs",
+    "stl",
+    "scc",
+    "aqtitle",
+    "lrc",
+}
+
+# Сколько дорожек показывать в интерфейсе: в фильме их единицы, а не сотни.
+MAX_TRACKS = 32
+# Субтитры читаются один раз и кэшируются: перемотка не должна повторять запуск.
+SUBTITLE_TIMEOUT = 30.0
+SUBTITLE_CACHE_TTL = 3600.0
+SUBTITLE_CACHE_LIMIT = 16
+# Больше этого объёма WebVTT в памяти держать не нужно (это часы текста).
+SUBTITLE_MAX_BYTES = 8 * 1024 * 1024
+
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _VIDEO_RE = re.compile(
     r"Stream #\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?[^:]*: Video: ([A-Za-z0-9_]+)"
@@ -117,11 +158,20 @@ _AUDIO_RE = re.compile(
 )
 _VIDEO_LINE_RE = re.compile(r"Stream #\d+:\d+.*?: Video:")
 _INPUT_RE = re.compile(r"^Input #\d+,\s*(.+?),\s*from\s", re.MULTILINE)
+_STREAM_RE = re.compile(
+    r"Stream #\d+:(\d+)(?:\[[^\]]*\])?(?:\(([^)]*)\))?[^:]*: "
+    r"(Video|Audio|Subtitle|Data|Attachment):\s*(.*)"
+)
+_TITLE_LINE_RE = re.compile(r"^\s*title\s*:\s*(.+?)\s*$")
+_LANGUAGE_LINE_RE = re.compile(r"^\s*language\s*:\s*([A-Za-z0-9_-]+)\s*$")
+_FLAGS_RE = re.compile(r"\(([^)]*(?:default|forced)[^)]*)\)", re.IGNORECASE)
 
 _ffmpeg_cache_lock = threading.Lock()
 _ffmpeg_cache: Dict[str, Any] = {"value": None, "checked": False}
 _probe_cache_lock = threading.Lock()
 _probe_cache: Dict[str, Dict[str, Any]] = {}
+_subtitle_cache_lock = threading.Lock()
+_subtitle_cache: Dict[str, Dict[str, Any]] = {}
 
 
 def _exe_suffix() -> str:
@@ -235,6 +285,8 @@ def clear_cache() -> None:
         _ffmpeg_cache["checked"] = False
     with _probe_cache_lock:
         _probe_cache.clear()
+    with _subtitle_cache_lock:
+        _subtitle_cache.clear()
 
 
 def ffmpeg_hint() -> str:
@@ -276,6 +328,90 @@ def _pixel_format_in(line: str) -> str:
     return ""
 
 
+def subtitle_supported(codec: str) -> bool:
+    """Переводится ли эта дорожка субтитров в WebVTT (текстовые — да)."""
+    return str(codec or "").strip().lower() in TEXT_SUBTITLE_CODECS
+
+
+def _channels_from(rest: str) -> int:
+    """Число каналов звуковой дорожки из строки ``Audio: … 5.1(side) …``."""
+    text = str(rest or "")
+    if re.search(r"\bstereo\b", text):
+        return 2
+    if re.search(r"\bmono\b", text):
+        return 1
+    match = re.search(r"\b(\d+)\.(\d+)(?:\([^)]*\))?", text)
+    if match:
+        try:
+            return int(match.group(1)) + int(match.group(2))
+        except (TypeError, ValueError):
+            return 0
+    match = re.search(r"\b(\d+)\s+channels?\b", text)
+    if match:
+        try:
+            return int(match.group(1))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _stream_flags(rest: str) -> str:
+    """Пометки ``(default)`` / ``(forced)`` из конца строки потока."""
+    tail = str(rest or "")
+    match = _FLAGS_RE.search(tail)
+    return match.group(1).strip().lower() if match else ""
+
+
+def parse_tracks(text: str, limit: int = MAX_TRACKS) -> Dict[str, List[Dict[str, Any]]]:
+    """Списки звуковых и субтитровых дорожек из вывода ``ffmpeg -i``.
+
+    Номер дорожки (``index``) — её порядок среди потоков того же типа:
+    именно его принимают ``-map 0:a:N`` и ``-map 0:s:N``. Язык берётся из
+    ``Stream #0:1(rus): …``, название — из ``Metadata: title : …``.
+    """
+    audio: List[Dict[str, Any]] = []
+    subtitles: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    for line in str(text or "").splitlines():
+        match = _STREAM_RE.search(line)
+        if match:
+            current = None
+            _number, language, kind, rest = match.groups()
+            lang = str(language or "").strip().lower()[:16]
+            codec = (str(rest or "").split(",", 1)[0].split(" ", 1)[0] or "").strip().lower()
+            if kind == "Audio" and len(audio) < limit:
+                current = {
+                    "index": len(audio),
+                    "codec": codec[:24],
+                    "channels": _channels_from(rest),
+                    "language": lang,
+                    "title": "",
+                    "default": "default" in _stream_flags(rest),
+                }
+                audio.append(current)
+            elif kind == "Subtitle" and len(subtitles) < limit:
+                current = {
+                    "index": len(subtitles),
+                    "codec": codec[:24],
+                    "language": lang,
+                    "title": "",
+                    "default": "default" in _stream_flags(rest),
+                    "supported": subtitle_supported(codec),
+                }
+                subtitles.append(current)
+            continue
+        if current is None:
+            continue
+        title = _TITLE_LINE_RE.match(line)
+        if title and not current.get("title"):
+            current["title"] = title.group(1)[:80]
+            continue
+        language = _LANGUAGE_LINE_RE.match(line)
+        if language and not current.get("language"):
+            current["language"] = language.group(1).strip().lower()[:16]
+    return {"audioTracks": audio, "subtitleTracks": subtitles}
+
+
 def parse_probe_text(text: str) -> Dict[str, Any]:
     """Разбирает вывод ``ffmpeg -i`` без запуска процесса (тестируется отдельно)."""
     body = str(text or "")
@@ -302,12 +438,16 @@ def parse_probe_text(text: str) -> Dict[str, Any]:
     match = _INPUT_RE.search(body)
     if match:
         container = match.group(1).strip().lower()
+    tracks = parse_tracks(body)
     return {
         "duration": _parse_clock(body),
         "container": container,
         "videoCodec": video_codec,
         "pixelFormat": pixel_format,
         "audioCodec": audio_codec,
+        "audioTracks": tracks["audioTracks"],
+        "subtitleTracks": tracks["subtitleTracks"],
+        "multiAudio": len(tracks["audioTracks"]) > 1,
     }
 
 
@@ -408,6 +548,9 @@ def probe_file(
         "videoCodec": "",
         "pixelFormat": "",
         "audioCodec": "",
+        "audioTracks": [],
+        "subtitleTracks": [],
+        "multiAudio": False,
         "copyVideo": False,
         "copyAudio": False,
         "directPlay": False,
@@ -466,16 +609,34 @@ def probe_file(
 
 
 
+def audio_map_for(audio: Any = None) -> str:
+    """Карта звуковой дорожки для ``-map``: ``0:a:N?`` (``?`` — не обязательна).
+
+    Номер дорожки приходит из интерфейса уже проверенным, но команда
+    собирается и в тестах, поэтому значение приводится к неотрицательному
+    числу: отрицательное или мусор означают первую дорожку.
+    """
+    try:
+        index = int(audio)
+    except (TypeError, ValueError):
+        index = 0
+    if index < 0 or index >= MAX_TRACKS:
+        index = 0
+    return "0:a:%d?" % index
+
+
 def build_command(
     ffmpeg: str,
     path: str,
     start: float = 0.0,
     probe: Optional[Dict[str, Any]] = None,
+    audio: Optional[int] = None,
 ) -> List[str]:
     """Команда перекодирования в fragmented MP4 на stdout.
 
     ``-ss`` стоит до ``-i``: ffmpeg пропускает начало файла, не декодируя
     его целиком, поэтому перемотка в кинозале срабатывает быстро.
+    ``audio`` выбирает звуковую дорожку фильма (в MKV их несколько).
     """
     info = probe or {}
     copy_video = copy_video_safe(info)
@@ -484,7 +645,7 @@ def build_command(
     if offset > 0.05:
         command += ["-ss", "%.3f" % offset]
     command += ["-i", str(path)]
-    command += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
+    command += ["-map", "0:v:0", "-map", audio_map_for(audio), "-sn", "-dn"]
     if copy_video:
         command += ["-c:v", "copy"]
     else:
@@ -530,6 +691,122 @@ def build_command(
     return command
 
 
+def build_subtitle_command(ffmpeg: str, path: str, track: int = 0) -> List[str]:
+    """Команда перевода текстовой дорожки субтитров в WebVTT на stdout."""
+    try:
+        index = int(track)
+    except (TypeError, ValueError):
+        index = 0
+    if index < 0 or index >= MAX_TRACKS:
+        index = 0
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-map",
+        "0:s:%d" % index,
+        "-f",
+        "webvtt",
+        "pipe:1",
+    ]
+
+
+def _subtitle_cache_get(key: str) -> Optional[bytes]:
+    with _subtitle_cache_lock:
+        entry = _subtitle_cache.get(key)
+        if not entry:
+            return None
+        if time.time() - float(entry.get("cached") or 0.0) > SUBTITLE_CACHE_TTL:
+            _subtitle_cache.pop(key, None)
+            return None
+        return bytes(entry.get("value") or b"")
+
+
+def _subtitle_cache_put(key: str, value: bytes) -> None:
+    with _subtitle_cache_lock:
+        if len(_subtitle_cache) >= SUBTITLE_CACHE_LIMIT:
+            oldest = sorted(
+                _subtitle_cache.items(),
+                key=lambda item: float(item[1].get("cached") or 0.0),
+            )
+            for old_key, _ in oldest[: max(1, SUBTITLE_CACHE_LIMIT // 4)]:
+                _subtitle_cache.pop(old_key, None)
+        _subtitle_cache[key] = {"cached": time.time(), "value": bytes(value)}
+
+
+def extract_subtitles(
+    path: str, track: int = 0, logger: Optional[Callable[[str], None]] = None
+) -> Dict[str, Any]:
+    """Текстовая дорожка субтитров в WebVTT: ``{"ok": True, "data": b"WEBVTT…"}``.
+
+    Субтитры отдаются отдельным файлом, а не вжигаются в картинку: каждый
+    зритель включает их себе сам, перемотка и копирование видео не зависят
+    от субтитров, а процесс живёт доли секунды (в отличие от потока).
+    """
+    candidate = _safe_dir(path)
+    result: Dict[str, Any] = {"ok": False, "data": b"", "error": ""}
+    if candidate is None or not candidate.is_file():
+        result["error"] = "Файл недоступен"
+        return result
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        result["error"] = ffmpeg_hint()
+        return result
+    try:
+        stat = candidate.stat()
+    except OSError as exc:
+        result["error"] = "Не удалось прочитать файл: %s" % exc
+        return result
+    try:
+        index = int(track)
+    except (TypeError, ValueError):
+        index = 0
+    if index < 0:
+        index = 0
+    key = "%s|s%d" % (_cache_key(candidate, stat.st_size, stat.st_mtime), index)
+    cached = _subtitle_cache_get(key)
+    if cached is not None:
+        result["data"] = cached
+        result["ok"] = True
+        return result
+
+    command = build_subtitle_command(ffmpeg, str(candidate), index)
+    try:
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=SUBTITLE_TIMEOUT,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        result["error"] = "Субтитры не прочитались: файл не отвечает"
+        return result
+    except OSError as exc:
+        result["error"] = "ffmpeg не запустился: %s" % exc
+        return result
+    data = bytes(completed.stdout or b"")[:SUBTITLE_MAX_BYTES]
+    if completed.returncode != 0 or not data.strip():
+        tail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+        tail = " | ".join(tail.splitlines()[-2:])
+        if logger is not None:
+            logger(
+                "кинозал: субтитры «%s» (дорожка %d) не извлечены: %s"
+                % (candidate.name, index, tail or completed.returncode)
+            )
+        result["error"] = "Субтитры этой дорожки не читаются: нужны текстовые (SRT/ASS)"
+        return result
+    _subtitle_cache_put(key, data)
+    result["data"] = data
+    result["ok"] = True
+    return result
+
+
 def _terminate_process(proc: subprocess.Popen, timeout: float = 2.0) -> int:
     """Гасит процесс: сначала мягко, потом ``kill``. Возвращает код выхода."""
     try:
@@ -572,6 +849,7 @@ class StreamHandle:
         copy_video: bool,
         command: List[str],
         on_close: Optional[Callable[["StreamHandle"], None]] = None,
+        audio: int = 0,
     ) -> None:
         self.sid = sid
         self.proc = proc
@@ -579,6 +857,10 @@ class StreamHandle:
         self.name = name
         self.start = float(start or 0.0)
         self.copy_video = bool(copy_video)
+        try:
+            self.audio = max(0, int(audio or 0))
+        except (TypeError, ValueError):
+            self.audio = 0
         self.command = list(command)
         self.started = time.time()
         self.bytes_sent = 0
@@ -676,9 +958,10 @@ class StreamManager:
         name: str = "",
         start: float = 0.0,
         probe: Optional[Dict[str, Any]] = None,
+        audio: Optional[int] = None,
     ) -> StreamHandle:
         """Запускает ffmpeg и берёт процесс на учёт."""
-        command = build_command(ffmpeg, path, start=start, probe=probe)
+        command = build_command(ffmpeg, path, start=start, probe=probe, audio=audio)
         if self.count() >= self._max_streams:
             self.stop_oldest()
         try:
@@ -701,18 +984,20 @@ class StreamManager:
             copy_video=copy_video_safe(probe or {}),
             command=command,
             on_close=self._forget,
+            audio=int(audio or 0),
         )
         with self._lock:
             self._counter += 1
             self._streams[self._counter] = handle
         self._log(
-            "кинозал: ffmpeg запущен (pid %s, sid %s, «%s», с %.1f с%s)"
+            "кинозал: ffmpeg запущен (pid %s, sid %s, «%s», с %.1f с%s%s)"
             % (
                 proc.pid,
                 handle.sid or "—",
                 handle.name or "файл",
                 handle.start,
                 ", копия видео" if handle.copy_video else ", перекодирование",
+                (", звук %d" % handle.audio) if handle.audio else "",
             )
         )
         return handle
@@ -772,6 +1057,7 @@ class StreamManager:
                 "name": handle.name,
                 "start": handle.start,
                 "copyVideo": handle.copy_video,
+                "audio": handle.audio,
                 "bytes": handle.bytes_sent,
                 "age": max(0.0, time.time() - handle.started),
             }

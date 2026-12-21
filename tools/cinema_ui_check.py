@@ -991,6 +991,8 @@ async def check_ui(page: Page) -> None:
 
     await check_history(page)
 
+    await check_tracks(page)
+
     shot = await page.send("Page.captureScreenshot", format="png")
     data = (shot or {}).get("data") or ""
     if data:
@@ -998,6 +1000,179 @@ async def check_ui(page: Page) -> None:
         report("скриншот: %s" % SHOT, True)
     else:
         report("скриншот не получен", False)
+
+
+TRACKS_STATE_JS = """(() => {
+  const s = window.GarnyDS.state;
+  s.peerId = 'host-1';
+  s.cinemaLeaderId = 'host-1';
+  s.cinemaSubtitles = -1;
+  s.cinemaSource = {
+    kind: 'video', provider: 'room', fileId: 'abcdef1234567890',
+    url: 'http://127.0.0.1:9/api/files/abcdef1234567890/stream',
+    link: '', localUrl: '', title: 'Многодорожечный',
+    transcode: true, duration: 120, audio: 0,
+    audioTracks: [
+      { index: 0, codec: 'aac', channels: 2, language: 'rus',
+        title: 'Русский', supported: true },
+      { index: 1, codec: 'aac', channels: 2, language: 'eng',
+        title: 'English', supported: true }
+    ],
+    subtitleTracks: [
+      { index: 0, codec: 'subrip', language: 'rus',
+        title: 'Русские', supported: true }
+    ]
+  };
+  window.GarnyDS.renderCinemaTracks();
+  return true;
+})()"""
+
+TRACKS_READ_JS = """(() => {
+  const box = document.getElementById('cinema-tracks');
+  const audio = document.getElementById('cinema-audio-select');
+  const subs = document.getElementById('cinema-subtitles-select');
+  const options = (select) => Array.from(select ? select.options : [])
+    .map((item) => item.value + ':' + item.textContent);
+  const video = document.getElementById('cinema-video');
+  return {
+    hidden: box ? box.hidden : null,
+    audioHidden: document.getElementById('cinema-audio-wrap').hidden,
+    subsHidden: document.getElementById('cinema-subtitles-wrap').hidden,
+    audioOptions: options(audio),
+    subsOptions: options(subs),
+    audioValue: audio ? audio.value : '',
+    subsValue: subs ? subs.value : '',
+    audioDisabled: audio ? audio.disabled : null,
+    audioTitle: audio ? audio.title : '',
+    subsDisabled: subs ? subs.disabled : null,
+    audioIndex: Number((window.GarnyDS.state.cinemaSource || {}).audio || 0),
+    subtitles: Number(window.GarnyDS.state.cinemaSubtitles),
+    src: video ? String(video.getAttribute('src') || '') : '',
+    tracks: video
+      ? Array.from(video.querySelectorAll('track[data-cinema]'))
+          .map((node) => node.dataset.cinema + ':' + node.getAttribute('src'))
+      : []
+  };
+})()"""
+
+
+async def check_tracks(page: Page) -> None:
+    """Дорожки фильма с диска: звук у ведущего, субтитры у каждого зрителя."""
+    await page.eval(TRACKS_STATE_JS)
+    await asyncio.sleep(0.3)
+    leader = await page.eval(TRACKS_READ_JS) or {}
+    report(
+        "панель дорожек у ведущего: скрыта=%s, звук=%s, субтитры=%s, "
+        "опции звука=%s, опции субтитров=%s, звук выключен=%s"
+        % (
+            leader.get("hidden"),
+            leader.get("audioHidden"),
+            leader.get("subsHidden"),
+            leader.get("audioOptions"),
+            leader.get("subsOptions"),
+            leader.get("audioDisabled"),
+        ),
+        leader.get("hidden") is False
+        and leader.get("audioHidden") is False
+        and leader.get("subsHidden") is False
+        and leader.get("audioOptions") == ["0:Русский", "1:English"]
+        and leader.get("subsOptions") == ["-1:Выкл.", "0:Русские · Русский"]
+        and leader.get("audioValue") == "0"
+        and leader.get("subsValue") == "-1"
+        and leader.get("audioDisabled") is False,
+    )
+
+    switched = await page.eval(
+        "(() => {"
+        " const ok = window.GarnyDS.cinemaSelectAudio('1');"
+        " const select = document.getElementById('cinema-audio-select');"
+        " return { ok: Boolean(ok), value: select.value,"
+        "   audio: Number((window.GarnyDS.state.cinemaSource || {}).audio || 0),"
+        "   src: String(document.getElementById('cinema-video')"
+        "     .getAttribute('src') || '') };"
+        "})()"
+    ) or {}
+    report(
+        "ведущий переключил звук: audio=%s, селект=%s, поток=%s"
+        % (
+            switched.get("audio"),
+            switched.get("value"),
+            str(switched.get("src") or "")[-42:],
+        ),
+        bool(switched.get("ok"))
+        and switched.get("audio") == 1
+        and switched.get("value") == "1"
+        and "audio=1" in str(switched.get("src") or ""),
+    )
+
+
+    viewer = await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " s.peerId = 'guest-1';"
+        " s.cinemaLeaderId = 'host-1';"
+        " window.GarnyDS.renderCinemaTracks();"
+        " const select = document.getElementById('cinema-audio-select');"
+        " const before = Number((s.cinemaSource || {}).audio || 0);"
+        " const ok = window.GarnyDS.cinemaSelectAudio('0');"
+        " return { disabled: select.disabled, title: select.title,"
+        "   before: before, ok: Boolean(ok),"
+        "   after: Number((s.cinemaSource || {}).audio || 0) };"
+        "})()"
+    ) or {}
+    report(
+        "у зрителя звук только для чтения: выключен=%s, подсказка=%s, "
+        "audio=%s -> %s"
+        % (
+            viewer.get("disabled"),
+            str(viewer.get("title") or "")[:40],
+            viewer.get("before"),
+            viewer.get("after"),
+        ),
+        viewer.get("disabled") is True
+        and bool(viewer.get("title"))
+        and viewer.get("before") == 1
+        and viewer.get("after") == 1
+        and viewer.get("ok") is False,
+    )
+
+    subs = await page.eval(
+        "(() => {"
+        " const on = window.GarnyDS.cinemaSelectSubtitles('0');"
+        " const video = document.getElementById('cinema-video');"
+        " const shown = Array.from(video.querySelectorAll('track[data-cinema]'))"
+        "   .map((node) => ({ index: node.dataset.cinema,"
+        "     src: node.getAttribute('src') || '',"
+        "     lang: node.getAttribute('srclang') || '' }));"
+        " const off = window.GarnyDS.cinemaSelectSubtitles('-1');"
+        " const left = video.querySelectorAll('track[data-cinema]').length;"
+        " return { on: on, off: off, shown: shown, left: left,"
+        "   stored: Number(window.GarnyDS.state.cinemaSubtitles),"
+        "   value: document.getElementById('cinema-subtitles-select').value };"
+        "})()"
+    ) or {}
+    shown = (subs.get("shown") or [{}])[0]
+    report(
+        "субтитры зрителя: включены=%s, выключены=%s, дорожка=%s (%s), "
+        "осталось=%s, селект=%s"
+        % (
+            subs.get("on"),
+            subs.get("off"),
+            shown.get("index"),
+            str(shown.get("src") or "")[:56],
+            subs.get("left"),
+            subs.get("value"),
+        ),
+        subs.get("on") == 0
+        and subs.get("off") == -1
+        and shown.get("index") == "0"
+        and "/api/cinema/subtitles?fileId=abcdef1234567890&track=0"
+        in str(shown.get("src") or "")
+        and shown.get("lang") == "rus"
+        and subs.get("left") == 0
+        and subs.get("stored") == -1
+        and subs.get("value") == "-1",
+    )
 
 
 async def main_async(debug_port: int, port: int) -> bool:
