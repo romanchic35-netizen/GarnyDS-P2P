@@ -118,8 +118,29 @@ def static_checks() -> None:
         ("function cinemaNeedsTranscode", "app.js: выбор дорожки требует потока"),
         ("/api/cinema/subtitles", "app.js: субтитры отдельным WebVTT"),
         ("set_fullscreen", "app.js: нативный полный экран окна"),
+        ("function desktopSetFullscreen", "app.js: окно Windows повторяет полный экран"),
+        ('addEventListener("fullscreenchange"', "app.js: подписка на полный экран плеера"),
+        ("cinemaSolo || !state.inCall", "app.js: автономный кинозал двигает свои часы без рассылки"),
+        (
+            "Автономный кинозал: единственный зритель сам себе ведущий",
+            "app.js: сверка времени не откатывает автономный кинозал",
+        ),
+        ("!roomHost() && !state.cinemaSolo", "app.js: в автономном кинозале нет гостевого просмотра"),
+        (
+            "if (!cinemaAvailable() || !state.cinemaSource.url)",
+            "app.js: конец фильма закрывает и автономный кинозал",
+        ),
+        (
+            "cinemaSetClock(target, !video.paused);",
+            "app.js: перемотка транскода сдвигает общие часы",
+        ),
     ):
         report(f"{name}: {'есть' if needle in js else 'ОТСУТСТВУЕТ'}", needle in js)
+
+    report(
+        "index.html: кнопки «На весь экран» в шапке кинозала нет",
+        "cinema-fullscreen-btn" not in html and "cinema-fullscreen-label" not in html,
+    )
 
     report("styles.css: .call-main.is-cinema .peer-grid",
            ".call-main.is-cinema .peer-grid" in css)
@@ -133,6 +154,23 @@ def static_checks() -> None:
     report("styles.css: .cinema-card", ".cinema-card" in css)
     report("styles.css: .cinema-chip", ".cinema-chip" in css)
     report("styles.css: .cinema-tracks", ".cinema-tracks" in css)
+    report(
+        "styles.css: светлая тема переопределяет панель кинозала",
+        '--panel-surface: linear-gradient(180deg, rgba(249, 254, 254, 0.98)' in css,
+    )
+    report(
+        "styles.css: панель кинозала следует теме",
+        "background: var(--panel-surface)" in css,
+    )
+    report(
+        "styles.css: карточки кинозала следуют теме",
+        "background: var(--card-flat)" in css,
+    )
+    report(
+        "styles.css: светлая тема переопределяет кресла и столы",
+        "--seat-grad: linear-gradient(180deg, #ffffff, #eaf8f7)" in css
+        and "--poker-seat-grad: linear-gradient(180deg, #ffffff, #eaf8f7)" in css,
+    )
 
     for needle, name in (
         ('@app.get("/media/{file_id}")', "main.py: /media/<id>"),

@@ -48,6 +48,21 @@
   --peer-scrim: rgba(10, 11, 14, 0.62);
   --peer-ping: #4ade80;
 
+  /* Семантика кинозала и игровых столов: в тёмной теме панели тёмные,
+     в светлой — светлые. Значения взяты из прежних хардкодов, поэтому
+     тёмная тема выглядит как раньше, а светлая остаётся читаемой. */
+  --panel-surface: linear-gradient(180deg, rgba(31, 32, 37, 0.98), rgba(20, 21, 25, 0.99));
+  --panel-flat: rgba(255, 255, 255, 0.05);
+  --card-flat: rgba(0, 0, 0, 0.28);
+  --seat-grad: linear-gradient(180deg, rgba(26, 32, 40, 0.94), rgba(13, 18, 24, 0.94));
+  --seat-you-grad: linear-gradient(180deg, rgba(34, 40, 64, 0.95), rgba(16, 20, 32, 0.95));
+  --poker-seat-grad: linear-gradient(180deg, rgba(24, 31, 40, 0.94), rgba(12, 17, 23, 0.94));
+  --poker-seat-you-grad: linear-gradient(180deg, rgba(32, 38, 62, 0.95), rgba(16, 19, 32, 0.95));
+  --input-dark: rgba(6, 8, 12, 0.5);
+  --input-dark-hover: rgba(6, 8, 12, 0.62);
+  --input-dark-focus: rgba(6, 8, 12, 0.74);
+  --felt-text: rgba(232, 245, 236, 0.72);
+
   /* Старые имена переменных оставлены как алиасы: весь существующий CSS
      автоматически следует за темой. */
   --bg-deep: var(--bg-main);
@@ -108,6 +123,18 @@ html[data-theme="light"] {
   --peer-scrim: rgba(255, 255, 255, 0.82);
   --peer-ping: #10714a;
   --shadow: 0 14px 32px rgba(var(--shadow-rgb), 0.16);
+
+  /* Кинозал и игровые столы в светлой теме: светлые панели и тёмный текст. */
+  --panel-surface: linear-gradient(180deg, rgba(249, 254, 254, 0.98), rgba(240, 251, 250, 0.99));
+  --panel-flat: rgba(8, 23, 52, 0.06);
+  --card-flat: rgba(8, 23, 52, 0.05);
+  --seat-grad: linear-gradient(180deg, #ffffff, #eaf8f7);
+  --seat-you-grad: linear-gradient(180deg, #e6fbfa, #d3f1ef);
+  --poker-seat-grad: linear-gradient(180deg, #ffffff, #eaf8f7);
+  --poker-seat-you-grad: linear-gradient(180deg, #e6fbfa, #d3f1ef);
+  --input-dark: rgba(8, 23, 52, 0.05);
+  --input-dark-hover: rgba(8, 23, 52, 0.08);
+  --input-dark-focus: rgba(8, 23, 52, 0.11);
 }
 
 * {
@@ -2518,6 +2545,7 @@ body {
   border-radius: 999px;
   background: rgba(10, 11, 14, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--logo-glow);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -2974,7 +3002,7 @@ body {
 
 .games-sound-btn.is-on:hover {
   background: rgba(35, 165, 90, 0.24);
-  color: #b6f6cd;
+  color: var(--ok-text);
 }
 
 .games-sound-btn.is-off {
@@ -3316,7 +3344,7 @@ body {
   width: 100%;
   border-radius: 9px;
   border-color: rgba(var(--glass-rgb), 0.1);
-  background: rgba(6, 8, 12, 0.5);
+  background: var(--input-dark);
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
@@ -3327,14 +3355,19 @@ body {
 
 .game-field .select:hover {
   border-color: var(--game-glow, rgba(var(--glass-rgb), 0.2));
-  background: rgba(6, 8, 12, 0.62);
+  background: var(--input-dark-hover);
 }
 
 .game-field .select:focus {
   outline: none;
   border-color: var(--game-accent, var(--blurple));
   box-shadow: 0 0 0 2px var(--game-glow, rgba(var(--accent-rgb), 0.35));
-  background: rgba(6, 8, 12, 0.74);
+  background: var(--input-dark-focus);
+}
+
+.game-field .select option {
+  background: var(--bg-input);
+  color: var(--text);
 }
 
 .games-create-actions {
@@ -3547,7 +3580,7 @@ body {
 
 .seat-tag.is-bot {
   background: rgba(240, 178, 50, 0.24);
-  color: #ffe2a3;
+  color: var(--warn-text);
 }
 
 .games-status {
@@ -4160,7 +4193,7 @@ body {
   gap: 2px;
   padding: 6px;
   border-radius: 10px;
-  background: #1b2b3a;
+  background: var(--bg-input);
   border: 1px solid var(--border);
   width: min(320px, 70vw);
 }
@@ -4245,7 +4278,7 @@ body {
 .durak-chip.is-alert {
   border-color: rgba(240, 120, 96, 0.7);
   background: rgba(160, 52, 38, 0.3);
-  color: #ffd9cf;
+  color: var(--danger-text);
 }
 
 .durak-field {
@@ -4343,15 +4376,15 @@ body {
   border-radius: 999px;
   border: 1px solid rgba(var(--glass-rgb), 0.34);
   background: rgba(16, 20, 33, 0.92);
-  color: var(--accent-light);
+  color: var(--logo-glow);
   font-size: 11px;
   font-weight: 700;
   box-shadow: 0 3px 8px rgba(var(--shadow-rgb), 0.42);
 }
 
 .durak-deck-badge.is-dim {
-  background: rgba(42, 33, 22, 0.92);
-  color: #ffe8c6;
+  background: rgba(120, 84, 20, 0.4);
+  color: var(--warn-text);
 }
 
 .durak-deck.is-empty {
@@ -4466,7 +4499,7 @@ body {
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: rgba(var(--glass-rgb), 0.68);
+  color: var(--felt-text);
 }
 
 .cvet-deck {
@@ -4942,7 +4975,7 @@ button.cvet-card.is-playable:hover {
   border-radius: 999px;
   border: 1px solid rgba(var(--glass-rgb), 0.32);
   background: rgba(11, 29, 18, 0.92);
-  color: var(--text);
+  color: var(--logo-glow);
   font-size: 11px;
   font-weight: 700;
   box-shadow: 0 3px 8px rgba(var(--shadow-rgb), 0.4);
@@ -5213,7 +5246,7 @@ button.cvet-card.is-playable:hover {
   padding: 12px;
   border-radius: 18px;
   border: 1px solid var(--border-soft);
-  background: linear-gradient(180deg, rgba(31, 32, 37, 0.98), rgba(20, 21, 25, 0.99));
+  background: var(--panel-surface);
   box-shadow: var(--shadow);
   overflow: hidden;
 }
@@ -5282,7 +5315,7 @@ button.cvet-card.is-playable:hover {
   max-width: 320px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--panel-flat);
   border: 1px solid var(--border-soft);
   font-size: 12px;
   color: var(--text-dim);
@@ -5476,7 +5509,7 @@ button.cvet-card.is-playable:hover {
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-soft);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--panel-flat);
   color: var(--text);
   font-family: inherit;
   font-size: 11.5px;
@@ -5539,7 +5572,7 @@ button.cvet-card.is-playable:hover {
   padding: 6px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--card-flat);
   color: var(--text);
   text-align: left;
   cursor: pointer;
@@ -5653,7 +5686,7 @@ button.cvet-card.is-playable:hover {
   text-align: center;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--text-muted);
+  color: #cfe3ef;
 }
 
 /* Экран ожидания: ссылку открыл ведущий, остальные ждут трансляцию. */
@@ -5685,13 +5718,13 @@ button.cvet-card.is-playable:hover {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--text);
+  color: #eaf6ff;
 }
 
 .cinema-waiting-hint {
   font-size: 12px;
   line-height: 1.45;
-  color: var(--text-muted);
+  color: #b9d4e8;
 }
 
 .cinema-waiting-spinner {
@@ -5736,8 +5769,8 @@ body.is-guest-view .cinema-now {
 
 #cinema-stop-btn {
   flex: 0 1 auto;
-  border-color: rgba(237, 66, 69, 0.45);
-  color: #ffb3b5;
+  border-color: rgba(218, 55, 60, 0.55);
+  color: var(--danger-text);
 }
 
 .cinema-volume {
@@ -5808,7 +5841,7 @@ body.is-guest-view .cinema-now {
   border-radius: 999px;
   background: rgba(8, 9, 12, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  color: var(--text);
+  color: #eaf6ff;
   font-size: 12.5px;
   text-align: center;
   opacity: 0;
@@ -5894,7 +5927,7 @@ body.is-guest-view .cinema-now {
   border: none;
   padding: 12px 16px 16px;
   padding: max(12px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-  background: #05060a;
+  background: var(--bg-main);
   overflow: hidden;
 }
 
@@ -7205,7 +7238,7 @@ body.is-mobile .chat-close-btn {
   padding: 7px 9px 8px;
   border-radius: 14px;
   border: 1px solid rgba(var(--glass-rgb), 0.16);
-  background: linear-gradient(180deg, rgba(24, 31, 40, 0.94), rgba(12, 17, 23, 0.94));
+  background: var(--poker-seat-grad);
   box-shadow: 0 10px 22px rgba(var(--shadow-rgb), 0.36);
   font-size: 11px;
   color: var(--text-dim);
@@ -7214,7 +7247,7 @@ body.is-mobile .chat-close-btn {
 
 .poker-seat.is-you {
   border-color: rgba(var(--accent-rgb), 0.72);
-  background: linear-gradient(180deg, rgba(32, 38, 62, 0.95), rgba(16, 19, 32, 0.95));
+  background: var(--poker-seat-you-grad);
 }
 
 .poker-seat.is-turn {
@@ -7260,7 +7293,7 @@ body.is-mobile .chat-close-btn {
   height: 22px;
   border-radius: 50%;
   background: linear-gradient(160deg, rgba(var(--accent-rgb), 0.85), rgba(35, 43, 96, 0.9));
-  color: var(--accent-light);
+  color: var(--logo-glow);
   font-size: 11px;
   font-weight: 700;
 }
@@ -7285,17 +7318,17 @@ body.is-mobile .chat-close-btn {
   text-transform: uppercase;
   letter-spacing: 0.03em;
   background: rgba(240, 178, 50, 0.22);
-  color: #ffe2a3;
+  color: var(--warn-text);
 }
 
 .poker-level.is-easy {
   background: rgba(35, 165, 90, 0.24);
-  color: #b6f0cd;
+  color: var(--ok-text);
 }
 
 .poker-level.is-hard {
   background: rgba(218, 55, 60, 0.26);
-  color: #ffc2c4;
+  color: var(--danger-text);
 }
 
 .poker-seat-cards {
@@ -7322,7 +7355,8 @@ body.is-mobile .chat-close-btn {
 }
 
 .poker-cards-empty {
-  color: rgba(var(--glass-rgb), 0.32);
+  color: var(--felt-text);
+  opacity: 0.5;
   font-size: 14px;
 }
 
@@ -7350,7 +7384,7 @@ body.is-mobile .chat-close-btn {
 .poker-seat-result {
   font-size: 10px;
   font-weight: 600;
-  color: #ffe2a3;
+  color: var(--warn-text);
 }
 
 .poker-seat-badges {
@@ -7383,7 +7417,7 @@ body.is-mobile .chat-close-btn {
 
 .poker-badge.is-you {
   background: rgba(var(--accent-rgb), 0.5);
-  color: #e6e9ff;
+  color: var(--text);
 }
 
 .poker-badge.is-fold {
@@ -7393,13 +7427,13 @@ body.is-mobile .chat-close-btn {
 
 .poker-badge.is-allin {
   background: rgba(218, 55, 60, 0.55);
-  color: #ffe1e2;
+  color: var(--on-danger);
 }
 
 .poker-badge.is-out {
   background: rgba(218, 55, 60, 0.22);
   border-color: rgba(218, 55, 60, 0.7);
-  color: #ffb9bb;
+  color: var(--danger-text);
 }
 /* Фишки, колода, банк */
 .poker-chips {
@@ -7471,7 +7505,7 @@ body.is-mobile .chat-close-btn {
   margin-left: 6px;
   font-size: 11px;
   font-weight: 700;
-  color: var(--accent-light);
+  color: var(--logo-glow);
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.5);
 }
@@ -7524,7 +7558,7 @@ body.is-mobile .chat-close-btn {
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgba(var(--glass-rgb), 0.66);
+  color: var(--felt-text);
 }
 
 
@@ -7574,7 +7608,7 @@ body.is-mobile .chat-close-btn {
   border-radius: 999px;
   border: 1px solid rgba(var(--glass-rgb), 0.34);
   background: rgba(16, 20, 33, 0.94);
-  color: var(--accent-light);
+  color: var(--logo-glow);
   font-size: 11px;
   font-weight: 700;
   box-shadow: 0 3px 8px rgba(var(--shadow-rgb), 0.42);
@@ -7590,7 +7624,7 @@ body.is-mobile .chat-close-btn {
   font-size: 9px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(var(--glass-rgb), 0.6);
+  color: var(--felt-text);
 }
 
 .poker-side-value {
@@ -7665,7 +7699,7 @@ body.is-mobile .chat-close-btn {
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border-soft);
-  background: rgba(var(--shadow-rgb), 0.32);
+  background: var(--input-dark);
 }
 
 .poker-raise-field:focus-within {
@@ -7702,7 +7736,7 @@ body.is-mobile .chat-close-btn {
 }
 
 .poker-raise.is-invalid .poker-raise-input {
-  color: #ff9b9d;
+  color: var(--danger-text);
 }
 
 .poker-raise-unit {
@@ -7713,7 +7747,7 @@ body.is-mobile .chat-close-btn {
 }
 
 .poker-raise-error {
-  color: #ff9b9d;
+  color: var(--danger-text);
 }
 
 .poker-raise-error[hidden] {
@@ -7728,7 +7762,7 @@ body.is-mobile .chat-close-btn {
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid rgba(var(--glass-rgb), 0.12);
-  background: linear-gradient(180deg, rgba(24, 31, 40, 0.92), rgba(12, 17, 23, 0.92));
+  background: var(--panel-surface);
   box-shadow: inset 0 0 26px rgba(var(--shadow-rgb), 0.32);
 }
 
@@ -7751,11 +7785,11 @@ body.is-mobile .chat-close-btn {
 }
 
 .poker-final.is-win .poker-final-title {
-  color: #8ff0bd;
+  color: var(--ok-text);
 }
 
 .poker-final.is-lose .poker-final-title {
-  color: #ffb0b3;
+  color: var(--danger-text);
 }
 
 .poker-final-reason {
@@ -8049,7 +8083,7 @@ select,
   padding: 7px 9px 8px;
   border-radius: 14px;
   border: 1px solid rgba(var(--glass-rgb), 0.14);
-  background: linear-gradient(180deg, rgba(26, 32, 40, 0.94), rgba(13, 18, 24, 0.94));
+  background: var(--seat-grad);
   box-shadow: 0 10px 22px rgba(var(--shadow-rgb), 0.32);
   font-size: 11.5px;
   color: var(--text-dim);
@@ -8071,7 +8105,7 @@ select,
 
 .seat-chair.is-you {
   border-color: rgba(var(--accent-rgb), 0.68);
-  background: linear-gradient(180deg, rgba(34, 40, 64, 0.95), rgba(16, 20, 32, 0.95));
+  background: var(--seat-you-grad);
 }
 
 .seat-chair.is-turn {
@@ -8102,7 +8136,7 @@ select,
   padding: 0 5px;
   border-radius: 999px;
   background: rgba(var(--accent-rgb), 0.85);
-  color: #f4f6ff;
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
@@ -8146,7 +8180,7 @@ select,
 .chair-avatar.is-bot {
   background: rgba(var(--glass-rgb), 0.08);
   border-color: rgba(var(--glass-rgb), 0.24);
-  color: #ffdf9e;
+  color: var(--warn-text);
 }
 
 .chair-avatar .chair-icon {
@@ -8251,7 +8285,7 @@ select,
   padding: 1px 7px;
   border-radius: 999px;
   background: rgba(240, 178, 50, 0.18);
-  color: #ffe0a0;
+  color: var(--warn-text);
   font-size: 10.5px;
 }
 
@@ -8276,7 +8310,7 @@ select,
 
 .chair-stack {
   margin-left: auto;
-  color: #ffe0a0;
+  color: var(--warn-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -8367,13 +8401,13 @@ select,
 }
 
 .chair-badge.is-host {
-  background: rgba(120, 200, 255, 0.2);
-  color: #cfeaff;
+  background: rgba(120, 200, 255, 0.22);
+  color: var(--text);
 }
 
 .chair-badge.is-bot {
   background: rgba(240, 178, 50, 0.22);
-  color: #ffe2a3;
+  color: var(--warn-text);
 }
 
 .chair-actions {
@@ -8420,7 +8454,7 @@ select,
   border-radius: 50%;
   border-color: rgba(218, 55, 60, 0.55);
   background: rgba(218, 55, 60, 0.18);
-  color: #ffb3b5;
+  color: var(--danger-text);
   font-size: 14px;
   line-height: 1;
 }
@@ -8429,7 +8463,7 @@ select,
 .chair-btn.is-remove:focus-visible {
   background: rgba(218, 55, 60, 0.42);
   border-color: rgba(218, 55, 60, 0.8);
-  color: #fff;
+  color: var(--on-danger);
 }
 
 /* Новые кресла важнее старых стилей мест Козла и Покера. */
@@ -9815,7 +9849,7 @@ body.is-cinema-solo .call-main.is-cinema {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(8, 9, 12, 0.78);
+  background: var(--scrim);
   backdrop-filter: blur(6px);
   z-index: 90;
 }
@@ -10979,7 +11013,7 @@ body.shell-android .home-quick .btn {
   padding: 10px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.26);
+  background: var(--card-flat);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -11113,7 +11147,7 @@ body.shell-android .home-quick .btn {
   padding: 6px 8px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--card-flat);
 }
 
 .cinema-variants-title {
@@ -11178,7 +11212,7 @@ body.shell-android .home-quick .btn {
     z-index: 2;
     gap: 6px;
     padding: 6px 0 2px;
-    background: linear-gradient(180deg, rgba(6, 8, 14, 0) 0%, rgba(6, 8, 14, 0.92) 45%);
+    background: linear-gradient(180deg, rgba(var(--panel-rgb), 0) 0%, rgba(var(--panel-rgb), 0.94) 45%);
   }
 
   .cinema-details-actions .btn {
@@ -11209,7 +11243,7 @@ body.shell-android .home-quick .btn {
   padding: 9px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--card-flat);
 }
 
 .cinema-key-card.is-ready {

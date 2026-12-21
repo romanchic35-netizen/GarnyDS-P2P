@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.4.0"
+APP_VERSION = "4.4.1"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -8800,6 +8800,10 @@ class DesktopApi:
         self._downloads = downloads or (data_dir() / "downloads")
         self._lock = threading.Lock()
         self._fullscreen = False
+        # Замок полного экрана: enterCinemaFullscreen и обработчик
+        # fullscreenchange приходят из JS почти одновременно, а pywebview
+        # умеет только переключение — два параллельных вызова рассинхронят окно.
+        self._fs_lock = threading.Lock()
         # Реальные пути файлов из нативного drop окна pywebview. Буфер
         # заполняет обработчик DOM-события, а JS забирает его через
         # consume_dropped_paths(), поэтому доступ закрыт отдельным замком.
@@ -8807,56 +8811,94 @@ class DesktopApi:
         self._dropped_at: float = 0.0
         self._drop_lock = threading.Lock()
 
+    def _fullscreen_window(self) -> Optional[Any]:
+        """Активное окно pywebview (или первое, если фокуса ещё нет)."""
+        import webview
+
+        try:
+            active = webview.active_window()
+        except Exception as exc:  # noqa: BLE001
+            log(f"fullscreen: активное окно недоступно ({exc})")
+            active = None
+        if active is not None:
+            return active
+        windows = list(getattr(webview, "windows", []) or [])
+        return windows[0] if windows else None
+
+    def _native_fullscreen(self, window: Optional[Any]) -> Optional[bool]:
+        """Реальное состояние полного экрана окна на Windows.
+
+        ``pywebview`` при ``toggle_fullscreen()`` не обновляет
+        ``Window.fullscreen``, поэтому фактическое состояние берём у WinForms
+        окна; на других платформах (и в тестах без GUI) — ``None``.
+        """
+        try:
+            from webview.platforms.winforms import BrowserView
+        except Exception:  # noqa: BLE001
+            return None
+        view = BrowserView.instances.get(getattr(window, "uid", ""))
+        if view is None:
+            return None
+        return bool(getattr(view, "is_fullscreen", False))
+
+    def _sync_fullscreen(self, window: Optional[Any]) -> bool:
+        """Подтягивает ``self._fullscreen`` к фактическому состоянию окна."""
+        native = self._native_fullscreen(window)
+        if native is not None:
+            self._fullscreen = native
+        return bool(self._fullscreen)
+
+    def _apply_fullscreen(self, desired: bool, action: str) -> bool:
+        """Переводит окно в нужное состояние без рассинхрона (вызов под замком)."""
+        desired = bool(desired)
+        window = self._fullscreen_window()
+        if window is None:
+            log(f"{action}: окно ещё не создано")
+            return bool(self._fullscreen)
+        current = self._sync_fullscreen(window)
+        if current == desired:
+            return bool(self._fullscreen)
+        try:
+            window.toggle_fullscreen()
+        except Exception as exc:  # noqa: BLE001
+            log(f"{action}: недоступен ({exc})")
+            return self._sync_fullscreen(window)
+        self._fullscreen = desired
+        log(f"{action}: {'полный экран' if desired else 'обычное окно'}")
+        return bool(self._fullscreen)
+
     def toggle_fullscreen(self) -> bool:
         """Переключает полноэкранный режим окна Windows (без рамки и панели задач).
 
         Вызывается из JS через ``window.pywebview.api.toggle_fullscreen()``.
         Возвращает новое состояние: ``True`` — окно развёрнуто на весь монитор.
         """
-        import webview
-
-        windows = list(getattr(webview, "windows", []) or [])
-        window = windows[0] if windows else None
-        if window is None:
-            log("toggle_fullscreen: окно ещё не создано")
-            return False
-        try:
-            window.toggle_fullscreen()
-        except Exception as exc:  # noqa: BLE001
-            log(f"toggle_fullscreen: недоступен ({exc})")
-            return self._fullscreen
-        self._fullscreen = not self._fullscreen
-        log(f"toggle_fullscreen: {'полный экран' if self._fullscreen else 'обычное окно'}")
-        return self._fullscreen
+        with self._fs_lock:
+            window = self._fullscreen_window()
+            if window is None:
+                log("toggle_fullscreen: окно ещё не создано")
+                return False
+            desired = not self._sync_fullscreen(window)
+            return self._apply_fullscreen(desired, "toggle_fullscreen")
 
     def is_fullscreen(self) -> bool:
         """Текущее состояние полноэкранного режима окна."""
-        return bool(self._fullscreen)
+        with self._fs_lock:
+            window = self._fullscreen_window()
+            if window is None:
+                return bool(self._fullscreen)
+            return self._sync_fullscreen(window)
 
     def set_fullscreen(self, state: bool = True) -> bool:
         """Включает или выключает нативный полноэкранный режим окна Windows.
 
-        Вызывается из JS через ``window.pywebview.api.set_fullscreen(true/false)``.
+        Вызывается из JS через ``window.pywebview.api.set_fullscreen(true/false)``:
+        кнопка полного экрана в плеере кинозала переводит окно Windows в
+        настоящий полный экран монитора, а выход возвращает обычное окно.
         Возвращает фактическое состояние окна после вызова.
         """
-        import webview
-
-        desired = bool(state)
-        windows = list(getattr(webview, "windows", []) or [])
-        window = windows[0] if windows else None
-        if window is None:
-            log("set_fullscreen: окно ещё не создано")
-            return False
-        if desired == self._fullscreen:
-            return self._fullscreen
-        try:
-            window.toggle_fullscreen()
-        except Exception as exc:  # noqa: BLE001
-            log(f"set_fullscreen: недоступен ({exc})")
-            return self._fullscreen
-        self._fullscreen = desired
-        log(f"set_fullscreen: {'полный экран' if desired else 'обычное окно'}")
-        return self._fullscreen
+        with self._fs_lock:
+            return self._apply_fullscreen(bool(state), "set_fullscreen")
 
     def remember_dropped_paths(self, paths: List[str]) -> int:
         """Запоминает реальные пути файлов из нативного drop окна pywebview.

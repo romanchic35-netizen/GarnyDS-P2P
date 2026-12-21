@@ -12,8 +12,8 @@ android {
         applicationId = "com.garnyds.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4400
-        versionName = "4.4.0"
+        versionCode = 4401
+        versionName = "4.4.1"
 
         // Python-интерпретатор — нативная часть: реальные телефоны (arm64) и
         // эмуляторы на x86_64.

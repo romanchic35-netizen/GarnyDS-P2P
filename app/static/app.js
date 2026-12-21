@@ -214,8 +214,6 @@
     cinemaPanel: $("cinema-panel"),
     cinemaCloseBtn: $("cinema-close-btn"),
     cinemaSoloRoomBtn: $("cinema-solo-room-btn"),
-    cinemaFullscreenBtn: $("cinema-fullscreen-btn"),
-    cinemaFullscreenLabel: $("cinema-fullscreen-label"),
     cinemaPipBtn: $("cinema-pip-btn"),
     cinemaUrlInput: $("cinema-url-input"),
     cinemaLoadBtn: $("cinema-load-btn"),
@@ -1392,6 +1390,13 @@
     "Вы вышли из просмотра. Кинозал вернулся в исходное состояние.":
       "You left the viewing. The cinema hall is back to its initial state.",
     "Вы вышли из просмотра": "You left the viewing",
+    "Вы завершили просмотр": "You stopped the viewing",
+    "Закрыть фильм": "Close the movie",
+    "Фильм включён": "The movie is on",
+    "Вставьте ссылку на видео — поток запустится сразу. Пауза и перемотка работают как в обычном плеере.":
+      "Paste a video link — the stream starts right away. Pause and seeking work like in a regular player.",
+    "Вставьте ссылку на видео или выберите файл с ПК — фильм запустится сразу. Пауза и перемотка работают как в обычном плеере.":
+      "Paste a video link or choose a file from the PC — the movie starts right away. Pause and seeking work like in a regular player.",
     "Полноэкранный режим недоступен — кинозал развёрнут внутри окна":
       "Full-screen mode is unavailable — the cinema hall is expanded inside the window",
     "Готовлю файл к раздаче…": "Preparing the file for sharing…",
@@ -9332,7 +9337,11 @@
   // ------------------ Полный экран: окно Windows или браузер ----------------- //
   function desktopFullscreenApi() {
     const api = desktopApi();
-    if (api && typeof api.toggle_fullscreen === "function") {
+    if (
+      api &&
+      (typeof api.set_fullscreen === "function" ||
+        typeof api.toggle_fullscreen === "function")
+    ) {
       return api;
     }
     return null;
@@ -9357,16 +9366,11 @@
       updateFullscreenButton();
       return true;
     }
-    const api = desktopFullscreenApi();
-    if (api) {
-      try {
-        const value = await api.toggle_fullscreen();
-        state.appFullscreen = Boolean(value);
-        updateFullscreenButton();
-        return state.appFullscreen;
-      } catch (error) {
-        /* ниже попробуем обычный браузерный путь */
-      }
+    const native = await desktopSetFullscreen(true);
+    if (native !== null) {
+      state.appFullscreen = native;
+      updateFullscreenButton();
+      return state.appFullscreen;
     }
     if (document.fullscreenElement) {
       state.appFullscreen = true;
@@ -9393,16 +9397,11 @@
       updateFullscreenButton();
       return false;
     }
-    const api = desktopFullscreenApi();
-    if (api) {
-      try {
-        const value = await api.toggle_fullscreen();
-        state.appFullscreen = Boolean(value);
-        updateFullscreenButton();
-        return state.appFullscreen;
-      } catch (error) {
-        /* ниже обычный путь */
-      }
+    const native = await desktopSetFullscreen(false);
+    if (native !== null) {
+      state.appFullscreen = native;
+      updateFullscreenButton();
+      return state.appFullscreen;
     }
     try {
       if (document.fullscreenElement && document.exitFullscreen) {
@@ -9831,8 +9830,9 @@
   function updateCinemaRoleUi() {
     const locked = cinemaIsLockedViewer();
     // Гость, открывший комнату в браузере, фильмом не управляет: у него остаются
-    // только просмотр, «На весь экран» и сворачивание кинозала.
-    const guestViewer = !roomHost();
+    // только просмотр, «На весь экран» и сворачивание кинозала. В автономном
+    // кинозале комнаты нет вовсе, поэтому управление остаётся у пользователя.
+    const guestViewer = !roomHost() && !state.cinemaSolo;
     const canPickFile = cinemaCanPickFile();
     if (ui.cinemaSourceWrap) {
       ui.cinemaSourceWrap.hidden = guestViewer;
@@ -9841,13 +9841,17 @@
       ui.cinemaNow.hidden = guestViewer;
     }
     if (ui.cinemaEmpty) {
-      ui.cinemaEmpty.textContent = guestViewer
-        ? "Хост ещё не включил фильм — ждите начала показа."
-        : state.isHost
-          ? state.androidShell
-            ? "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
-            : "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
-          : "Фильм с компьютера включает только хост комнаты. Можно вставить ссылку на видео — она включится у всех участников.";
+      ui.cinemaEmpty.textContent = state.cinemaSolo
+        ? state.androidShell
+          ? "Вставьте ссылку на видео — поток запустится сразу. Пауза и перемотка работают как в обычном плеере."
+          : "Вставьте ссылку на видео или выберите файл с ПК — фильм запустится сразу. Пауза и перемотка работают как в обычном плеере."
+        : guestViewer
+          ? "Хост ещё не включил фильм — ждите начала показа."
+          : state.isHost
+            ? state.androidShell
+              ? "Вставьте ссылку на видео — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
+              : "Вставьте ссылку на видео или выберите файл с ПК — поток включится у всех участников комнаты. Пауза и перемотка синхронны: управляет тот, кто включил фильм."
+            : "Фильм с компьютера включает только хост комнаты. Можно вставить ссылку на видео — она включится у всех участников.";
     }
     const video = ui.cinemaVideo;
     if (video) {
@@ -9888,13 +9892,20 @@
     syncCinemaPipUi();
     if (ui.cinemaStopBtn) {
       // Кнопка «Завершить просмотр» нужна, когда фильм уже включён.
+      const solo = Boolean(state.cinemaSolo);
       ui.cinemaStopBtn.hidden = !state.cinemaSource.url || guestViewer;
-      ui.cinemaStopBtn.title = cinemaIsLeader()
-        ? "Остановить фильм у всех участников комнаты"
-        : "Выйти из просмотра (фильм останется у остальных)";
+      ui.cinemaStopBtn.title = solo
+        ? "Закрыть фильм"
+        : cinemaIsLeader()
+          ? "Остановить фильм у всех участников комнаты"
+          : "Выйти из просмотра (фильм останется у остальных)";
       const label = ui.cinemaStopBtn.querySelector("span");
       if (label) {
-        label.textContent = cinemaIsLeader() ? "Завершить для всех" : "Выйти из просмотра";
+        label.textContent = solo
+          ? "Завершить просмотр"
+          : cinemaIsLeader()
+            ? "Завершить для всех"
+            : "Выйти из просмотра";
       }
     }
     // Звук переключает ведущий: у зрителя список дорожек только для чтения.
@@ -10424,6 +10435,9 @@
     const wanted = Math.max(0, cinemaGlobalTime() + step);
     const target = total > 0 ? Math.min(wanted, Math.max(0, total - 0.5)) : wanted;
     if (cinemaTranscodeActive()) {
+      // Сначала общие часы, потом перезапуск потока: иначе сверка вернёт
+      // плеер на прежнюю секунду.
+      cinemaSetClock(target, !video.paused);
       restartCinemaTranscode(target, !video.paused);
       state.cinemaApplyUntil = 0;
       broadcastCinemaAction("seek");
@@ -10990,7 +11004,7 @@
   // Управление доступно ведущему; попытка зрителя вернуть время вызывает сверку.
   function broadcastCinemaAction(action) {
     const video = ui.cinemaVideo;
-    if (!state.inCall || !video || !state.cinemaSource.url) {
+    if (!cinemaAvailable() || !video || !state.cinemaSource.url) {
       return;
     }
     if (cinemaRemoteWindowOpen()) {
@@ -11007,6 +11021,12 @@
     const paused =
       action === "pause" ? true : action === "play" ? false : video.paused;
     const current = cinemaGlobalTime();
+    if (state.cinemaSolo || !state.inCall) {
+      // Автономный кинозал: часы нужны собственным паузам и перемотке,
+      // рассылать команду некому и незачем.
+      cinemaSetClock(current, !paused);
+      return;
+    }
     cinemaSetClock(current, !paused);
     sendCinemaMessage({
       type: "cinema_sync",
@@ -11175,6 +11195,14 @@
       setCinemaStatus("Просмотр ещё не начат.");
       return false;
     }
+    if (state.cinemaSolo) {
+      // Автономный кинозал: закрываем фильм только у себя, комнаты нет.
+      stopCinemaHeartbeat();
+      clearCinemaSource({ silent: true });
+      setCinemaStatus("Просмотр завершён. Вставьте новую ссылку или выберите файл.");
+      flashCinema("Вы завершили просмотр");
+      return true;
+    }
     if (cinemaIsLeader()) {
       stopCinemaHeartbeat();
       sendCinemaMessage({ type: "cinema_stop" });
@@ -11222,6 +11250,11 @@
 
   function cinemaDriftTick() {
     if (!state.cinemaOpen || !state.cinemaSource.url || !state.cinemaClock) {
+      return;
+    }
+    if (state.cinemaSolo) {
+      // Автономный кинозал: единственный зритель сам себе ведущий, сверять
+      // время не с кем — иначе пауза и перемотка откатывались бы назад.
       return;
     }
     if (state.cinemaWaiting || cinemaRemoteWindowOpen()) {
@@ -11379,30 +11412,22 @@
     if (document.body) {
       document.body.classList.toggle("is-cinema-fullscreen", on);
     }
-    if (ui.cinemaFullscreenLabel) {
-      ui.cinemaFullscreenLabel.textContent = on ? "Обычный размер" : "На весь экран";
-    }
-    if (ui.cinemaFullscreenBtn) {
-      ui.cinemaFullscreenBtn.title = on ? "Вернуть окно (F)" : "На весь экран (F)";
-    }
   }
 
   // Нативный полноэкранный режим окна Windows через pywebview.
+  // Возвращает фактическое состояние окна или null, если моста нет.
   async function desktopSetFullscreen(on) {
     const api = desktopFullscreenApi();
     if (!api) {
       return null;
     }
     try {
-      let value = null;
       if (typeof api.set_fullscreen === "function") {
-        value = await api.set_fullscreen(Boolean(on));
-      } else {
-        value = await api.toggle_fullscreen();
+        const value = await api.set_fullscreen(Boolean(on));
+        return Boolean(value);
       }
-      state.appFullscreen = Boolean(value);
-      updateFullscreenButton();
-      return state.appFullscreen;
+      const value = await api.toggle_fullscreen();
+      return Boolean(value);
     } catch (error) {
       return null;
     }
@@ -11455,16 +11480,14 @@
   }
 
   async function exitCinemaFullscreen() {
-    if (!state.cinemaFullscreen) {
+    if (!state.cinemaFullscreen && !document.fullscreenElement) {
       updateCinemaFullscreenButton();
       return false;
     }
     state.cinemaFullscreen = false;
     updateCinemaFullscreenButton();
-    const native = await desktopSetFullscreen(false);
-    if (native !== null) {
-      return false;
-    }
+    // Сначала выходим из полного экрана элемента (кнопка плеера или Esc),
+    // затем возвращаем окно Windows в обычный размер.
     try {
       if (document.fullscreenElement) {
         if (document.exitFullscreen) {
@@ -11476,6 +11499,7 @@
     } catch (error) {
       /* уже вышли */
     }
+    await desktopSetFullscreen(false);
     return false;
   }
 
@@ -11972,7 +11996,7 @@
   }
 
   function cinemaCatalogSync() {
-    const guestViewer = !roomHost();
+    const guestViewer = !roomHost() && !state.cinemaSolo;
     const locked = cinemaIsLockedViewer();
     const visible =
       Boolean(state.cinemaCatalogOpen) &&
@@ -12755,7 +12779,7 @@
       showToast("Кинозал доступен внутри звонка");
       return false;
     }
-    if (cinemaIsLockedViewer() || !roomHost()) {
+    if (cinemaIsLockedViewer() || (!roomHost() && !state.cinemaSolo)) {
       showToast(
         `Фильм включил ${state.cinemaLeaderName || "ведущий"} — смотреть можно, менять нельзя`
       );
@@ -13215,7 +13239,11 @@
       ui.cinemaWaiting.hidden = true;
     }
     if (opened) {
-      showToast("Фильм включён для всех участников комнаты");
+      showToast(
+        state.cinemaSolo
+          ? "Фильм включён"
+          : "Фильм включён для всех участников комнаты"
+      );
     }
   }
 
@@ -13342,9 +13370,6 @@
         });
       }
     });
-    if (ui.cinemaFullscreenBtn) {
-      ui.cinemaFullscreenBtn.addEventListener("click", toggleCinemaFullscreen);
-    }
     if (ui.cinemaAudioSelect) {
       ui.cinemaAudioSelect.addEventListener("change", () => {
         if (!cinemaSelectAudio(ui.cinemaAudioSelect.value)) {
@@ -13505,7 +13530,7 @@
       });
       // Фильм закончился: ffmpeg больше не нужен, показ закрывается у всех.
       video.addEventListener("ended", () => {
-        if (!state.inCall || !state.cinemaSource.url) {
+        if (!cinemaAvailable() || !state.cinemaSource.url) {
           return;
         }
         cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
@@ -13514,10 +13539,35 @@
       });
     }
     document.addEventListener("fullscreenchange", () => {
-      if (!state.cinemaFullscreen || desktopFullscreenApi()) {
+      const element =
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        null;
+      if (desktopFullscreenApi()) {
+        // Десктоп: кнопка полного экрана в плеере разворачивает видео внутри
+        // WebView2 — переводим в полный экран окно Windows (поверх панели
+        // задач), а при выходе (Esc или повторное нажатие) возвращаем окно.
+        if (element) {
+          const panel = ui.cinemaPanel;
+          const inCinema = Boolean(
+            panel && (element === panel || panel.contains(element))
+          );
+          if (inCinema) {
+            state.cinemaFullscreen = true;
+            updateCinemaFullscreenButton();
+          }
+          desktopSetFullscreen(true);
+        } else {
+          state.cinemaFullscreen = false;
+          updateCinemaFullscreenButton();
+          desktopSetFullscreen(false);
+        }
         return;
       }
-      if (!document.fullscreenElement) {
+      if (!state.cinemaFullscreen) {
+        return;
+      }
+      if (!element) {
         state.cinemaFullscreen = false;
         updateCinemaFullscreenButton();
       }

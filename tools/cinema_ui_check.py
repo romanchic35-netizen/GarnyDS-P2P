@@ -827,7 +827,7 @@ async def check_ui(page: Page) -> None:
     controls = await page.eval(
         "(() => {"
         " const ids = ['cinema-url-input','cinema-load-btn','cinema-stop-btn',"
-        " 'cinema-file-btn','cinema-fullscreen-btn','cinema-close-btn','cinema-video'];"
+        " 'cinema-file-btn','cinema-pip-btn','cinema-close-btn','cinema-video'];"
         " return ids.every((id) => !!document.getElementById(id));"
         "})()"
     )
@@ -837,6 +837,72 @@ async def check_ui(page: Page) -> None:
         bool(await page.eval(
             "(document.getElementById('cinema-url-input').placeholder || '').includes('.m3u8')"
         )),
+    )
+
+    header = await page.eval(
+        "(() => {"
+        " const box = document.querySelector('.cinema-head-actions');"
+        " if (!box) { return null; }"
+        " const labels = Array.from(box.querySelectorAll('button'))"
+        "   .map((el) => (el.textContent || '').trim());"
+        " return {"
+        "   labels: labels,"
+        "   fullscreenBtn: !!document.getElementById('cinema-fullscreen-btn'),"
+        "   fullscreenLabel: !!document.getElementById('cinema-fullscreen-label'),"
+        "   hasText: labels.some((text) => text.indexOf('На весь экран') >= 0),"
+        "   pip: !!document.getElementById('cinema-pip-btn'),"
+        "   close: !!document.getElementById('cinema-close-btn')"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "в шапке кинозала нет кнопки «На весь экран» (кнопки: %s)"
+        % ", ".join(header.get("labels") or []),
+        header.get("fullscreenBtn") is False
+        and header.get("fullscreenLabel") is False
+        and header.get("hasText") is False
+        and header.get("pip") is True
+        and header.get("close") is True,
+    )
+
+    # Десктоп (pywebview): кнопка полного экрана в самом плеере разворачивает
+    # окно Windows через set_fullscreen, а выход из fullscreen возвращает окно.
+    await page.eval(
+        "(() => {"
+        " window.__fsCalls = [];"
+        " window.__fsSaved = ('pywebview' in window) ? window.pywebview : undefined;"
+        " window.pywebview = { api: { set_fullscreen: (on) => {"
+        "   window.__fsCalls.push(Boolean(on));"
+        "   return Promise.resolve(Boolean(on));"
+        " } } };"
+        " return true;"
+        "})()"
+    )
+    await page.eval("window.GarnyDS.toggleCinemaFullscreen().then(() => true)")
+    await asyncio.sleep(0.4)
+    entered = await page.eval("Boolean(window.GarnyDS.state.cinemaFullscreen)")
+    await page.eval("document.dispatchEvent(new Event('fullscreenchange')); true")
+    await asyncio.sleep(0.4)
+    exited = await page.eval("Boolean(window.GarnyDS.state.cinemaFullscreen)")
+    calls = await page.eval("window.__fsCalls.slice()") or []
+    await page.eval(
+        "(() => {"
+        " if (window.__fsSaved === undefined) { delete window.pywebview; }"
+        " else { window.pywebview = window.__fsSaved; }"
+        " window.GarnyDS.state.cinemaFullscreen = false;"
+        " const panel = document.getElementById('cinema-panel');"
+        " if (panel) { panel.classList.remove('is-fullscreen'); }"
+        " if (document.body) {"
+        "   document.body.classList.remove('is-cinema-fullscreen');"
+        " }"
+        " return true;"
+        "})()"
+    )
+    report(
+        "полный экран кинозала в десктопе: окно Windows разворачивается и "
+        "возвращается (вызовы=%s, вход=%s, выход=%s)"
+        % (calls, entered, exited),
+        entered is True and exited is False and calls == [True, False],
     )
 
     kinds = await page.eval(
