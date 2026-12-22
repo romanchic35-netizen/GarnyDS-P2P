@@ -216,6 +216,9 @@
       <path d="M3.5 4v4h4"></path>
       <path d="M12 8v4.4l3 1.8"></path>
     </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 5.2v13.6L19 12z"></path>
+    </symbol>
     <symbol id="i-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="3" y="5" width="18" height="14" rx="2.5"></rect>
       <path d="m3.6 7.4 8.4 5.6 8.4-5.6"></path>
@@ -907,6 +910,11 @@
                 <div class="cinema-catalog-head">
                   <span class="cinema-catalog-title" id="cinema-catalog-title">Выбор фильма</span>
                   <div class="cinema-catalog-head-actions">
+                    <button id="cinema-resume-btn" class="btn ghost tiny" type="button"
+                      title="Продолжить фильм с сохранённого места" hidden>
+                      <svg class="icon"><use href="#i-play"></use></svg>
+                      <span id="cinema-resume-label">Продолжить</span>
+                    </button>
                     <button id="cinema-history-btn" class="btn ghost tiny" type="button"
                       title="История поиска и просмотров" aria-pressed="false">
                       <svg class="icon"><use href="#i-history"></use></svg>
@@ -1003,6 +1011,10 @@
                       <span>Качество</span>
                       <select id="cinema-details-quality" class="input"></select>
                     </label>
+                  </div>
+                  <div class="cinema-details-episodes" id="cinema-details-episodes" hidden>
+                    <div class="cinema-episodes-title" id="cinema-details-episodes-title"></div>
+                    <div class="cinema-episodes-list" id="cinema-details-episodes-list"></div>
                   </div>
                   <div class="cinema-details-actions">
                     <button id="cinema-details-play" class="btn primary" type="button">

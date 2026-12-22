@@ -2,7 +2,7 @@
 
 Скрипт читает архив PyInstaller внутри dist\\GarnyDS\\GarnyDS.exe (байткод main
 и PYZ) и файлы _internal (статика static\\...) и проверяет:
-  * версию приложения внутри байткода (APP_VERSION = 4.4.3, старых 4.4.2, 4.4.1, 4.4.0, 4.3.3, 4.3.1, 4.2.3, 4.2.2, 4.2.0, 4.1.1, 4.1.0, 4.0.0, 3.6.0, 3.5.5, 3.5.4, 3.2.7,
+  * версию приложения внутри байткода (APP_VERSION = 4.5.0, старых 4.4.3, 4.4.2, 4.4.1, 4.4.0, 4.3.3, 4.3.1, 4.2.3, 4.2.2, 4.2.0, 4.1.1, 4.1.0, 4.0.0, 3.6.0, 3.5.5, 3.5.4, 3.2.7,
     3.2.4, 3.2.3, 3.2.2, 3.1.0 и 2.11.1 нет);
   * настройку pywebview IGNORE_SSL_ERRORS (иначе окно показывает ошибку TLS);
   * скачивание файлов с пиров (open_peer_url: повтор без проверки сертификата);
@@ -39,8 +39,8 @@ ONEDIR_EXE = APP_DIR / "GarnyDS.exe"
 ONEFILE_EXE = DIST / "GarnyDS.exe"
 OUT = ROOT / "tools" / "exe_version_report.txt"
 
-EXPECTED_VERSION = "4.4.3"
-PREV_VERSION = "4.4.2"
+EXPECTED_VERSION = "4.5.0"
+PREV_VERSION = "4.4.3"
 PREV_VERSION2 = "4.2.3"
 OLD_VERSION = "3.6.0"
 OLD_VERSION2 = "3.2.7"
@@ -492,6 +492,15 @@ def main() -> int:
                    "cinema-catalog-sort" in app_js
                    and "cinema-catalog-no-trailers" in app_js
                    and "min_duration" in app_js)
+            report("app.js: плейлисты сериалов и список серий в деталях",
+                   "function cinemaPlaylistLabel" in app_js
+                   and "function cinemaDetailsEpisodesRender" in app_js
+                   and "cinema-card-playlist" in app_js
+                   and "cinemaCatalogOrdered" in app_js)
+            report("app.js: «Продолжить» с места просмотра и следующая серия",
+                   "function cinemaResumePlay" in app_js
+                   and "function cinemaPlayNextEpisode" in app_js
+                   and "cinema-resume-btn" in app_js)
             report("app.js: окно «Ключи источников» удалено",
                    "/api/cinema/catalog/keys" not in app_js
                    and "/api/cinema/catalog/device" not in app_js

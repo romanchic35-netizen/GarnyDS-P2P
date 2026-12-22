@@ -233,6 +233,8 @@
     cinemaCatalogStatus: $("cinema-catalog-status"),
     cinemaCatalogGrid: $("cinema-catalog-grid"),
     cinemaHistoryBtn: $("cinema-history-btn"),
+    cinemaResumeBtn: $("cinema-resume-btn"),
+    cinemaResumeLabel: $("cinema-resume-label"),
     cinemaHistory: $("cinema-history"),
     cinemaSearchHistoryList: $("cinema-search-history"),
     cinemaWatchHistoryList: $("cinema-watch-history"),
@@ -254,6 +256,9 @@
     cinemaDetailsEpisode: $("cinema-details-episode"),
     cinemaDetailsQualityWrap: $("cinema-details-quality-wrap"),
     cinemaDetailsQuality: $("cinema-details-quality"),
+    cinemaDetailsEpisodes: $("cinema-details-episodes"),
+    cinemaDetailsEpisodesTitle: $("cinema-details-episodes-title"),
+    cinemaDetailsEpisodesList: $("cinema-details-episodes-list"),
     cinemaDetailsPlay: $("cinema-details-play"),
     cinemaDetailsNotice: $("cinema-details-notice"),
     cinemaVariants: $("cinema-variants"),
@@ -565,6 +570,8 @@
     cinemaHistoryOpen: false,
     cinemaSearchHistory: [],
     cinemaWatchHistory: [],
+    // Момент последней записи места просмотра: timeupdate не чаще раза в 5 с.
+    cinemaProgressAt: 0,
     cinemaCatalogSource: "",
     // Порядок выдачи каталога: fresh (сначала свежие), views, rating, title.
     cinemaCatalogSort: "fresh",
@@ -2033,6 +2040,8 @@
     "Озвучка": "Voice",
     "Сезон": "Season",
     "Серия": "Episode",
+    "Серии": "Episodes",
+    "Плейлист": "Playlist",
     "Качество": "Quality",
     "Звук": "Sound",
     "Звуковая дорожка": "Audio track",
@@ -2210,8 +2219,13 @@
     [/^(\\d+) карты$/, "$1 cards"],
     [/^(\\d+) карт$/, "$1 cards"],
     // ---------- кинозал: каталог, варианты и ключи ----------
+    [/^Продолжить: (.+)$/, "Resume: $1"],
+    [/^Смотрю серию (\d+)$/, "Watching episode $1"],
     [/^Сезон (\\d+)$/, "Season $1"],
     [/^Серия (\\d+)$/, "Episode $1"],
+    [/^Плейлист · (\d+) серий$/, "Playlist · $1 episodes"],
+    [/^Плейлист · (\d+) серии$/, "Playlist · $1 episodes"],
+    [/^Плейлист · (\d+) серия$/, "Playlist · $1 episode"],
     [/^Готовлю поток: «(.+)»…$/, "Preparing the stream: “$1”…"],
     [/^Фильм включён: «(.+)»$/, "Movie started: “$1”"],
     [/^Не удалось включить фильм: (.+)$/, "Could not start the movie: $1"],
@@ -10576,6 +10590,8 @@
 
   function clearCinemaSource(options) {
     const opts = options || {};
+    // Место просмотра сохраняем до сброса источника: «Продолжить» вернёт туда.
+    cinemaWatchProgressStore(false);
     // Фильм закрыт — плавающее окно мини-плеера тоже должно исчезнуть.
     closeCinemaPip();
     destroyCinemaHls();
@@ -11791,6 +11807,11 @@
   const CINEMA_SEARCH_HISTORY_KEY = "cinema-search-history";
   const CINEMA_WATCH_HISTORY_KEY = "cinema-watch-history";
   const CINEMA_HISTORY_LIMIT = 12;
+  // «Продолжить» имеет смысл, когда зритель ушёл дальше первых секунд и до
+  // конца ещё осталось место: иначе фильм просто начнётся с нуля.
+  const CINEMA_RESUME_MIN = 15;
+  // Место просмотра пишем в историю не чаще раза в 5 секунд.
+  const CINEMA_PROGRESS_EVERY = 5000;
 
   function cinemaHistoryLoad(key, limit) {
     try {
@@ -11824,12 +11845,33 @@
     cinemaHistorySave(CINEMA_SEARCH_HISTORY_KEY, state.cinemaSearchHistory);
   }
 
-  function cinemaWatchHistoryRemember(item, choice) {
+  // Текущее место просмотра: секунда и длительность ролика (0 — неизвестна).
+  function cinemaWatchProgress() {
+    const video = ui.cinemaVideo;
+    if (!video) {
+      return { time: 0, duration: 0 };
+    }
+    const rawTime = Number(video.currentTime);
+    const rawDuration = Number(video.duration);
+    return {
+      time: Number.isFinite(rawTime) && rawTime > 0 ? Math.round(rawTime) : 0,
+      duration:
+        Number.isFinite(rawDuration) && rawDuration > 0
+          ? Math.round(rawDuration)
+          : 0,
+    };
+  }
+
+  function cinemaWatchHistoryRemember(item, choice, progress) {
     if (!item || !item.source || !item.id) {
       return;
     }
     const picked = choice || {};
+    const place = progress || {};
     const key = `${item.source}:${item.id}`;
+    const previous = (state.cinemaWatchHistory || []).find(
+      (entry) => `${entry.source}:${entry.id}` === key
+    );
     const row = {
       source: String(item.source),
       id: String(item.id),
@@ -11845,7 +11887,18 @@
       quality: String(picked.quality || ""),
       season: Number(picked.season) || 0,
       episode: Number(picked.episode) || 0,
+      // Место просмотра: секунда, длительность и момент обновления. По ним
+      // «Продолжить» перематывает фильм туда, где зритель остановился.
+      time: Math.max(0, Math.round(Number(place.time) || 0)),
+      duration: Math.max(0, Math.round(Number(place.duration) || 0)),
+      updated: Number(place.updated) || Date.now(),
     };
+    // Тот же вариант перезапустили без известного времени (например, после
+    // перезагрузки страницы) — сохранённое место не теряем.
+    if (!row.time && previous && String(previous.pick || "") === row.pick) {
+      row.time = Math.max(0, Math.round(Number(previous.time) || 0));
+      row.duration = Math.max(0, Math.round(Number(previous.duration) || 0));
+    }
     const rows = [row].concat(
       (state.cinemaWatchHistory || []).filter(
         (entry) => `${entry.source}:${entry.id}` !== key
@@ -11853,10 +11906,52 @@
     );
     state.cinemaWatchHistory = rows.slice(0, CINEMA_HISTORY_LIMIT);
     cinemaHistorySave(CINEMA_WATCH_HISTORY_KEY, state.cinemaWatchHistory);
+    cinemaResumeRender();
+  }
+
+  // Место просмотра обновляется по ходу фильма: пишем его в запись истории
+  // (раз в несколько секунд) и обновляем подпись кнопки «Продолжить».
+  function cinemaWatchProgressStore(force) {
+    const current = state.cinemaCurrent;
+    if (!current || !current.source || !current.id) {
+      return false;
+    }
+    const progress = cinemaWatchProgress();
+    if (!progress.time && !progress.duration) {
+      return false;
+    }
+    const rows = state.cinemaWatchHistory || [];
+    const key = `${current.source}:${current.id}`;
+    const index = rows.findIndex(
+      (entry) => `${entry.source}:${entry.id}` === key
+    );
+    if (index < 0) {
+      return false;
+    }
+    const row = rows[index];
+    if (
+      !force &&
+      Number(row.time) === progress.time &&
+      Number(row.duration) === progress.duration
+    ) {
+      return false;
+    }
+    rows[index] = Object.assign({}, row, {
+      time: progress.time,
+      duration: progress.duration,
+      updated: Date.now(),
+    });
+    state.cinemaWatchHistory = rows;
+    cinemaHistorySave(CINEMA_WATCH_HISTORY_KEY, rows);
+    cinemaResumeRender();
+    if (state.cinemaHistoryOpen) {
+      cinemaHistoryRender();
+    }
+    return true;
   }
 
   // Сохранённый вариант просмотра: передаётся в карточку фильма, чтобы
-  // «Продолжить» не сбрасывало озвучку, сезон и серию на значения по умолчанию.
+  // «Продолжить» не сбрасывало озвучку, сезон, серию и место просмотра.
   function cinemaHistoryWanted(row) {
     if (!row) {
       return {};
@@ -11867,7 +11962,57 @@
       quality: String(row.quality || ""),
       season: Number(row.season) || 0,
       episode: Number(row.episode) || 0,
+      // Место просмотра: «Продолжить» начинается с сохранённой секунды.
+      time: Math.max(0, Math.round(Number(row.time) || 0)),
+      duration: Math.max(0, Math.round(Number(row.duration) || 0)),
     };
+  }
+
+  // Последний просмотр — то, что продолжит кнопка в шапке каталога.
+  function cinemaResumeEntry() {
+    const rows = state.cinemaWatchHistory || [];
+    return rows.length ? rows[0] : null;
+  }
+
+  // Кнопка «Продолжить: Название · 12:34»: сразу видно, что и с какого места
+  // включится. Пока смотреть нечего, кнопка скрыта.
+  function cinemaResumeRender() {
+    const button = ui.cinemaResumeBtn;
+    const entry = cinemaResumeEntry();
+    const show = Boolean(entry && entry.source && entry.id);
+    if (button) {
+      button.hidden = !show;
+      button.title = show
+        ? "Продолжить фильм с сохранённого места"
+        : "";
+    }
+    if (!show) {
+      if (ui.cinemaResumeLabel) {
+        ui.cinemaResumeLabel.textContent = t("Продолжить");
+      }
+      return;
+    }
+    const name = [cinemaCleanTitle(entry.title), entry.year]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+      .join(" · ");
+    const seconds = Math.max(0, Math.round(Number(entry.time) || 0));
+    const label =
+      seconds >= CINEMA_RESUME_MIN && cinemaTime(seconds)
+        ? `${name} · ${cinemaTime(seconds)}`
+        : name;
+    if (ui.cinemaResumeLabel) {
+      ui.cinemaResumeLabel.textContent = t(`Продолжить: ${label}`);
+    }
+  }
+
+  function cinemaResumePlay() {
+    const entry = cinemaResumeEntry();
+    if (!entry || !entry.source || !entry.id) {
+      return false;
+    }
+    cinemaHistoryShow(false);
+    return cinemaCatalogStart(entry, cinemaHistoryWanted(entry));
   }
 
   function cinemaHistoryRender() {
@@ -11942,10 +12087,37 @@
         if (item.episode) {
           resume.push(`${t("Серия")} ${item.episode}`);
         }
+        // Место просмотра: полоса прогресса на чипе и «12:34 / 45:00» рядом
+        // с названием — видно, докуда фильм уже досмотрен.
+        const watched = Math.max(0, Math.round(Number(item.time) || 0));
+        const total = Math.max(0, Math.round(Number(item.duration) || 0));
+        if (watched >= CINEMA_RESUME_MIN) {
+          if (total > 0) {
+            chip.classList.add("has-progress");
+            chip.style.setProperty(
+              "--cinema-progress",
+              `${Math.max(1, Math.min(100, Math.round((watched / total) * 100)))}%`
+            );
+          }
+          resume.push(
+            total > 0
+              ? `${cinemaTime(watched)} / ${cinemaTime(total)}`
+              : cinemaTime(watched)
+          );
+        }
         chip.title = resume.length
           ? `${label.textContent} · ${t("Продолжить")}: ${resume.join(" · ")}`
           : label.textContent;
         chip.appendChild(label);
+        if (watched >= CINEMA_RESUME_MIN) {
+          const place = document.createElement("span");
+          place.className = "cinema-history-place";
+          place.textContent =
+            total > 0
+              ? `${cinemaTime(watched)} / ${cinemaTime(total)}`
+              : cinemaTime(watched);
+          chip.appendChild(place);
+        }
         chip.addEventListener("click", () => {
           cinemaHistoryShow(false);
           cinemaCatalogStart(item, cinemaHistoryWanted(item));
@@ -11991,6 +12163,7 @@
     state.cinemaWatchHistory = [];
     cinemaHistorySave(CINEMA_WATCH_HISTORY_KEY, []);
     cinemaHistoryRender();
+    cinemaResumeRender();
   }
 
   function cinemaCatalogSync() {
@@ -12082,9 +12255,59 @@
   function cinemaCardKindBadge(item) {
     const kind = cinemaKindOf(item);
     const badge = document.createElement("span");
-    badge.className = "cinema-card-kind" + (kind === "serial" ? " is-serial" : "");
+    badge.className =
+      "cinema-card-kind" + (kind === "serial" ? " is-serial" : " is-movie");
     badge.textContent = cinemaKindLabel(item);
     return badge;
+  }
+
+  // Русское склонение по числу: 1 серия / 2 серии / 13 серий.
+  function cinemaPlural(count, one, few, many) {
+    const tail = Math.abs(Math.round(Number(count) || 0)) % 100;
+    if (tail > 10 && tail < 20) {
+      return many;
+    }
+    const last = tail % 10;
+    if (last === 1) {
+      return one;
+    }
+    if (last >= 2 && last <= 4) {
+      return few;
+    }
+    return many;
+  }
+
+  // Подпись плейлиста: «Плейлист · 13 серий» (для английского — EN_RULES).
+  function cinemaPlaylistLabel(count) {
+    const total = Math.max(0, Math.round(Number(count) || 0));
+    if (total < 2) {
+      return "";
+    }
+    const word = cinemaPlural(total, "серия", "серии", "серий");
+    return t(`Плейлист · ${total} ${word}`);
+  }
+
+  // Подпись плейлиста у карточки: только у карточки, собранной из серий.
+  function cinemaPlaylistText(item) {
+    if (!item || !item.playlist) {
+      return "";
+    }
+    return cinemaPlaylistLabel(item.episodes);
+  }
+
+  // Время серии для списка: 614 с → «10:14», 3723 с → «1:02:03».
+  function cinemaEpisodeClock(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (!total) {
+      return "";
+    }
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const rest = String(total % 60).padStart(2, "0");
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, "0")}:${rest}`;
+    }
+    return `${minutes}:${rest}`;
   }
 
   // Длительность подписью: 5520 с → «1 ч 32 мин», 2400 с → «40 мин».
@@ -12180,6 +12403,33 @@
     });
   }
 
+  // Плейлист — карточка, собранная из серий: источник отдаёт playlist: true
+  // и число серий. Сервер уже поднимает такие карточки наверх, но порядок
+  // повторяется и здесь: история просмотров и тестовые данные приходят
+  // готовым списком, без серверной сортировки.
+  function cinemaCatalogIsPlaylist(item) {
+    if (!item) {
+      return false;
+    }
+    if (item.playlist === true || item.playlist_id) {
+      return true;
+    }
+    const episodes = Number(item.episodes || item.episodes_count || 0);
+    return episodes > 1;
+  }
+
+  // Плейлисты всегда идут первыми, остальные карточки — в порядке сервера
+  // (свежие, популярные, рейтинг, название). Порядок внутри групп сохраняется.
+  function cinemaCatalogOrdered(items) {
+    const rows = Array.isArray(items) ? items : [];
+    const playlist = [];
+    const single = [];
+    rows.forEach((item) => {
+      (cinemaCatalogIsPlaylist(item) ? playlist : single).push(item);
+    });
+    return playlist.concat(single);
+  }
+
   function cinemaCatalogRender() {
     const grid = ui.cinemaCatalogGrid;
     if (grid) {
@@ -12213,7 +12463,7 @@
     if (!grid) {
       return;
     }
-    (state.cinemaCatalogItems || []).forEach((item) => {
+    cinemaCatalogOrdered(state.cinemaCatalogItems).forEach((item) => {
       if (!item || !item.source || !item.id) {
         return;
       }
@@ -12261,11 +12511,18 @@
         metaRow.textContent = meta.join(" · ");
         info.appendChild(metaRow);
       }
-      // Нижняя строка: «Фильм»/«Сериал» и название источника — по ним видно,
-      // что это за тайтл и откуда он.
+      // Нижняя строка: «Фильм»/«Сериал», «Плейлист · N серий» и название
+      // источника — по ним видно, что это за тайтл и откуда он.
       const tags = document.createElement("span");
       tags.className = "cinema-card-tags";
       tags.appendChild(cinemaCardKindBadge(item));
+      const playlistLabel = cinemaPlaylistText(item);
+      if (playlistLabel) {
+        const playlist = document.createElement("span");
+        playlist.className = "cinema-card-playlist";
+        playlist.textContent = playlistLabel;
+        tags.appendChild(playlist);
+      }
       const badge = document.createElement("span");
       badge.className = "cinema-card-badge";
       badge.textContent = cinemaSourceTitle(item.source);
@@ -12313,7 +12570,11 @@
       if (!response.ok || !payload) {
         throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
       }
-      state.cinemaCatalogItems = Array.isArray(payload.items) ? payload.items : [];
+      // Плейлисты — первыми, остальные карточки в порядке выбранной
+      // сортировки (её уже применил сервер).
+      state.cinemaCatalogItems = cinemaCatalogOrdered(
+        Array.isArray(payload.items) ? payload.items : []
+      );
       state.cinemaCatalogErrors =
         payload.errors && typeof payload.errors === "object" ? payload.errors : {};
     } catch (error) {
@@ -12661,9 +12922,108 @@
       choice.quality,
       (value) => String(value || t("Качество"))
     );
+    cinemaDetailsEpisodesRender(rows, choice);
     if (ui.cinemaDetailsNotice) {
       ui.cinemaDetailsNotice.textContent = String(picked.notice || "");
     }
+  }
+
+  // Список серий в деталях: кнопка на серию («Серия 5 · название · 10:14»),
+  // текущая серия подсвечена. Клик выбирает серию — как селектор «Серия».
+  function cinemaDetailsEpisodesRender(rows, choice) {
+    const box = ui.cinemaDetailsEpisodes;
+    const list = ui.cinemaDetailsEpisodesList;
+    if (!box || !list) {
+      return;
+    }
+    list.textContent = "";
+    const season = Number(choice && choice.season) || 0;
+    const current = Number(choice && choice.episode) || 0;
+    const parts = [];
+    const seenEpisodes = {};
+    (Array.isArray(rows) ? rows : []).forEach((row) => {
+      if (!row || (Number(row.episode) || 0) <= 0) {
+        return;
+      }
+      const rowSeason = Number(row.season) || 0;
+      if (season && rowSeason && rowSeason !== season) {
+        return;
+      }
+      // Серия приходит несколькими строками (по одной на качество): в списке
+      // серий она показывается один раз — первая строка несёт название.
+      const key = `${rowSeason}:${Number(row.episode) || 0}`;
+      if (seenEpisodes[key]) {
+        return;
+      }
+      seenEpisodes[key] = true;
+      parts.push(row);
+    });
+    const visible = parts.length > 1;
+    box.hidden = !visible;
+    if (!visible) {
+      return;
+    }
+    if (ui.cinemaDetailsEpisodesTitle) {
+      ui.cinemaDetailsEpisodesTitle.textContent = `${t("Серии")} · ${parts.length}`;
+    }
+    let active = null;
+    parts.forEach((row) => {
+      const episode = Number(row.episode) || 0;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "cinema-episode" + (episode === current ? " is-active" : "");
+      button.dataset.episode = String(episode);
+      button.dataset.season = String(Number(row.season) || 0);
+      const number = document.createElement("span");
+      number.className = "cinema-episode-number";
+      number.textContent = t(`Серия ${episode}`);
+      button.appendChild(number);
+      const title = String(row.title || "").trim();
+      if (title) {
+        const label = document.createElement("span");
+        label.className = "cinema-episode-title";
+        label.textContent = cinemaCleanTitle(title);
+        label.title = cinemaCleanTitle(title);
+        button.appendChild(label);
+      }
+      const clock = cinemaEpisodeClock(row.duration);
+      if (clock) {
+        const duration = document.createElement("span");
+        duration.className = "cinema-episode-duration";
+        duration.textContent = clock;
+        button.appendChild(duration);
+      }
+      button.addEventListener("click", () => {
+        cinemaDetailsPickedEpisode(row.season, episode);
+      });
+      if (episode === current) {
+        active = button;
+      }
+      list.appendChild(button);
+    });
+    if (active) {
+      // Текущая серия всегда на виду: список длинный, а она может быть ниже.
+      list.scrollTop = Math.max(
+        0,
+        active.offsetTop - list.clientHeight / 2 + active.offsetHeight / 2
+      );
+    }
+  }
+
+  // Клик по серии в списке: выбор серии (и сезона, если он известен).
+  function cinemaDetailsPickedEpisode(season, episode) {
+    const picked = state.cinemaCatalogPick;
+    if (!picked) {
+      return;
+    }
+    const next = Object.assign({}, picked.choice || {});
+    next.pick = "";
+    if (Number(season) > 0) {
+      next.season = Number(season);
+    }
+    next.episode = Number(episode) || 0;
+    picked.choice = cinemaVariantResolve(picked.variants, next);
+    cinemaDetailsRender();
   }
 
   function cinemaDetailsShow(item, variants, notice, wanted) {
@@ -12673,6 +13033,8 @@
       item: item,
       variants: Array.isArray(variants) ? variants : [],
       notice: String(notice || ""),
+      // Место начала из истории («Продолжить»): карточка передаст его плееру.
+      time: Math.max(0, Math.round(Number(wanted && wanted.time) || 0)),
       // wanted приходит из истории просмотров («Продолжить») — озвучка,
       // сезон и серия тогда восстанавливаются как в прошлый раз.
       choice: cinemaVariantResolve(variants, wanted || {}),
@@ -12735,7 +13097,7 @@
       picked.item,
       choice.pick,
       picked.variants,
-      {}
+      { time: Math.max(0, Math.round(Number(picked.time) || 0)) }
     );
     if (ui.cinemaDetailsPlay) {
       ui.cinemaDetailsPlay.disabled = false;
@@ -12810,6 +13172,16 @@
     if (ui.cinemaWaiting) {
       ui.cinemaWaiting.hidden = false;
     }
+    // Место начала: «Продолжить» передаёт сохранённую секунду. Первые секунды
+    // и самый конец фильма перематывать смысла нет — начинаем с нуля.
+    let startAt = Math.max(0, Math.round(Number(opts.time) || 0));
+    if (startAt > 0 && startAt < CINEMA_RESUME_MIN) {
+      startAt = 0;
+    }
+    const totalDuration = Math.max(0, Math.round(Number(item.duration) || 0));
+    if (startAt > 0 && totalDuration > 0 && startAt > totalDuration - CINEMA_RESUME_MIN) {
+      startAt = 0;
+    }
     // Качество берём из выбранной строки вариантов: сервер отдаст поток именно
     // этого разрешения (для «Авто» и пустого выбора — мастер-плейлист).
     const rows = Array.isArray(variants) ? variants : [];
@@ -12869,7 +13241,7 @@
     cinemaDetailsHide();
     const opened = await loadCinemaSource(source, {
       source: source,
-      time: Number(opts.time) || 0,
+      time: startAt,
       paused: Boolean(opts.paused),
     });
     if (ui.cinemaWaiting) {
@@ -12877,12 +13249,17 @@
     }
     if (opened) {
       const choice = cinemaVariantResolve(rows, { pick: String(pick || "") });
-      cinemaWatchHistoryRemember(item, choice);
+      cinemaWatchHistoryRemember(item, choice, {
+        time: startAt,
+        duration: totalDuration || Number(source.duration) || 0,
+      });
       state.cinemaCurrent = {
         source: String(item.source),
         id: String(item.id),
         title: String(source.title),
         poster: String(item.poster || ""),
+        kind: String(item.kind || ""),
+        link: String(item.link || ""),
         year: String(item.year || ""),
         variants: rows,
         choice,
@@ -12891,6 +13268,81 @@
       if (!resume) {
         showToast(`Фильм включён: «${source.title}»`);
       }
+    }
+    return opened;
+  }
+
+  // Следующая серия текущего сериала: та же озвучка, ближайший номер выше
+  // текущего (сначала следующая серия, затем следующий сезон). У фильма и у
+  // последней серии ответ пустой — показ просто закрывается.
+  function cinemaNextEpisodeChoice() {
+    const current = state.cinemaCurrent;
+    const rows =
+      current && Array.isArray(current.variants) ? current.variants : [];
+    if (!rows.length) {
+      return null;
+    }
+    const choice = current.choice || cinemaVariantResolve(rows, {});
+    const season = Number(choice.season) || 0;
+    const episode = Number(choice.episode) || 0;
+    if (episode <= 0) {
+      return null;
+    }
+    const voice = String(choice.voice || "");
+    const next = rows
+      .filter((row) => {
+        const rowSeason = Number(row.season) || 0;
+        const rowEpisode = Number(row.episode) || 0;
+        if (rowEpisode <= 0) {
+          return false;
+        }
+        if (String(row.voice || "") !== voice) {
+          return false;
+        }
+        return (
+          rowSeason > season || (rowSeason === season && rowEpisode > episode)
+        );
+      })
+      .sort(
+        (left, right) =>
+          (Number(left.season) || 0) - (Number(right.season) || 0) ||
+          (Number(left.episode) || 0) - (Number(right.episode) || 0)
+      )[0];
+    if (!next) {
+      return null;
+    }
+    const resolved = cinemaVariantResolve(rows, {
+      voice: voice,
+      season: Number(next.season) || 0,
+      episode: Number(next.episode) || 0,
+    });
+    return resolved && resolved.pick ? resolved : null;
+  }
+
+  // Автопереход на следующую серию: ведущий включает её для всех (зрители
+  // получат новый поток сообщением cinema_load), автономный кинозал — локально.
+  async function cinemaPlayNextEpisode(choice) {
+    const current = state.cinemaCurrent;
+    if (!current || !choice || !choice.pick) {
+      return false;
+    }
+    const item = {
+      source: current.source,
+      id: current.id,
+      title: current.title,
+      poster: current.poster || "",
+      year: current.year || "",
+      kind: current.kind || "",
+      link: current.link || "",
+    };
+    const opened = await cinemaCatalogPlay(
+      item,
+      choice.pick,
+      current.variants,
+      { resume: true, time: 0, paused: false }
+    );
+    if (opened) {
+      flashCinema(`▶ ${t(`Смотрю серию ${Number(choice.episode) || 0}`)}`);
     }
     return opened;
   }
@@ -12921,6 +13373,7 @@
     cinemaCatalogSyncControls();
     cinemaCatalogRenderChips();
     cinemaCatalogRender();
+    cinemaResumeRender();
     cinemaVariantsRender();
     if (ui.cinemaCatalogInput) {
       ui.cinemaCatalogInput.focus();
@@ -12988,6 +13441,8 @@
       CINEMA_WATCH_HISTORY_KEY,
       CINEMA_HISTORY_LIMIT
     );
+    // Кнопка «Продолжить» показывает последний просмотр и место в нём.
+    cinemaResumeRender();
     if (ui.cinemaToggleBtn) {
       ui.cinemaToggleBtn.addEventListener("click", toggleCinema);
     }
@@ -13029,6 +13484,11 @@
     if (ui.cinemaHistoryBtn) {
       ui.cinemaHistoryBtn.addEventListener("click", () => {
         cinemaHistoryToggle();
+      });
+    }
+    if (ui.cinemaResumeBtn) {
+      ui.cinemaResumeBtn.addEventListener("click", () => {
+        cinemaResumePlay();
       });
     }
     if (ui.cinemaSearchHistoryClearBtn) {
@@ -13230,6 +13690,18 @@
       video.addEventListener("pause", () => {
         broadcastCinemaAction("pause");
         cinemaSyncMediaState();
+        // Пауза — естественная точка, чтобы запомнить место просмотра.
+        cinemaWatchProgressStore(false);
+      });
+      // Место просмотра для кнопки «Продолжить»: пишем не чаще раза в 5 с,
+      // чтобы долгий фильм не дёргал localStorage на каждом обновлении кадра.
+      video.addEventListener("timeupdate", () => {
+        const now = Date.now();
+        if (now - state.cinemaProgressAt < CINEMA_PROGRESS_EVERY) {
+          return;
+        }
+        state.cinemaProgressAt = now;
+        cinemaWatchProgressStore(false);
       });
       // Первые кадры пошли — сторож буферизации больше не нужен.
       ["playing", "canplay", "loadeddata"].forEach((name) => {
@@ -13279,9 +13751,26 @@
       video.addEventListener("stalled", () => {
         clientLog(`кинозал: поток не идёт (${describeCinemaVideo(video)})`);
       });
-      // Фильм закончился: ffmpeg больше не нужен, показ закрывается у всех.
+      // Фильм закончился: у сериала включаем следующую серию (её же получают
+      // зрители — ведущий рассылает новый поток), у фильма закрываем показ.
       video.addEventListener("ended", () => {
         if (!cinemaAvailable() || !state.cinemaSource.url) {
+          return;
+        }
+        const next = cinemaNextEpisodeChoice();
+        if (next && (cinemaIsLeader() || state.cinemaSolo || !state.inCall)) {
+          cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
+          stopCinemaTranscode(false);
+          cinemaPlayNextEpisode(next);
+          return;
+        }
+        if (next) {
+          // Зритель: серию переключит ведущий, свой поток не закрываем.
+          return;
+        }
+        if (!cinemaIsLeader() && !state.cinemaSolo && state.inCall) {
+          // Зритель ждёт ведущего: он либо включит новую серию, либо остановит.
+          setCinemaStatus("Фильм закончился. Ждём ведущего…");
           return;
         }
         cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);

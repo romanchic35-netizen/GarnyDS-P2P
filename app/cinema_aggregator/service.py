@@ -181,25 +181,45 @@ def _title_key(item: Dict[str, Any]) -> str:
     return str(item.get("title") or "").lower().replace("ё", "е")
 
 
+def _is_playlist(item: Dict[str, Any]) -> bool:
+    """Карточка-плейлист: сериал, собранный из серий в один список.
+
+    Источники помечают такие карточки полем ``playlist`` и числом серий
+    (``episodes``); плейлист VK и Rutube — это две серии и больше.
+    """
+    if item.get("playlist") is True or item.get("playlist_id"):
+        return True
+    return _int(item.get("episodes") or item.get("episodes_count")) > 1
+
+
 def _sorted_items(
     items: List[Dict[str, Any]], query: str, order: str
 ) -> List[Dict[str, Any]]:
-    """Порядок выдачи: выбранный зрителем признак, затем релевантность.
+    """Порядок выдачи: сначала плейлисты, затем выбранный зрителем признак.
 
     * ``fresh`` — сначала свежие (по дате публикации, затем по году);
     * ``views`` — сначала популярные;
     * ``rating`` — сначала с высоким рейтингом;
     * ``title`` — по алфавиту.
-    Ничья всегда решается совпадением с запросом, чтобы точное название
-    оставалось выше случайных роликов.
+    Плейлисты (сериалы, собранные из серий) поднимаются наверх при любом
+    порядке: сериал в выдаче нужнее одиночного ролика. Ничья всегда решается
+    совпадением с запросом, чтобы точное название оставалось выше случайных
+    роликов.
     """
     rows = list(items)
     if order == "title":
-        rows.sort(key=lambda item: (_title_key(item), -_score(query, item)))
+        rows.sort(
+            key=lambda item: (
+                not _is_playlist(item),
+                _title_key(item),
+                -_score(query, item),
+            )
+        )
         return rows
     if order == "views":
         rows.sort(
             key=lambda item: (
+                not _is_playlist(item),
                 -_int(item.get("views")),
                 -_int(item.get("published_ts")),
                 -_int(item.get("year")),
@@ -211,6 +231,7 @@ def _sorted_items(
     if order == "rating":
         rows.sort(
             key=lambda item: (
+                not _is_playlist(item),
                 -_rating_value(item.get("rating")),
                 -_int(item.get("published_ts")),
                 -_int(item.get("year")),
@@ -221,6 +242,7 @@ def _sorted_items(
         return rows
     rows.sort(
         key=lambda item: (
+            not _is_playlist(item),
             -_int(item.get("published_ts")),
             -_int(item.get("year")),
             -_score(query, item),
@@ -391,10 +413,14 @@ def variants(
                 {
                     "pick": pick[:160],
                     "voice": str(row.get("voice") or "").strip()[:80],
-                    "season": int(row.get("season") or 0),
-                    "episode": int(row.get("episode") or 0),
+                    "season": _int(row.get("season")),
+                    "episode": _int(row.get("episode")),
                     "quality": str(row.get("quality") or "").strip()[:32],
                     "kind": str(row.get("kind") or "").strip()[:8],
+                    # Название и длительность серии: по ним список серий в
+                    # деталях плейлиста показывает «Серия 5 · <название> · 10:14».
+                    "title": str(row.get("title") or "").strip()[:160],
+                    "duration": _int(row.get("duration")),
                 }
             )
     _cache_put(_VARIANTS_CACHE, cache_key, rows)

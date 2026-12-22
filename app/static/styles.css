@@ -5830,6 +5830,29 @@ button.cvet-card.is-playable:hover {
   border-radius: 8px;
 }
 
+/* Место просмотра в истории: полоса прогресса по низу чипа и «12:34 / 45:00». */
+.cinema-history-chip.has-progress {
+  position: relative;
+  overflow: hidden;
+}
+
+.cinema-history-chip.has-progress::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--cinema-progress, 0%);
+  height: 2px;
+  background: rgba(var(--accent-rgb), 0.85);
+}
+
+.cinema-history-place {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .cinema-history-poster {
   display: block;
   flex: 0 0 auto;
@@ -5927,40 +5950,71 @@ button.cvet-card.is-playable:hover {
   text-overflow: ellipsis;
 }
 
-/* Нижняя строка карточки: вид («Фильм»/«Сериал») и источник рядом. */
+/* Нижняя строка карточки: вид («Фильм»/«Сериал»), плейлист и источник.
+   Бейджи переносятся на вторую строку, а не режутся многоточием: «VK Видео»
+   в узкой карточке должен читаться целиком. */
 .cinema-card-tags {
   display: flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 3px 4px;
   min-width: 0;
   max-width: 100%;
 }
 
-/* Вид тайтла: компактный бейдж, у сериала — свой акцент. */
+/* Вид тайтла: плотная заливка и белый текст — бейдж читается и в тёмной,
+   и в светлой теме (полупрозрачный серый на светлом фоне был не виден). */
 .cinema-card-kind {
   flex: 0 0 auto;
-  padding: 1px 6px;
+  padding: 0 6px;
   border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  background: rgba(var(--panel-rgb), 0.6);
-  color: var(--text-dim);
+  border: 1px solid #1e293b;
+  background: #334155;
+  color: #ffffff;
   font-size: 10px;
+  font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
 }
 
-.cinema-card-kind.is-serial {
-  border-color: rgba(250, 176, 5, 0.45);
-  background: rgba(250, 176, 5, 0.16);
-  color: #f5c56b;
+/* «Фильм»: тёмный нейтральный бейдж (значения — как у базового класса). */
+.cinema-card-kind.is-movie {
+  border-color: #1e293b;
+  background: #334155;
+  color: #ffffff;
 }
 
-/* Название источника в карточке: компактный бейдж вместо служебной строки. */
-.cinema-card-badge {
+.cinema-card-kind.is-serial {
+  border-color: #92400e;
+  background: #b45309;
+  color: #ffffff;
+}
+
+/* Бейдж плейлиста в карточке: сериал собран из серий в один список.
+   Зелёный — отличается и от вида, и от названия источника. */
+.cinema-card-playlist {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  padding: 1px 7px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid #166534;
+  background: #15803d;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Название источника в карточке: компактный бейдж вместо служебной строки.
+   Не сжимается: если не хватило места, бейдж целиком уходит на новую строку. */
+.cinema-card-badge {
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 0 7px;
   border-radius: 999px;
   border: 1px solid rgba(var(--accent-rgb), 0.35);
   background: rgba(var(--accent-rgb), 0.14);
@@ -11443,22 +11497,25 @@ body.shell-android .home-quick .btn {
   min-width: 0;
 }
 
+/* Бейдж вида в деталях: те же цвета, что у бейджа карточки («Фильм» —
+   тёмный нейтральный, «Сериал» — янтарный, текст белый в обеих темах). */
 .cinema-details-kind {
   flex: 0 0 auto;
-  padding: 1px 7px;
+  padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  background: rgba(var(--panel-rgb), 0.6);
-  color: var(--text-dim);
+  border: 1px solid #1e293b;
+  background: #334155;
+  color: #ffffff;
   font-size: 10.5px;
+  font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
 }
 
 .cinema-details-kind.is-serial {
-  border-color: rgba(250, 176, 5, 0.45);
-  background: rgba(250, 176, 5, 0.16);
-  color: #f5c56b;
+  border-color: #92400e;
+  background: #b45309;
+  color: #ffffff;
 }
 
 .cinema-details-kind[hidden] {
@@ -11541,6 +11598,77 @@ body.shell-android .home-quick .btn {
   height: 30px;
   padding: 4px 8px;
   font-size: 12px;
+}
+
+/* Список серий в деталях: кнопка на серию, текущая подсвечена. */
+.cinema-details-episodes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.cinema-details-episodes[hidden] {
+  display: none;
+}
+
+.cinema-episodes-title {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cinema-episodes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cinema-episode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: rgba(var(--panel-rgb), 0.5);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cinema-episode:hover {
+  border-color: rgba(var(--accent-rgb), 0.5);
+}
+
+.cinema-episode.is-active {
+  border-color: rgba(var(--accent-rgb), 0.75);
+  background: rgba(var(--accent-rgb), 0.18);
+}
+
+.cinema-episode-number {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.cinema-episode-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cinema-episode-duration {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .cinema-details-actions {

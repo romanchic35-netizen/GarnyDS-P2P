@@ -107,22 +107,27 @@ CATALOG_STUB_JS = """(() => {
           kind: 'movie', duration: 5520, published_ts: 1700000000,
           views: 12500, voice: 'Дубляж' },
         { source: 'hdvb', id: 'e0809274b7f26da3f11813965d873a09',
-          title: 'Второй сериал', year: '2021', note: 'HDVB · Дубляж',
+          title: 'Второй сериал', year: '2021', note: 'Плейлист · 4 серии',
           poster: '', link: '', kind: 'serial', duration: 0,
-          published_ts: 0, views: 0, voice: 'Дубляж' }
+          published_ts: 0, views: 0, voice: 'Дубляж',
+          playlist: true, episodes: 4 }
       ] });
     }
     if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
       if (url.indexOf('source=hdvb') >= 0) {
         return reply({ ok: true, source: 'hdvb', notice: '', variants: [
           { pick: 's1e1|1|1|720p', voice: 'Дубляж', season: 1, episode: 1,
-            quality: '720p', kind: 'serial' },
+            quality: '720p', kind: 'serial',
+            title: 'Второй сериал — серия 1', duration: 614 },
           { pick: 's1e2|1|2|720p', voice: 'Дубляж', season: 1, episode: 2,
-            quality: '720p', kind: 'serial' },
+            quality: '720p', kind: 'serial',
+            title: 'Второй сериал — серия 2', duration: 625 },
           { pick: 's2e1|2|1|720p', voice: 'Дубляж', season: 2, episode: 1,
-            quality: '720p', kind: 'serial' },
+            quality: '720p', kind: 'serial',
+            title: 'Второй сериал — серия 1 (сезон 2)', duration: 630 },
           { pick: 's2e3|2|3|1080p', voice: 'Дубляж', season: 2, episode: 3,
-            quality: '1080p', kind: 'serial' }
+            quality: '1080p', kind: 'serial',
+            title: 'Второй сериал — серия 3', duration: 640 }
         ] });
       }
       return reply({ ok: true, source: 'rutube', notice: '', variants: [
@@ -207,9 +212,10 @@ async def check_catalog(page: Page) -> None:
         " const nodes = Array.from("
         "   document.querySelectorAll('#cinema-catalog-grid .cinema-card'));"
         " const first = nodes[0];"
-        " const img = first ? first.querySelector('img.cinema-card-poster') : null;"
+        " const movie = nodes.find((node) => node.dataset.id === 'abc123') || first;"
+        " const img = movie ? movie.querySelector('img.cinema-card-poster') : null;"
         " const box = img ? img.getBoundingClientRect() : null;"
-        " const cardBox = first ? first.getBoundingClientRect() : null;"
+        " const cardBox = movie ? movie.getBoundingClientRect() : null;"
         " return {"
         "   count: nodes.length,"
         "   titles: nodes.map((node) =>"
@@ -220,14 +226,19 @@ async def check_catalog(page: Page) -> None:
         "   cardHeight: cardBox ? cardBox.height : 0,"
         "   row: first ? getComputedStyle(first).flexDirection : '',"
         "   overview: document.querySelectorAll('.cinema-card-overview').length,"
-        "   meta: first"
-        "     ? ((first.querySelector('.cinema-card-meta') || {}).textContent || '')"
+        "   meta: movie"
+        "     ? ((movie.querySelector('.cinema-card-meta') || {}).textContent || '')"
         "     : '',"
         "   badge: first"
         "     ? ((first.querySelector('.cinema-card-badge') || {}).textContent || '')"
         "     : '',"
+        "   movieBadge: movie"
+        "     ? ((movie.querySelector('.cinema-card-badge') || {}).textContent || '')"
+        "     : '',"
         "   kinds: nodes.map((node) =>"
         "     ((node.querySelector('.cinema-card-kind') || {}).textContent || '')),"
+        "   playlists: nodes.map((node) =>"
+        "     ((node.querySelector('.cinema-card-playlist') || {}).textContent || '')),"
         "   clean: nodes.every((node) => {"
         "     const t = (node.querySelector('.cinema-card-title') || {}).textContent || '';"
         "     return !t.includes('[18-2]');"
@@ -239,7 +250,8 @@ async def check_catalog(page: Page) -> None:
     ) or {}
     report(
         "поиск по каталогу: карточек=%s, статус=%s, постер=%sx%s, "
-        "карточка=%s, ряд=%s, описание в выдаче=%s, виды=%s"
+        "карточка=%s, ряд=%s, описание в выдаче=%s, виды=%s, плейлисты=%s, "
+        "бейджи=%s/%s"
         % (
             cards.get("count"),
             str(cards.get("status") or "")[:60],
@@ -249,13 +261,20 @@ async def check_catalog(page: Page) -> None:
             cards.get("row"),
             cards.get("overview"),
             ",".join(cards.get("kinds") or []),
+            " | ".join(cards.get("playlists") or []),
+            str(cards.get("badge") or ""),
+            str(cards.get("movieBadge") or ""),
         ),
         cards.get("count") == 2
         and str(cards.get("status") or "") == "Найдено фильмов: 2"
-        and "Кинотест" in (cards.get("titles") or [])
+        # Плейлист (сериал, собранный из серий) поднимается над одиночным
+        # фильмом: выдача показывает сначала «Второй сериал», потом «Кинотест».
+        and list(cards.get("titles") or [])[:2] == ["Второй сериал", "Кинотест"]
         and bool(cards.get("clean"))
-        and str(cards.get("badge") or "") == "Rutube"
-        and cards.get("kinds") == ["Фильм", "Сериал"]
+        and str(cards.get("badge") or "") == "HDVB"
+        and str(cards.get("movieBadge") or "") == "Rutube"
+        and cards.get("kinds") == ["Сериал", "Фильм"]
+        and cards.get("playlists") == ["Плейлист · 4 серии", ""]
         and "/api/cinema/poster?url=" in str(cards.get("poster") or "")
         and 0 < float(cards.get("posterWidth") or 0) <= 72
         and 0 < float(cards.get("posterHeight") or 0) <= 104
@@ -351,7 +370,8 @@ async def check_catalog(page: Page) -> None:
 
     clicked = await page.eval(
         "(() => {"
-        " const first = document.querySelector('.cinema-card');"
+        " const first = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'abc123');"
         " if (!first) { return false; }"
         " first.click();"
         " return true;"
@@ -487,7 +507,8 @@ async def check_catalog(page: Page) -> None:
 
     await page.eval(
         "(() => {"
-        " const first = document.querySelector('.cinema-card');"
+        " const first = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'abc123');"
         " if (first) { first.click(); }"
         " return Boolean(first);"
         "})()"
@@ -517,7 +538,8 @@ async def check_catalog(page: Page) -> None:
 
     await page.eval(
         "(() => {"
-        " const first = document.querySelector('.cinema-card');"
+        " const first = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'abc123');"
         " if (first) { first.click(); }"
         " return Boolean(first);"
         "})()"
@@ -710,6 +732,87 @@ async def check_catalog(page: Page) -> None:
         and serial.get("episodes") == ["1", "2"]
         and serial.get("episodeShown") is True
         and (serial.get("choice") or {}).get("pick") == "s1e1|1|1|720p",
+    )
+    # Список серий в деталях: кнопка на серию, текущая подсвечена, клик
+    # выбирает серию (как селектор «Серия»).
+    episodes_panel = await page.eval(
+        "(() => {"
+        " const box = document.getElementById('cinema-details-episodes');"
+        " const list = document.getElementById('cinema-details-episodes-list');"
+        " const buttons = list ? Array.from("
+        "   list.querySelectorAll('.cinema-episode')) : [];"
+        " return {"
+        "   hidden: box ? box.hidden : null,"
+        "   title: (document.getElementById('cinema-details-episodes-title') || {})"
+        "     .textContent || '',"
+        "   count: buttons.length,"
+        "   labels: buttons.map((node) => Array.from(node.children)"
+        "     .map((child) => (child.textContent || '').trim())"
+        "     .join(' | ')),"
+        "   active: buttons.filter((node) =>"
+        "     node.classList.contains('is-active')).map((node) =>"
+        "       String(node.dataset.episode || '')),"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "список серий плейлиста в деталях: скрыт=%s, заголовок=%s, кнопок=%s, "
+        "активна=%s, первая=%s"
+        % (
+            episodes_panel.get("hidden"),
+            episodes_panel.get("title"),
+            episodes_panel.get("count"),
+            ",".join(episodes_panel.get("active") or []),
+            (episodes_panel.get("labels") or [""])[0],
+        ),
+        episodes_panel.get("hidden") is False
+        and episodes_panel.get("title") == "Серии · 2"
+        and episodes_panel.get("count") == 2
+        and episodes_panel.get("active") == ["1"]
+        and str((episodes_panel.get("labels") or [""])[0])
+        == "Серия 1 | Второй сериал — серия 1 | 10:14",
+    )
+    episode_clicked = await page.eval(
+        "(() => {"
+        " const button = document.querySelector("
+        "   '#cinema-details-episodes-list .cinema-episode[data-episode=\"2\"]');"
+        " if (!button) { return false; }"
+        " button.click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
+    episode_picked = await page.eval(
+        "(() => {"
+        " const picked = window.GarnyDS.state.cinemaCatalogPick || {};"
+        " const choice = picked.choice || {};"
+        " const active = Array.from("
+        "   document.querySelectorAll('#cinema-details-episodes-list"
+        " .cinema-episode.is-active')).map((node) =>"
+        "   String(node.dataset.episode || ''));"
+        " return {"
+        "   pick: choice.pick || '',"
+        "   episode: Number(choice.episode) || 0,"
+        "   selected: ((document.getElementById('cinema-details-episode') || {})"
+        "     .value) || '',"
+        "   active: active,"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "клик по серии в списке выбирает её: вариант=%s, серия=%s, "
+        "селектор=%s, активна=%s"
+        % (
+            episode_picked.get("pick"),
+            episode_picked.get("episode"),
+            episode_picked.get("selected"),
+            ",".join(episode_picked.get("active") or []),
+        ),
+        bool(episode_clicked)
+        and episode_picked.get("pick") == "s1e2|1|2|720p"
+        and episode_picked.get("episode") == 2
+        and episode_picked.get("selected") == "2"
+        and episode_picked.get("active") == ["2"],
     )
     serial_chosen = await page.eval(
         "(() => {"
@@ -910,6 +1013,107 @@ async def check_history(page: Page) -> None:
         ),
     )
 
+    # Место просмотра: запись истории хранит секунду и длительность, чип
+    # показывает «12:34 / 45:00» и полосу прогресса, а кнопка «Продолжить»
+    # в шапке каталога — название и сохранённую секунду.
+    await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " const rows = Array.isArray(s.cinemaWatchHistory)"
+        "   ? s.cinemaWatchHistory : [];"
+        " if (!rows.length) { return false; }"
+        " rows[0] = Object.assign({}, rows[0], { time: 1234, duration: 5520 });"
+        " s.cinemaWatchHistory = rows;"
+        " try {"
+        "   localStorage.setItem('cinema-watch-history', JSON.stringify(rows));"
+        " } catch (error) {}"
+        " window.GarnyDS.cinemaCatalogClose();"
+        " window.GarnyDS.cinemaCatalogOpen();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.4)
+    await open_history()
+    resume_chip = await page.eval(
+        "(() => {"
+        " const chip = document.querySelector("
+        "   '#cinema-watch-history .cinema-history-chip');"
+        " const place = chip ? chip.querySelector('.cinema-history-place') : null;"
+        " const btn = document.getElementById('cinema-resume-btn');"
+        " const label = document.getElementById('cinema-resume-label');"
+        " const stored = (() => {"
+        "   try { return JSON.parse(localStorage.getItem("
+        "     'cinema-watch-history') || '[]'); } catch (error) { return []; }"
+        " })();"
+        " return {"
+        "   place: place ? place.textContent.trim() : '',"
+        "   progress: chip ? Boolean(chip.classList.contains('has-progress')) : false,"
+        "   bar: chip ? String(chip.style.getPropertyValue('--cinema-progress') || '') : '',"
+        "   resumeHidden: btn ? Boolean(btn.hidden) : null,"
+        "   resumeLabel: label ? label.textContent.trim() : '',"
+        "   storedTime: Number((stored[0] || {}).time) || 0,"
+        "   storedDuration: Number((stored[0] || {}).duration) || 0,"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "место просмотра в истории: чип=%s, полоса=%s (%s), кнопка скрыта=%s "
+        "«%s», в хранилище=%s/%s"
+        % (
+            resume_chip.get("place"),
+            resume_chip.get("progress"),
+            resume_chip.get("bar"),
+            resume_chip.get("resumeHidden"),
+            str(resume_chip.get("resumeLabel") or "")[:60],
+            resume_chip.get("storedTime"),
+            resume_chip.get("storedDuration"),
+        ),
+        resume_chip.get("place") == "20:34 / 1:32:00"
+        and resume_chip.get("progress") is True
+        and resume_chip.get("bar") == "22%"
+        and resume_chip.get("resumeHidden") is False
+        and "Продолжить: Кинотест" in str(resume_chip.get("resumeLabel") or "")
+        and "20:34" in str(resume_chip.get("resumeLabel") or "")
+        and resume_chip.get("storedTime") == 1234
+        and resume_chip.get("storedDuration") == 5520,
+    )
+
+    await page.eval("document.getElementById('cinema-resume-btn').click(); true")
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    resume_details = await page.eval(
+        "(() => {"
+        " const picked = window.GarnyDS.state.cinemaCatalogPick || {};"
+        " const choice = picked.choice || {};"
+        " const details = document.getElementById('cinema-details');"
+        " return {"
+        "   time: Number(picked.time) || 0,"
+        "   pick: choice.pick || '',"
+        "   voice: choice.voice || '',"
+        "   title: ((document.getElementById('cinema-details-title') || {})"
+        "     .textContent || '').trim(),"
+        "   hidden: details ? details.hidden : null,"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "кнопка «Продолжить» открывает детали с сохранённого места: время=%s, "
+        "вариант=%s, озвучка=%s, название=%s"
+        % (
+            resume_details.get("time"),
+            resume_details.get("pick"),
+            resume_details.get("voice"),
+            resume_details.get("title"),
+        ),
+        resume_details.get("hidden") is False
+        and resume_details.get("time") == 1234
+        and resume_details.get("pick") == "v2|0|0|720p"
+        and resume_details.get("voice") == "Оригинал"
+        and resume_details.get("title") == "Кинотест",
+    )
+    await page.eval("document.getElementById('cinema-details-back').click(); true")
+    await asyncio.sleep(0.3)
+
     await page.eval(
         "(() => {"
         " const chip = document.querySelector("
@@ -1066,12 +1270,16 @@ async def check_history(page: Page) -> None:
         "   watchText: text('cinema-watch-history'),"
         "   watchStored: stored('cinema-watch-history'),"
         "   historyOpen: Boolean(window.GarnyDS.state.cinemaHistoryOpen),"
+        "   resumeHidden: (() => {"
+        "     const btn = document.getElementById('cinema-resume-btn');"
+        "     return btn ? Boolean(btn.hidden) : null;"
+        "   })(),"
         " };"
         "})()"
     ) or {}
     report(
         "кнопки «Очистить» сбрасывают историю: поиск=%s (%s), просмотры=%s (%s), "
-        "было просмотров=%s, панель открыта=%s, stored=%s/%s"
+        "было просмотров=%s, панель открыта=%s, stored=%s/%s, кнопка скрыта=%s"
         % (
             cleared.get("searchChips"),
             str(cleared.get("searchText") or "")[:30],
@@ -1081,6 +1289,7 @@ async def check_history(page: Page) -> None:
             cleared.get("historyOpen"),
             cleared.get("searchStored"),
             cleared.get("watchStored"),
+            cleared.get("resumeHidden"),
         ),
         cleared.get("searchChips") == 0
         and cleared.get("searchText") == "Запросов пока нет"
@@ -1089,7 +1298,8 @@ async def check_history(page: Page) -> None:
         and cleared.get("watchChips") == 0
         and cleared.get("watchText") == "Просмотров пока нет"
         and cleared.get("watchStored") == "[]"
-        and cleared.get("historyOpen") is True,
+        and cleared.get("historyOpen") is True
+        and cleared.get("resumeHidden") is True,
     )
 
     await page.eval(

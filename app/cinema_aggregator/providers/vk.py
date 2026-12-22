@@ -27,7 +27,10 @@ from .common import (
     detect_kind,
     detect_voice,
     digits,
+    episode_base_title,
+    episode_number,
     pick_height,
+    playlist_note,
     quality_label,
 )
 
@@ -39,6 +42,15 @@ TOKEN_URL = "https://login.vk.com/?act=get_anonym_token"
 SEARCH_URL = "https://api.vkvideo.ru/method/catalog.getVideoSearchWeb2"
 VIDEO_URL = "https://api.vkvideo.ru/method/video.get"
 API_VERSION = "5.264"
+# Сериал на VK — это альбом (плейлист) владельца: берём его ролики, а если
+# альбома нет — ищем по базовому названию и склеиваем серии по номерам.
+EPISODE_LIMIT = 60
+EPISODE_SEARCH_COUNT = 50
+# Плейлист — это две серии и больше: одиночный ролик остаётся обычной карточкой.
+PLAYLIST_MIN = 2
+# Сколько групп-одиночек за поиск проверяем по названию: каждая проверка —
+# это запрос video.get и поиска серий, а выдача не должна ждать десяток таких.
+PLAYLIST_CHECK_LIMIT = 2
 # Приложение VK Видео (веб): анонимный токен выдаётся без входа в аккаунт.
 CLIENT_ID = "52461373"
 CLIENT_SECRET = "o557NLIkAErNhakXrQ7A"
@@ -59,6 +71,9 @@ QUALITY_KEY_RE = re.compile(r"^(?:mp4_|url|video_)(\d{3,4})$")
 # Ссылки ``video.get`` живут двое суток, но зависят от IP: держим их пять минут,
 # чтобы карточка фильма (варианты) и запуск плеера не запрашивали их дважды.
 _VIDEO_CACHE = TTLCache(ttl=300.0, limit=64)
+# Ряды серий по id ролика: карточка и переключатель серий спрашивают варианты
+# дважды, а поиск серий — это отдельные сетевые запросы.
+_EPISODES_CACHE = TTLCache(ttl=600.0, limit=64)
 # Длительность полного фильма/серии — 40 минут: подсказка для интерфейса,
 # фильтр «Без трейлеров (> 40 мин)» включает сам зритель.
 FULL_DURATION = 2400
@@ -300,14 +315,16 @@ def _api_error(data: Any) -> str:
     return str(error.get("error_msg") or error.get("error_code") or "ошибка API")
 
 
-def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Поиск фильмов и сериалов VK Видео: видео с готовым потоком."""
+def _search_raw(
+    query: str, options: Dict[str, Any], count: int = 30
+) -> List[Dict[str, Any]]:
+    """Сырые объекты video из поиска VK Видео (без фильтров каталога)."""
     form = urlencode(
         {
             "q": query,
             "access_token": _TOKENS.token(options),
             "screen_ref": "search_video_service",
-            "count": "30",
+            "count": str(max(1, int(count))),
         }
     ).encode("utf-8")
     client_id = str(options.get("vk_client_id") or CLIENT_ID)
@@ -321,10 +338,110 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         raise ProviderError(f"VK Видео: {message}")
     response = data.get("response") if isinstance(data, dict) else None
     entries = response.get("catalog_videos") if isinstance(response, dict) else None
-    items: List[Dict[str, Any]] = []
-    seen = set()
+    videos: List[Dict[str, Any]] = []
     for entry in entries or []:
         video = entry.get("video") if isinstance(entry, dict) else None
+        if isinstance(video, dict):
+            videos.append(video)
+    return videos
+
+
+def _playlist_parts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Серии ряда из выдачи: ``[{id, season, episode, title, duration}]``."""
+    parts: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for item in rows:
+        title = str(item.get("title") or "")
+        season, episode = episode_number(title)
+        if episode <= 0:
+            continue
+        key = (season or 1, episode)
+        if key in parts:
+            continue
+        parts[key] = {
+            "id": str(item.get("id") or ""),
+            "season": key[0],
+            "episode": key[1],
+            "title": title,
+            "duration": digits(item.get("duration"), 0),
+        }
+    return [parts[key] for key in sorted(parts)]
+
+
+def _playlist_items(
+    items: List[Dict[str, Any]], options: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Сворачивает серии одного ряда в карточку-плейлист.
+
+    Ролик с номером серии остаётся в выдаче отдельной карточкой только тогда,
+    когда он ни в один плейлист не попал. Серии одного ряда (две и больше)
+    из выдачи убираются, а вместо них появляется одна карточка с ``playlist``,
+    ``episodes``, ``parts`` и подписью «Плейлист · N серий».
+    """
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for item in items:
+        title = str(item.get("title") or "")
+        _season, episode = episode_number(title)
+        if episode <= 0:
+            continue
+        base = episode_base_title(title)
+        if len(base) < 3:
+            continue
+        groups.setdefault(base, []).append(item)
+    hidden = set()
+    cards: List[Dict[str, Any]] = []
+    checked = 0
+    for base in sorted(groups, key=lambda key: (-len(groups[key]), key)):
+        rows = groups[base]
+        if len(rows) < PLAYLIST_MIN:
+            if checked >= PLAYLIST_CHECK_LIMIT:
+                continue
+            checked += 1
+        rep = rows[0]
+        try:
+            episodes = _episodes(str(rep.get("id") or ""), options)
+        except ProviderError:
+            episodes = []
+        parts = episodes or _playlist_parts(rows)
+        if len(parts) < PLAYLIST_MIN:
+            continue
+        hidden.update(str(row.get("id") or "") for row in rows)
+        hidden.update(str(row.get("id") or "") for row in parts)
+        card = dict(rep)
+        card["kind"] = "serial"
+        card["playlist"] = True
+        card["episodes"] = len(parts)
+        card["note"] = playlist_note(len(parts))
+        card["parts"] = parts[:EPISODE_LIMIT]
+        cards.append(card)
+    if not cards:
+        return list(items)
+    by_id = {str(card.get("id") or ""): card for card in cards}
+    result: List[Dict[str, Any]] = []
+    shown = set()
+    for item in items:
+        ident = str(item.get("id") or "")
+        if ident not in hidden:
+            result.append(item)
+            continue
+        card = by_id.get(ident)
+        if card is not None and ident not in shown:
+            shown.add(ident)
+            result.append(card)
+    for ident, card in by_id.items():
+        if ident not in shown:
+            result.append(card)
+    return result
+
+
+def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Поиск фильмов и сериалов VK Видео: видео с готовым потоком.
+
+    Серии одного сериала сворачиваются в одну карточку-плейлист: отдельными
+    карточками в выдаче остаются только ролики вне плейлиста.
+    """
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    for video in _search_raw(query, options, 30):
         item = _video_item(video)
         if item is None or item["id"] in seen:
             continue
@@ -332,7 +449,187 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         items.append(item)
         if len(items) >= limit:
             break
-    return items
+    return _playlist_items(items, options)
+
+
+def _album_videos(
+    owner: str, album: int, options: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Ролики альбома (плейлиста) VK: серии сериала лежат в нём по порядку."""
+    if not owner or album <= 0:
+        return []
+    form = urlencode(
+        {
+            "owner_id": str(owner),
+            "album_id": str(album),
+            "count": "100",
+            "access_token": _TOKENS.token(options),
+        }
+    ).encode("utf-8")
+    client_id = str(options.get("vk_client_id") or CLIENT_ID)
+    url = f"{VIDEO_URL}?v={API_VERSION}&client_id={client_id}"
+    try:
+        data = fetch_json(
+            url, data=form, method="POST", headers=PAGE_HEADERS, timeout=20,
+            what="VK Видео",
+        )
+    except ProviderError:
+        return []
+    if _api_error(data):
+        return []
+    response = data.get("response") if isinstance(data, dict) else None
+    items = response.get("items") if isinstance(response, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [row for row in items if isinstance(row, dict)]
+
+
+def _episodes(ident: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Серии сериала VK: альбом владельца, иначе поиск по базовому названию.
+
+    Ряд серий — это ролики с тем же базовым названием и распознанным номером
+    серии, отсортированные по ``(сезон, серия)``. Один ролик — не сериал:
+    ряд короче двух серий не отдаётся.
+    """
+    cached = _EPISODES_CACHE.get(ident)
+    if isinstance(cached, list):
+        return cached
+    video = _video(ident, options)
+    title = str(video.get("title") or "").strip()
+    base = episode_base_title(title)
+    if len(base) < 3:
+        return []
+    rows: List[Dict[str, Any]] = []
+    album = digits(video.get("album_id"), 0)
+    owner = str(video.get("owner_id") or "").strip()
+    if album > 0 and owner:
+        rows = _album_videos(owner, album, options)
+    if len(rows) < 2:
+        try:
+            rows = _search_raw(base, options, EPISODE_SEARCH_COUNT)
+        except ProviderError:
+            return []
+    found: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for row in rows:
+        if row.get("live") or row.get("is_ads"):
+            continue
+        name = str(row.get("title") or "").strip()
+        lowered = name.lower()
+        if not name or any(word in lowered for word in SKIP_WORDS):
+            continue
+        if episode_base_title(name) != base:
+            continue
+        season, episode = episode_number(name)
+        if episode <= 0:
+            continue
+        row_owner = str(row.get("owner_id") or "").strip()
+        row_id = str(row.get("id") or "").strip()
+        if not row_owner or not row_id:
+            continue
+        row_ident = f"{row_owner}_{row_id}"
+        if not ID_RE.match(row_ident):
+            continue
+        key = (season or 1, episode)
+        if key in found:
+            continue
+        found[key] = {
+            "id": row_ident,
+            "season": key[0],
+            "episode": key[1],
+            "title": name,
+            "duration": digits(row.get("duration"), 0),
+        }
+    if len(found) < 2:
+        return []
+    ordered = [found[key] for key in sorted(found)][:EPISODE_LIMIT]
+    _EPISODES_CACHE.put(ident, ordered)
+    return ordered
+
+
+def _episode_qualities(
+    episodes: List[Dict[str, Any]], options: Dict[str, Any]
+) -> List[int]:
+    """Разрешения серий VK: ``[1080, 720, ...]`` (от большего к меньшему).
+
+    Набор ``mp4_*`` у серий одного сериала одинаковый, поэтому спрашиваем
+    первую серию: один ``video.get`` (кэш 5 минут) вместо запроса на каждую
+    из шести десятков серий. Не удалось узнать — пустой список: у серий
+    останется только «Авто».
+    """
+    for row in episodes[:1]:
+        ident = str(row.get("id") or "")
+        if not ID_RE.match(ident):
+            return []
+        try:
+            files = _video(ident, options).get("files")
+        except ProviderError:
+            return []
+        return [
+            height
+            for height, _link in _quality_urls(files)
+            if quality_label(height)
+        ]
+    return []
+
+
+def _episode_rows(
+    episodes: List[Dict[str, Any]], heights: Optional[List[int]] = None
+) -> List[Dict[str, Any]]:
+    """Строки вариантов для серий: серия × качество.
+
+    На серию приходится строка «Авто» (лучший поток, высота 0) и по строке на
+    каждое ``mp4_<качество>``: селектор качества доступен и внутри сериала.
+    Разрешения неизвестны (``heights`` пуст) — у серии только «Авто».
+    """
+    rows: List[Dict[str, Any]] = []
+    for row in episodes:
+        # e:сезон:серия:id_ролика:q:высота — высота 0 значит «Авто».
+        base = f"e:{row['season']}:{row['episode']}:{row['id']}"
+        title = str(row.get("title") or "")[:160]
+        duration = digits(row.get("duration"), 0)
+        rows.append(
+            {
+                "pick": f"{base}:q:0",
+                "voice": "",
+                "season": row["season"],
+                "episode": row["episode"],
+                "quality": "Авто",
+                "kind": "video",
+                # Название и длительность серии — для списка серий в деталях.
+                "title": title,
+                "duration": duration,
+            }
+        )
+        for height in heights or []:
+            label = quality_label(height)
+            if not label:
+                continue
+            rows.append(
+                {
+                    "pick": f"{base}:q:{height}",
+                    "voice": "",
+                    "season": row["season"],
+                    "episode": row["episode"],
+                    "quality": label,
+                    "kind": "video",
+                    "title": title,
+                    "duration": duration,
+                }
+            )
+    return rows
+
+
+def _pick_video(pick: str) -> Tuple[str, str]:
+    """Разбор выбора: ``e:сезон:серия:id:q:высота`` → ``(id, "q:высота")``."""
+    text = str(pick or "").strip()
+    kind, _, rest = text.partition(":")
+    if kind != "e":
+        return "", text
+    parts = rest.split(":")
+    if len(parts) >= 3 and ID_RE.match(parts[2]):
+        height = parts[4] if len(parts) > 4 and parts[3] == "q" else ""
+        return parts[2], (f"q:{height}" if height else "")
+    return "", ""
 
 
 def _video(ident: str, options: Dict[str, Any]) -> Dict[str, Any]:
@@ -363,14 +660,20 @@ def _video(ident: str, options: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Разрешения VK из ``files``: по варианту на каждое ``mp4_<качество>``.
+    """Варианты VK: серии сериала или разрешения ролика из ``files``.
 
-    Если VK отдал один поток (или только HLS), выбора нет — список пустой,
-    и интерфейс не показывает селектор качества.
+    Для сериала (ряд из двух и более серий) отдаётся список «серия × качество»:
+    интерфейс показывает селектор серии и сам включает следующую, а качество
+    выбирается и внутри сериала. Для одиночного ролика список — по варианту на
+    каждое ``mp4_<качество>``; если VK отдал один поток (или только HLS),
+    выбора нет и список пустой.
     """
     ident = str(item_id or "").strip()
     if not ID_RE.match(ident):
         raise ProviderError("Некорректный идентификатор видео VK")
+    episodes = _episodes(ident, options)
+    if len(episodes) >= 2:
+        return _episode_rows(episodes, _episode_qualities(episodes, options))
     streams = _quality_urls(_video(ident, options).get("files"))
     if len(streams) < 2:
         return []
@@ -397,15 +700,21 @@ def play(
 ) -> Dict[str, Any]:
     """Свежие ссылки на поток по идентификатору ролика (``video.get``).
 
-    Выбранное разрешение (``q:720`` / «720p») отдаёт mp4 этого качества;
-    пустой выбор — лучший поток, как раньше.
+    Выбор серии (``e:сезон:серия:id:q:высота``) переводит запуск на ролик этой
+    серии. Выбранное разрешение (``q:720`` / «720p») отдаёт mp4 этого
+    качества; пустой выбор — лучший поток, как раньше.
     """
     ident = str(item_id or "").strip()
+    wanted = str(pick or "")
+    episode_ident, quality_pick = _pick_video(wanted)
+    if episode_ident:
+        ident = episode_ident
+        wanted = quality_pick
     if not ID_RE.match(ident):
         raise ProviderError("Некорректный идентификатор видео VK")
     video = _video(ident, options)
     files = video.get("files")
-    height = pick_height(pick, quality)
+    height = pick_height(wanted, quality)
     stream, kind = "", ""
     if height > 0:
         streams = _quality_urls(files)
