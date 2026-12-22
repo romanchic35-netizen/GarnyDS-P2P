@@ -79,6 +79,10 @@ def static_checks() -> None:
         ("cinema-catalog-btn", "index.html: кнопка «Каталог»"),
         ("cinema-catalog-input", "index.html: поиск по онлайн-каталогу"),
         ("cinema-catalog-grid", "index.html: сетка фильмов каталога"),
+        ("cinema-catalog-modes", "index.html: переключатель витрины «Популярное/Новинки»"),
+        ("cinema-catalog-kinds", "index.html: фильтр вида каталога"),
+        ("cinema-catalog-year", "index.html: фильтр десятилетия каталога"),
+        ("cinema-catalog-genre", "index.html: фильтр жанра каталога"),
         ("cinema-tracks", "index.html: панель дорожек фильма"),
         ("cinema-audio-select", "index.html: выбор звуковой дорожки"),
         ("cinema-subtitles-select", "index.html: выбор субтитров"),
@@ -107,6 +111,9 @@ def static_checks() -> None:
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
         ("function startCinemaHeartbeat", "app.js: heartbeat ведущего"),
         ("/api/cinema/catalog/search", "app.js: поиск по онлайн-каталогу"),
+        ("/api/cinema/catalog/featured", "app.js: витрина онлайн-каталога"),
+        ("function cinemaCatalogLoadFeatured", "app.js: загрузка витрины каталога"),
+        ("function cinemaCatalogShowcasePick", "app.js: выбор фильма из витрины"),
         ("/api/cinema/catalog/play", "app.js: поток из онлайн-каталога"),
         ("/api/cinema/poster", "app.js: афиши через сервер комнаты"),
         ("function cinemaCatalogSearch", "app.js: поиск каталога"),
@@ -153,6 +160,15 @@ def static_checks() -> None:
     report("styles.css: .cinema-catalog", ".cinema-catalog" in css)
     report("styles.css: .cinema-card", ".cinema-card" in css)
     report("styles.css: .cinema-chip", ".cinema-chip" in css)
+    report(
+        "styles.css: чипы витрины и видов каталога",
+        ".cinema-catalog-modes" in css and ".cinema-catalog-kinds" in css,
+    )
+    report(
+        "styles.css: бейджи мультфильма и аниме",
+        ".cinema-card-kind.is-cartoon" in css
+        and ".cinema-card-kind.is-anime" in css,
+    )
     report("styles.css: .cinema-tracks", ".cinema-tracks" in css)
     report(
         "styles.css: светлая тема переопределяет панель кинозала",
@@ -180,6 +196,7 @@ def static_checks() -> None:
         ('@app.api_route("/api/cinema/proxy"', "main.py: /api/cinema/proxy"),
         ('@app.get("/api/cinema/catalog/sources")', "main.py: /api/cinema/catalog/sources"),
         ('@app.get("/api/cinema/catalog/search")', "main.py: /api/cinema/catalog/search"),
+        ('@app.get("/api/cinema/catalog/featured")', "main.py: /api/cinema/catalog/featured"),
         ('@app.post("/api/cinema/catalog/play")', "main.py: /api/cinema/catalog/play"),
         ('@app.api_route("/api/cinema/poster"', "main.py: /api/cinema/poster"),
         ("def set_cinema", "main.py: память кинозала"),

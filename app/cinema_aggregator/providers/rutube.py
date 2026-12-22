@@ -25,9 +25,14 @@ from .common import (
     episode_base_title,
     episode_number,
     hls_streams,
+    kind_note,
     pick_height,
+    playlist_matches,
     playlist_note,
+    playlist_season,
     quality_label,
+    series_kind,
+    unix_ts,
 )
 
 SOURCE_ID = "rutube"
@@ -36,11 +41,22 @@ NOTE = "фильмы и сериалы"
 
 SEARCH_URL = "https://rutube.ru/api/search/video/"
 OPTIONS_URL = "https://rutube.ru/api/play/options/{video}/"
-# Плейлистов в открытом API Rutube нет (проверено: /api/search/playlist/ и
-# /api/search/playlists/ отвечают 404, а /api/playlist/custom/ — 405), поэтому
-# сериал собирается по названию: ищем базовое имя и склеиваем серии в ряд.
+# Подборки (плейлисты) канала: списка подборок в открытом API нет (проверено:
+# /api/search/playlist/ и /api/search/playlists/ отвечают 404, а
+# /api/playlist/custom/ — 405), зато страница профиля в разделе «Плейлисты» —
+# готовый HTML со ссылками /plst/<id>/, а состав подборки отдаёт API.
+PLAYLIST_PAGE_URL = "https://rutube.ru/video/person/{author}/playlists/"
+PLAYLIST_API_URL = "https://rutube.ru/api/playlist/custom/{plst}/"
+PLAYLIST_VIDEOS_URL = "https://rutube.ru/api/playlist/custom/{plst}/videos/"
+# Сериал собирается по подборке автора ролика, а если подборки нет — по
+# названию: ищется базовое имя и серии склеиваются в ряд.
 EPISODE_SEARCH_LIMIT = 50
 EPISODE_LIMIT = 60
+# Подборок на странице профиля по 20: листаем не больше пяти страниц — дальше
+# у канала сотни тематических подборок, и ради одного сериала это слишком долго.
+PLAYLIST_PAGES = 5
+# Страниц состава подборки (по 20 роликов): сериал в 60 серий — три страницы.
+PLAYLIST_VIDEO_PAGES = 5
 # Плейлист — это две серии и больше: одиночный ролик остаётся обычной карточкой.
 PLAYLIST_MIN = 2
 # Сколько групп-одиночек за поиск проверяем по названию: каждая проверка —
@@ -50,11 +66,26 @@ PLAYLIST_CHECK_LIMIT = 2
 # подставить в URL чужой путь (SSRF через id).
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+# Пары «подборка — название» в HTML профиля: href="/plst/1652672/">Паук-Нуар …<.
+# Пустая ссылка на превью названия не содержит и в пары не попадает.
+PLAYLIST_PAIR_RE = re.compile(
+    r'href="[^"]*/plst/(\d{1,12})/?"[^>]*>\s*([^<]{1,120}?)\s*<'
+)
+# Прямая ссылка на подборку: rutube.ru/plst/1652672/ (хвост ?…/#… не мешает).
+PLAYLIST_LINK_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|m\.)?rutube\.ru(?:/video)?/plst/(\d{1,12})/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+# id подборки и id автора (профиля) — числа; проверки не дают подставить в
+# адрес чужой путь (SSRF через id).
+PLAYLIST_ID_RE = re.compile(r"^\d{1,12}$")
+AUTHOR_ID_RE = re.compile(r"^\d{1,15}$")
 # Длительность полного фильма/серии — 40 минут: не фильтр, а подсказка
 # (фильтр «Без трейлеров (> 40 мин)» включает сам зритель в окне каталога).
 FULL_DURATION = 2400
-# Порядок выдачи Rutube (параметр sort в API): свежие и популярные.
-SORT_API = {"fresh": "date", "views": "views"}
+# Порядок выдачи Rutube не сортирует: параметр sort в /api/search/video/
+# площадка игнорирует (проверено живьём — date/views/rating дают одну и ту же
+# выдачу), поэтому порядок задаёт каталог после сбора результатов.
 SKIP_WORDS = (
     "трейлер",
     "тизер",
@@ -77,6 +108,11 @@ _STREAM_CACHE = TTLCache(ttl=300.0, limit=64)
 # Найденные серии сериала (по id ролика): поиск по названию — сеть, а карточка
 # и переключатель серий спрашивают варианты дважды.
 _EPISODES_CACHE = TTLCache(ttl=600.0, limit=64)
+# Подборки канала (по id автора): пары «id подборки — название» читаются из
+# HTML профиля, а спрашиваются для каждой карточки сериала.
+_PLAYLIST_CACHE = TTLCache(ttl=600.0, limit=32)
+# Состав подборки (по id подборки): ролики сериала и их порядок.
+_PLAYLIST_VIDEOS_CACHE = TTLCache(ttl=600.0, limit=32)
 
 
 def _year(title: str) -> str:
@@ -111,6 +147,15 @@ def _rating(meta: Dict[str, Any]) -> str:
     return f"{number:.1f}" if 0 < number <= 10 else ""
 
 
+def _author_id(raw: Dict[str, Any]) -> str:
+    """id автора ролика из ответа поиска или ``/api/play/options``."""
+    author = raw.get("author") if isinstance(raw, dict) else None
+    if not isinstance(author, dict):
+        return ""
+    value = str(author.get("id") or "").strip()
+    return value if AUTHOR_ID_RE.match(value) else ""
+
+
 def _item(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Строка каталога из результата поиска Rutube (сеть уже позади)."""
     video_id = str(raw.get("id") or "")
@@ -123,7 +168,7 @@ def _item(raw: Dict[str, Any]) -> Dict[str, Any]:
     category_id = digits(category.get("id"), 0)
     meta = raw.get("movie_meta") if isinstance(raw.get("movie_meta"), dict) else {}
     overview = _overview(raw)
-    kind = detect_kind(title, overview)
+    kind = detect_kind(title, overview, _genres(meta))
     # Просмотры Rutube отдаёт в `hits` (старые ответы — `view_count`).
     views = digits(raw.get("view_count"), 0) or digits(raw.get("hits"), 0)
     return {
@@ -131,7 +176,7 @@ def _item(raw: Dict[str, Any]) -> Dict[str, Any]:
         "id": video_id,
         "title": title,
         "year": _year(title),
-        "note": "Rutube · " + ("сериал" if kind == "serial" else "фильм"),
+        "note": "Rutube · " + kind_note(kind),
         "poster": str(raw.get("thumbnail_url") or ""),
         "duration": duration,
         "link": str(raw.get("video_url") or f"https://rutube.ru/video/{video_id}/"),
@@ -144,11 +189,222 @@ def _item(raw: Dict[str, Any]) -> Dict[str, Any]:
         "category": category_id,
         # Метаданные карточки: вид, дата публикации, просмотры и озвучка.
         "kind": kind,
-        "published_ts": digits(raw.get("created_ts"), 0)
-        or digits(raw.get("publication_ts"), 0),
+        # Rutube отдаёт дату ISO-строкой («2024-10-04T19:29:52») в `created_ts`:
+        # unix_ts разбирает и её, и готовое число секунд.
+        "published_ts": unix_ts(raw.get("publication_ts"))
+        or unix_ts(raw.get("created_ts")),
         "views": views,
         "voice": detect_voice(title + " " + overview),
+        # Автор ролика: по нему ищется подборка канала (нативный плейлист
+        # Rutube), по ней сериал собирается целиком.
+        "author_id": _author_id(raw),
     }
+
+
+def _playlist_series(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Серии подборки: ``[{id, season, episode, title, duration}]``.
+
+    Подборка сериала — нативный плейлист площадки: в ней лежат серии в
+    порядке, который задал автор, и берётся весь состав целиком (в отличие от
+    склейки по названию, где ролики разных каналов сравниваются ключами).
+    Номер серии берётся из названия, а если его нет — порядковым номером
+    ролика в подборке. Порядок серий — по ``(сезон, серия)``.
+    """
+    found: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    position = 0
+    for row in rows:
+        name = str(row.get("title") or "").strip()
+        lowered = name.lower()
+        if not name or any(word in lowered for word in SKIP_WORDS):
+            continue
+        ident = str(row.get("id") or "")
+        if not ID_RE.match(ident):
+            continue
+        position += 1
+        season, episode = episode_number(name)
+        if episode <= 0:
+            season, episode = 1, position
+        key = (season or 1, episode)
+        if key in found:
+            continue
+        found[key] = {
+            "id": ident,
+            "season": key[0],
+            "episode": key[1],
+            "title": name,
+            "duration": digits(row.get("duration"), 0),
+        }
+    return [found[key] for key in sorted(found)][:EPISODE_LIMIT]
+
+
+def _playlist_pairs(html: str) -> List[Tuple[str, str]]:
+    """Пары «id подборки — название» из HTML страницы подборок канала."""
+    pairs: List[Tuple[str, str]] = []
+    for found in PLAYLIST_PAIR_RE.finditer(html or ""):
+        ident = found.group(1)
+        name = " ".join(found.group(2).split())
+        if ident and name:
+            pairs.append((ident, name))
+    return pairs
+
+
+def _channel_playlists(author_id: str) -> List[Tuple[str, str]]:
+    """Подборки канала Rutube: ``[(id подборки, название), ...]`` (кэш 10 мин).
+
+    Открытый API списка подборок не отдаёт, поэтому пары читаются из HTML
+    профиля в разделе «Плейлисты» (страницы листаются по ``page-N``, но не
+    больше :data:`PLAYLIST_PAGES`). Сбой сети — пустой список: сериал тогда
+    собирается поиском по названию.
+    """
+    author = str(author_id or "").strip()
+    if not AUTHOR_ID_RE.match(author):
+        return []
+    cached = _PLAYLIST_CACHE.get(author)
+    if isinstance(cached, list):
+        return cached
+    base = PLAYLIST_PAGE_URL.format(author=author)
+    pairs: List[Tuple[str, str]] = []
+    seen = set()
+    for page in range(1, PLAYLIST_PAGES + 1):
+        url = base if page == 1 else f"{base}page-{page}/"
+        try:
+            status, _headers, body = http(url, timeout=15.0)
+        except ProviderError:
+            break
+        if status != 200:
+            break
+        html = text_of(body)
+        page_pairs = _playlist_pairs(html)
+        if not page_pairs:
+            break
+        for ident, name in page_pairs:
+            if ident in seen:
+                continue
+            seen.add(ident)
+            pairs.append((ident, name))
+        if not re.search(r"page-%d(?!\d)" % (page + 1), html):
+            break
+    if pairs:
+        _PLAYLIST_CACHE.put(author, pairs)
+    return pairs
+
+
+def _playlist_videos(plst: str) -> List[Dict[str, Any]]:
+    """Ролики подборки в порядке автора: ``[{id, title, duration}]`` (кэш 10 мин)."""
+    ident = str(plst or "").strip()
+    if not PLAYLIST_ID_RE.match(ident):
+        return []
+    cached = _PLAYLIST_VIDEOS_CACHE.get(ident)
+    if isinstance(cached, list):
+        return cached
+    rows: List[Dict[str, Any]] = []
+    for page in range(1, PLAYLIST_VIDEO_PAGES + 1):
+        url = (
+            f"{PLAYLIST_VIDEOS_URL.format(plst=ident)}?"
+            + urlencode({"page": page, "format": "json"})
+        )
+        try:
+            data = fetch_json(url, timeout=20.0, what="Rutube")
+        except ProviderError:
+            break
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list) or not results:
+            break
+        for raw in results:
+            if not isinstance(raw, dict):
+                continue
+            row_id = str(raw.get("id") or "")
+            name = str(raw.get("title") or "").strip()
+            if not ID_RE.match(row_id) or not name:
+                continue
+            rows.append(
+                {
+                    "id": row_id,
+                    "title": name,
+                    "duration": digits(raw.get("duration"), 0),
+                }
+            )
+        if len(rows) >= EPISODE_LIMIT or not data.get("has_next"):
+            break
+    rows = rows[:EPISODE_LIMIT]
+    if rows:
+        _PLAYLIST_VIDEOS_CACHE.put(ident, rows)
+    return rows
+
+
+def _playlist_for(author_id: str, title: str) -> str:
+    """Подборка канала для ролика: id подборки с подходящим названием или ``""``.
+
+    Название подборки («Экстраординарная (сериал, 2023)», «Кухня | 6 сезон»)
+    сверяется с названием ролика без номера серии; если у подборки указан
+    сезон, он должен совпадать с сезоном ролика.
+    """
+    season = episode_number(title)[0]
+    for ident, name in _channel_playlists(author_id):
+        if not playlist_matches(name, title):
+            continue
+        found = playlist_season(name)
+        if found and season and found != season:
+            continue
+        return ident
+    return ""
+
+
+def _playlist_episodes(author_id: str, title: str) -> List[Dict[str, Any]]:
+    """Серии из подборки канала автора ролика (нативный плейлист Rutube)."""
+    plst = _playlist_for(author_id, title)
+    if not plst:
+        return []
+    return _playlist_series(_playlist_videos(plst))
+
+
+def _playlist_link(query: str) -> str:
+    """``rutube.ru/plst/<id>/`` → id подборки; иначе пустая строка."""
+    match = PLAYLIST_LINK_RE.match(str(query or "").strip())
+    return match.group(1) if match else ""
+
+
+def _playlist_card(plst: str) -> List[Dict[str, Any]]:
+    """Карточка сериала по прямой ссылке ``rutube.ru/plst/<id>/``.
+
+    Состав подборки запоминается под id первой серии: тогда карточка и
+    переключатель серий получают весь ряд сразу, без разбора ссылки заново.
+    """
+    data = fetch_json(
+        f"{PLAYLIST_API_URL.format(plst=plst)}?format=json", what="Rutube"
+    )
+    if not isinstance(data, dict) or not data.get("id"):
+        raise ProviderError("Rutube не отдал подборку: ссылка устарела или закрыта")
+    parts = _playlist_series(_playlist_videos(plst))
+    if not parts:
+        raise ProviderError("В подборке Rutube нет серий")
+    first = parts[0]
+    title = str(data.get("title") or "").strip() or first["title"]
+    overview = " ".join(str(data.get("description") or "").split())[:600]
+    card: Dict[str, Any] = {
+        "source": SOURCE_ID,
+        "id": first["id"],
+        "title": title,
+        "year": _year(title),
+        "note": playlist_note(len(parts)),
+        "poster": str(data.get("thumbnail_url") or ""),
+        "duration": digits(first.get("duration"), 0),
+        "link": f"https://rutube.ru/plst/{plst}/",
+        "overview": overview,
+        "genre": "",
+        "rating": "",
+        # Категория подборке неизвестна: бонус сортировки не даётся.
+        "category": 0,
+        "kind": series_kind(title, overview),
+        "published_ts": 0,
+        "views": 0,
+        "voice": detect_voice(title + " " + overview),
+        "playlist": True,
+        "episodes": len(parts),
+        "parts": parts,
+    }
+    _EPISODES_CACHE.put(first["id"], parts)
+    return [card]
 
 
 def _playlist_parts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -200,14 +456,22 @@ def _playlist_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 continue
             checked += 1
         rep = rows[0]
-        episodes = _episodes(str(rep.get("id") or ""), str(rep.get("title") or ""))
+        episodes = _episodes(
+            str(rep.get("id") or ""),
+            str(rep.get("title") or ""),
+            str(rep.get("author_id") or ""),
+        )
         parts = episodes or _playlist_parts(rows)
         if len(parts) < PLAYLIST_MIN:
             continue
         hidden.update(str(row.get("id") or "") for row in rows)
         hidden.update(str(row.get("id") or "") for row in parts)
         card = dict(rep)
-        card["kind"] = "serial"
+        card["kind"] = series_kind(
+            str(rep.get("title") or ""),
+            str(rep.get("overview") or ""),
+            str(rep.get("genre") or ""),
+        )
         card["playlist"] = True
         card["episodes"] = len(parts)
         card["note"] = playlist_note(len(parts))
@@ -237,13 +501,18 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     """Фильмы и сериалы Rutube по названию: без мусорных роликов в названии.
 
     Серии одного сериала сворачиваются в одну карточку-плейлист: отдельными
-    карточками в выдаче остаются только ролики вне плейлиста.
+    карточками в выдаче остаются только ролики вне плейлиста. Порядок выдачи
+    здесь не задаётся: параметр ``options`` нужен для общего интерфейса
+    провайдеров, а сортирует каталог после сбора результатов.
+
+    Вместо названия можно вставить ссылку на подборку Rutube
+    (``rutube.ru/plst/<id>/``): тогда выдача — одна карточка сериала со всеми
+    сериями подборки.
     """
-    cfg = options if isinstance(options, dict) else {}
+    plst = _playlist_link(query)
+    if plst:
+        return _playlist_card(plst)
     params: Dict[str, Any] = {"content_type": "video", "query": query}
-    order = str(cfg.get("sort") or "").strip().lower()
-    if order in SORT_API:
-        params["sort"] = SORT_API[order]
     data = fetch_json(f"{SEARCH_URL}?{urlencode(params)}", what="Rutube")
     results = data.get("results") if isinstance(data, dict) else None
     items: List[Dict[str, Any]] = []
@@ -303,19 +572,21 @@ def _load_streams(video: str) -> Dict[str, Any]:
         "master": master,
         "streams": streams,
         "title": str(data.get("title") or ""),
+        # Автор ролика: по нему ищется подборка канала (сериал целиком).
+        "author_id": _author_id(data if isinstance(data, dict) else {}),
     }
     _STREAM_CACHE.put(video, result)
     return result
 
 
-def _episodes(video: str, title: str) -> List[Dict[str, Any]]:
-    """Серии сериала на Rutube: поиск по базовому названию и порядок по номерам.
+def _episodes(video: str, title: str, author_id: str = "") -> List[Dict[str, Any]]:
+    """Серии сериала на Rutube: подборка автора, иначе поиск по базовому названию.
 
-    Открытый API Rutube не отдаёт ни плейлистов, ни привязки ролика к сериалу,
-    поэтому ряд серий собирается по названию: от названия отрезаются сезон,
-    номер серии, год и служебные слова, а найденные ролики с тем же ключом
-    сортируются по ``(сезон, серия)``. Одна серия — не сериал: ряд из одного
-    ролика и дубли одной серии с разных каналов отбрасываются.
+    Сначала берётся нативный плейлист Rutube — подборка канала автора ролика:
+    подборка ищется по названию ролика, а её состав даёт весь ряд серий в
+    порядке автора. Если подборки нет или серий в ней меньше двух, работает
+    старый путь: поиск по базовому названию и склейка по номерам. Одна
+    серия — не сериал.
     """
     base = episode_base_title(title)
     if len(base) < 3:
@@ -323,6 +594,22 @@ def _episodes(video: str, title: str) -> List[Dict[str, Any]]:
     cached = _EPISODES_CACHE.get(video)
     if isinstance(cached, list):
         return cached
+    found = _playlist_episodes(author_id, title)
+    if len(found) < 2:
+        found = _search_episodes(base)
+    if len(found) < 2:
+        return []
+    ordered = found[:EPISODE_LIMIT]
+    _EPISODES_CACHE.put(video, ordered)
+    return ordered
+
+
+def _search_episodes(base: str) -> List[Dict[str, Any]]:
+    """Запасной путь: серии ищутся по базовому названию и склеиваются по номерам.
+
+    Ролики с тем же базовым названием сортируются по ``(сезон, серия)``;
+    дубли одной серии с разных каналов отбрасываются.
+    """
     params = {"query": base, "limit": EPISODE_SEARCH_LIMIT}
     try:
         data = fetch_json(f"{SEARCH_URL}?{urlencode(params)}", what="Rutube")
@@ -359,11 +646,7 @@ def _episodes(video: str, title: str) -> List[Dict[str, Any]]:
             "title": name,
             "duration": digits(raw.get("duration"), 0),
         }
-    if len(found) < 2:
-        return []
-    ordered = [found[key] for key in sorted(found)][:EPISODE_LIMIT]
-    _EPISODES_CACHE.put(video, ordered)
-    return ordered
+    return [found[key] for key in sorted(found)]
 
 
 def _episode_qualities(episodes: List[Dict[str, Any]]) -> List[int]:
@@ -450,7 +733,11 @@ def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not ID_RE.match(video):
         raise ProviderError("Некорректная ссылка Rutube")
     data = _load_streams(video)
-    episodes = _episodes(video, str(data.get("title") or ""))
+    episodes = _episodes(
+        video,
+        str(data.get("title") or ""),
+        str(data.get("author_id") or ""),
+    )
     if len(episodes) >= 2:
         return _episode_rows(episodes, _episode_qualities(episodes))
     streams = data.get("streams") or []

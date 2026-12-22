@@ -9,10 +9,11 @@ JSON и заголовки.
 * :func:`sources` — список провайдеров для интерфейса (кто включён);
 * :func:`search` — опрашивает все включённые провайдеры параллельно, ошибки
   одного не мешают остальным (они возвращаются в ``errors``), результаты
-  сортируются по выбранному порядку (``sort``: «fresh» — сначала свежие,
-  «views» — популярные, «rating» — с высоким рейтингом, «title» — по
-  названию) и фильтруются по длительности (``min_duration``: «Без трейлеров
-  (> 40 мин)» отбрасывает ролики короче порога, если длительность известна);
+  сортируются по выбранному порядку (``sort``: «fresh» — сначала свежие по
+  году, «published_ts» — по дате заливки на сайт, «views» — по просмотрам на
+  сайте, «duration» — по длительности, «title» — по названию) и фильтруются
+  по длительности (``min_duration``: «Без трейлеров (> 40 мин)» отбрасывает
+  ролики короче порога, если длительность известна);
 * :func:`variants` — озвучки, сезоны, серии и качества выбранного фильма;
 * :func:`play` — прямой поток выбранного варианта + заголовки для прокси;
 * :func:`poster_allowed` — белый список хостов афиш для прокси-загрузки.
@@ -39,19 +40,31 @@ from urllib.parse import urlsplit
 from . import overview
 from .errors import ProviderError
 from .providers import hdvb, kodik, rutube, vk
+from .providers.common import KINDS, normalize_kind
 
 MAX_QUERY = 120
-DEFAULT_LIMIT = 12
-MAX_LIMIT = 30
+# Сколько карточек отдаётся на источник и всего: источники отдают страницы по
+# 20-100 роликов, и при лимите 12 выдача площадок обрезалась вполовину.
+DEFAULT_LIMIT = 30
+MAX_LIMIT = 60
 SEARCH_TTL = 600.0
 PLAY_TTL = 600.0
 VARIANTS_TTL = 600.0
 CACHE_LIMIT = 64
+# Витрина каталога (популярное и новинки Kodik): порядок, срок кэша и сколько
+# карточек просим у Kodik — вид фильтруется уже после ответа, поэтому берём
+# всю страницу на 100 карточек.
+FEATURED_MODES = ("popular", "new")
+FEATURED_DEFAULT = "popular"
+FEATURED_TTL = 900.0
+FEATURED_FETCH = 100
 # Сколько источников опрашиваем одновременно: 4 площадки по очереди — это
 # десяток секунд ожидания, а параллельно — 3-5 секунд.
 SEARCH_WORKERS = 4
-# Порядок выдачи каталога: свежие (по умолчанию), популярные, рейтинг, название.
-SORTS = ("fresh", "views", "rating", "title")
+# Порядок выдачи каталога: свежие по году (по умолчанию), дата заливки на
+# сайт, просмотры на сайте, длительность и название. Рейтинг в порядок не
+# входит: его отдаёт только Rutube, и «лучшие» по нему — случайная выборка.
+SORTS = ("fresh", "published_ts", "views", "duration", "title")
 DEFAULT_SORT = "fresh"
 # Порог фильтра «Без трейлеров (> 40 мин)»: трейлеры и ролики короче отсекаются.
 FULL_DURATION = 2400
@@ -71,6 +84,7 @@ POSTER_HOSTS = (
     "st.kp.yandex.net",
     "rtbcdn.ru",
     "userapi.com",
+    "vkuserphoto.ru",
     "vkuser.net",
     "vk.com",
     "vkvideo.ru",
@@ -84,6 +98,7 @@ POSTER_HOSTS = (
 _SEARCH_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _PLAY_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _VARIANTS_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_FEATURED_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -169,14 +184,6 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _rating_value(value: Any) -> float:
-    """Рейтинг карточки числом (пустой/мусор → 0.0)."""
-    try:
-        return float(str(value or "").replace(",", "."))
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def _title_key(item: Dict[str, Any]) -> str:
     return str(item.get("title") or "").lower().replace("ё", "е")
 
@@ -197,14 +204,19 @@ def _sorted_items(
 ) -> List[Dict[str, Any]]:
     """Порядок выдачи: сначала плейлисты, затем выбранный зрителем признак.
 
-    * ``fresh`` — сначала свежие (по дате публикации, затем по году);
-    * ``views`` — сначала популярные;
-    * ``rating`` — сначала с высоким рейтингом;
+    * ``fresh`` — сначала свежие: год выпуска по убыванию, затем дата
+      заливки на сайт, затем просмотры;
+    * ``published_ts`` — по дате заливки на сайт (новые сверху);
+    * ``views`` — по просмотрам на сайте (популярные сверху);
+    * ``duration`` — по длительности (полные фильмы и серии сверху);
     * ``title`` — по алфавиту.
+
     Плейлисты (сериалы, собранные из серий) поднимаются наверх при любом
-    порядке: сериал в выдаче нужнее одиночного ролика. Ничья всегда решается
-    совпадением с запросом, чтобы точное название оставалось выше случайных
-    роликов.
+    порядке: сериал в выдаче нужнее одиночного ролика. Карточка без нужного
+    поля (например, HDVB и Kodik не отдают ни дату, ни просмотры) получает
+    ноль и уходит в конец своей группы, а не пропадает из выдачи. Ничья
+    решается совпадением с запросом, чтобы точное название оставалось выше
+    случайных роликов.
     """
     rows = list(items)
     if order == "title":
@@ -213,6 +225,18 @@ def _sorted_items(
                 not _is_playlist(item),
                 _title_key(item),
                 -_score(query, item),
+            )
+        )
+        return rows
+    if order == "published_ts":
+        rows.sort(
+            key=lambda item: (
+                not _is_playlist(item),
+                -_int(item.get("published_ts")),
+                -_int(item.get("year")),
+                -_int(item.get("views")),
+                -_score(query, item),
+                _title_key(item),
             )
         )
         return rows
@@ -228,11 +252,11 @@ def _sorted_items(
             )
         )
         return rows
-    if order == "rating":
+    if order == "duration":
         rows.sort(
             key=lambda item: (
                 not _is_playlist(item),
-                -_rating_value(item.get("rating")),
+                -_int(item.get("duration")),
                 -_int(item.get("published_ts")),
                 -_int(item.get("year")),
                 -_score(query, item),
@@ -243,8 +267,9 @@ def _sorted_items(
     rows.sort(
         key=lambda item: (
             not _is_playlist(item),
-            -_int(item.get("published_ts")),
             -_int(item.get("year")),
+            -_int(item.get("published_ts")),
+            -_int(item.get("views")),
             -_score(query, item),
             _title_key(item),
         )
@@ -294,11 +319,15 @@ def search(
     options: Optional[Dict[str, Any]] = None,
     sort: str = DEFAULT_SORT,
     min_duration: int = 0,
+    kind: str = "",
 ) -> Dict[str, Any]:
     """Поиск по всем включённым источникам: ``{query, items, errors, skipped}``.
 
-    ``sort`` — порядок выдачи (``SORTS``: fresh/views/rating/title),
-    ``min_duration`` — порог длительности в секундах (0 — без фильтра).
+    ``sort`` — порядок выдачи (``SORTS``: fresh/published_ts/views/duration/title),
+    ``min_duration`` — порог длительности в секундах (0 — без фильтра),
+    ``kind`` — вид карточки (``KINDS``: movie/serial/cartoon/anime; пусто — все).
+    В ответе ``kinds`` — сколько карточек каждого вида нашлось до фильтра
+    по виду: по нему интерфейс показывает только встретившиеся виды.
     """
     text = normalize_query(query)
     if len(text) < 2:
@@ -316,14 +345,14 @@ def search(
     except (TypeError, ValueError):
         floor = 0
     wanted = str(source or "").strip().lower()
-    cache_key = f"{text.lower()}|{wanted}|{per_source}|{order}|{floor}"
+    wanted_kind = normalize_kind(kind)
+    cache_key = f"{text.lower()}|{wanted}|{per_source}|{order}|{floor}|{wanted_kind}"
     cached = _cache_get(_SEARCH_CACHE, cache_key, SEARCH_TTL)
     if cached is not None:
         return cached
-    # Провайдеры получают выбранный порядок в options: площадки, знающие
-    # сортировку (Rutube), отдают более подходящие результаты сразу.
+    # Площадки порядок выдачи не сортируют (Rutube параметр sort игнорирует),
+    # поэтому в options его не передаём: результат сортирует _sorted_items.
     provider_options = dict(cfg)
-    provider_options["sort"] = order
     errors: Dict[str, str] = {}
     active: List[Any] = []
     for provider in PROVIDERS:
@@ -356,6 +385,18 @@ def search(
         items.extend(rows)
     # Фильтр «Без трейлеров (> 40 мин)», затем сортировка выбранным порядком.
     items = _long_enough(items, floor)
+    # Сколько карточек каждого вида нашлось: интерфейс показывает чипы только
+    # встретившихся видов, а сам фильтр по виду применяется ниже.
+    kinds_count: Dict[str, int] = {}
+    for row in items:
+        row_kind = normalize_kind(row.get("kind")) or "movie"
+        kinds_count[row_kind] = kinds_count.get(row_kind, 0) + 1
+    if wanted_kind:
+        items = [
+            row
+            for row in items
+            if (normalize_kind(row.get("kind")) or "movie") == wanted_kind
+        ]
     items = _sorted_items(items, text, order)
     # Лимит — на каждый источник: иначе выдача одного провайдера вытесняет
     # остальные и выбор фильма в интерфейсе пропадает.
@@ -372,8 +413,75 @@ def search(
         "skipped": {},
         "sort": order,
         "min_duration": floor,
+        "kind": wanted_kind,
+        "kinds": kinds_count,
     }
     _cache_put(_SEARCH_CACHE, cache_key, data)
+    return data
+
+
+def featured(
+    mode: str = FEATURED_DEFAULT,
+    decade: str = "",
+    genre: str = "",
+    kind: str = "",
+    limit: int = DEFAULT_LIMIT,
+    options: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Витрина онлайн-каталога: ``{mode, decade, genre, kind, items, errors}``.
+
+    Витрину отдаёт Kodik: ``mode`` — «popular» (популярное по рейтингу
+    Кинопоиска) или «new» (новинки по году выпуска), ``decade`` — десятилетие
+    («1980»/«1990»/«2000»/«2010»/«2020»), ``genre`` — жанр строчными
+    («комедия», «боевик»), ``kind`` — вид карточки (``KINDS``). Ответ
+    кэшируется на 15 минут; выключенный в настройках Kodik даёт пустой список
+    и причину в ``errors``, а не ошибку запроса.
+    """
+    cfg = options or {}
+    order = str(mode or "").strip().lower()
+    if order not in FEATURED_MODES:
+        order = FEATURED_DEFAULT
+    decade_key = str(decade or "").strip()
+    if decade_key not in getattr(kodik, "FEATURED_DECADES", {}):
+        decade_key = ""
+    genre_key = " ".join(str(genre or "").split()).lower()[:32]
+    wanted_kind = normalize_kind(kind)
+    try:
+        count = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+    except (TypeError, ValueError):
+        count = DEFAULT_LIMIT
+    cache_key = f"{order}|{decade_key}|{genre_key}|{wanted_kind}|{count}"
+    cached = _cache_get(_FEATURED_CACHE, cache_key, FEATURED_TTL)
+    if cached is not None:
+        return cached
+    data: Dict[str, Any] = {
+        "mode": order,
+        "decade": decade_key,
+        "genre": genre_key,
+        "kind": wanted_kind,
+        "items": [],
+        "errors": {},
+    }
+    if cfg.get(f"{kodik.SOURCE_ID}_enabled") is False:
+        data["errors"][kodik.SOURCE_ID] = "источник выключен в настройках"
+        return data
+    try:
+        found = kodik.featured(order, decade_key, genre_key, FEATURED_FETCH, cfg)
+    except ProviderError as exc:
+        data["errors"][kodik.SOURCE_ID] = str(exc)
+        return data
+    except Exception as exc:  # noqa: BLE001
+        data["errors"][kodik.SOURCE_ID] = f"ошибка источника ({exc.__class__.__name__})"
+        return data
+    rows = [item for item in (found or []) if isinstance(item, dict)]
+    if wanted_kind:
+        rows = [
+            item
+            for item in rows
+            if (normalize_kind(item.get("kind")) or "movie") == wanted_kind
+        ]
+    data["items"] = rows[:count]
+    _cache_put(_FEATURED_CACHE, cache_key, data)
     return data
 
 
@@ -504,6 +612,7 @@ def reset_caches() -> None:
         _SEARCH_CACHE.clear()
         _PLAY_CACHE.clear()
         _VARIANTS_CACHE.clear()
+        _FEATURED_CACHE.clear()
 
 
 def poster_allowed(url: str) -> bool:

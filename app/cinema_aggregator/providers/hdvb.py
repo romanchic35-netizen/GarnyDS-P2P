@@ -115,7 +115,11 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
             continue
         translator = str(raw.get("translator") or "").strip()
         quality = str(raw.get("quality") or "").strip()
-        kind = "serial" if item_type == "serial" else detect_kind(title)
+        # Вид: аниме и мультфильмы узнаются по названию и жанрам, а тип
+        # «serial» от apivb делает оставшиеся карточки сериалами.
+        kind = detect_kind(title, "", _genres(raw))
+        if item_type == "serial" and kind == "movie":
+            kind = "serial"
         note_parts = ["HDVB"]
         if translator:
             note_parts.append(translator)

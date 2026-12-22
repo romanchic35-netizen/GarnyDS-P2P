@@ -29,13 +29,17 @@ from __future__ import annotations
 
 from . import overview
 from .errors import ProviderError
+from .providers.common import KINDS, normalize_kind
 from .service import (
     DEFAULT_LIMIT,
     DEFAULT_SORT,
+    FEATURED_DEFAULT,
+    FEATURED_MODES,
     FULL_DURATION,
     POSTER_HOSTS,
     PROVIDERS,
     SORTS,
+    featured,
     play,
     poster_allowed,
     reset_caches,
@@ -47,11 +51,16 @@ from .service import (
 __all__ = [
     "DEFAULT_LIMIT",
     "DEFAULT_SORT",
+    "FEATURED_DEFAULT",
+    "FEATURED_MODES",
     "FULL_DURATION",
+    "KINDS",
     "POSTER_HOSTS",
     "PROVIDERS",
     "ProviderError",
     "SORTS",
+    "featured",
+    "normalize_kind",
     "overview",
     "play",
     "poster_allowed",

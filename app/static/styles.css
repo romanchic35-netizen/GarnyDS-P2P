@@ -5641,12 +5641,16 @@ button.cvet-card.is-playable:hover {
 /* Пока открыты детали фильма, окно занято им одним: поиск, чипы источников,
    строка статуса и сетка выдачи скрыты. */
 .cinema-catalog-window.is-details .cinema-catalog-bar,
+.cinema-catalog-window.is-details .cinema-catalog-modes,
+.cinema-catalog-window.is-details .cinema-catalog-kinds,
 .cinema-catalog-window.is-details .cinema-catalog-chips,
 .cinema-catalog-window.is-details .cinema-catalog-controls,
 .cinema-catalog-window.is-details .cinema-catalog-status,
 .cinema-catalog-window.is-details .cinema-catalog-grid,
 .cinema-catalog-window.is-details .cinema-history,
 .cinema-catalog-window.is-history .cinema-catalog-bar,
+.cinema-catalog-window.is-history .cinema-catalog-modes,
+.cinema-catalog-window.is-history .cinema-catalog-kinds,
 .cinema-catalog-window.is-history .cinema-catalog-chips,
 .cinema-catalog-window.is-history .cinema-catalog-controls,
 .cinema-catalog-window.is-history .cinema-catalog-status,
@@ -5705,6 +5709,37 @@ button.cvet-card.is-playable:hover {
   background: rgba(var(--accent-rgb), 0.22);
   border-color: rgba(var(--accent-rgb), 0.55);
   color: var(--text);
+}
+
+/* Витрина Kodik: режимы («Популярное»/«Новинки») и виды карточек — такие же
+   ленты чипов, как строка источников. В витрине источники скрыты, а
+   сортировка и «Без трейлеров» уступают место выбору года и жанра. */
+.cinema-catalog-modes,
+.cinema-catalog-kinds {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cinema-catalog-modes[hidden],
+.cinema-catalog-kinds[hidden],
+.cinema-catalog-chips[hidden],
+.cinema-catalog-controls [hidden] {
+  display: none;
+}
+
+.cinema-catalog-window.is-featured .cinema-catalog-chips {
+  display: none;
+}
+
+/* Активный режим витрины и выбранный вид: плотная заливка и белый текст —
+   чип читается и в тёмной, и в светлой теме. */
+.cinema-mode-chip.is-active,
+.cinema-kind-chip.is-active {
+  background: #1d4ed8;
+  border-color: #1e3a8a;
+  color: #ffffff;
 }
 
 /* Панель выдачи: порядок сортировки и фильтр «Без трейлеров (> 40 мин)». */
@@ -5887,7 +5922,10 @@ button.cvet-card.is-playable:hover {
   flex-direction: row;
   align-items: center;
   gap: 8px;
-  height: 96px;
+  /* Высота по содержимому: строка фактов (дата заливки, просмотры) и бейдж
+     озвучки не должны обрезаться, но карточка остаётся не ниже постера. */
+  height: auto;
+  min-height: 96px;
   padding: 6px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
@@ -5942,6 +5980,16 @@ button.cvet-card.is-playable:hover {
   text-overflow: ellipsis;
 }
 
+/* Факты карточки: «залито 04.10.2024 · 1,3 млн просм.». Строка появляется
+   только у источников, которые отдают дату и просмотры (Rutube, VK). */
+.cinema-card-facts {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .cinema-card-note {
   font-size: 10.5px;
   color: var(--text-muted);
@@ -5990,6 +6038,20 @@ button.cvet-card.is-playable:hover {
   color: #ffffff;
 }
 
+/* «Мультфильм» — фиолетовый, «Аниме» — малиновый: четыре вида различимы
+   и в тёмной, и в светлой теме, текст белый. */
+.cinema-card-kind.is-cartoon {
+  border-color: #5b21b6;
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.cinema-card-kind.is-anime {
+  border-color: #9d174d;
+  background: #db2777;
+  color: #ffffff;
+}
+
 /* Бейдж плейлиста в карточке: сериал собран из серий в один список.
    Зелёный — отличается и от вида, и от названия источника. */
 .cinema-card-playlist {
@@ -6000,6 +6062,24 @@ button.cvet-card.is-playable:hover {
   border-radius: 999px;
   border: 1px solid #166534;
   background: #15803d;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Бейдж озвучки в карточке: «Дубляж», «Многоголосый», «LostFilm».
+   Фиолетовый — отличается и от вида, и от плейлиста, и от источника. */
+.cinema-card-voice {
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid #6d28d9;
+  background: #7c3aed;
   color: #ffffff;
   font-size: 10px;
   font-weight: 600;
@@ -9456,9 +9536,11 @@ body.is-guest-view .upnp-pill {
     height: 15px;
   }
 
-  /* Чипы источников — одна горизонтально прокручиваемая строка. Скролл
-     только внутри этой ленты: всё окно по горизонтали не едет. */
-  .cinema-catalog-chips {
+  /* Чипы источников, режимов и видов — одна горизонтально прокручиваемая
+     строка. Скролл только внутри этой ленты: всё окно по горизонтали не едет. */
+  .cinema-catalog-chips,
+  .cinema-catalog-modes,
+  .cinema-catalog-kinds {
     flex: 0 0 auto;
     flex-wrap: nowrap;
     gap: 4px;
@@ -9473,7 +9555,9 @@ body.is-guest-view .upnp-pill {
     scrollbar-width: none;
   }
 
-  .cinema-catalog-chips::-webkit-scrollbar {
+  .cinema-catalog-chips::-webkit-scrollbar,
+  .cinema-catalog-modes::-webkit-scrollbar,
+  .cinema-catalog-kinds::-webkit-scrollbar {
     display: none;
   }
 
@@ -10164,7 +10248,8 @@ body.is-cinema-solo .call-main.is-cinema {
   }
 
   .cinema-card {
-    height: 84px;
+    height: auto;
+    min-height: 84px;
     gap: 8px;
     padding: 5px;
   }
@@ -10174,7 +10259,9 @@ body.is-cinema-solo .call-main.is-cinema {
     height: 60px;
   }
 
-  .cinema-catalog-chips {
+  .cinema-catalog-chips,
+  .cinema-catalog-modes,
+  .cinema-catalog-kinds {
     flex-wrap: nowrap;
   }
 
@@ -11515,6 +11602,18 @@ body.shell-android .home-quick .btn {
 .cinema-details-kind.is-serial {
   border-color: #92400e;
   background: #b45309;
+  color: #ffffff;
+}
+
+.cinema-details-kind.is-cartoon {
+  border-color: #5b21b6;
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.cinema-details-kind.is-anime {
+  border-color: #9d174d;
+  background: #db2777;
   color: #ffffff;
 }
 

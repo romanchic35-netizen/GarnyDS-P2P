@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
@@ -33,6 +34,46 @@ def digits(value: Any, default: int = 0) -> int:
             return default
     match = re.search(r"\d+", str(value or ""))
     return int(match.group(0)) if match else default
+
+
+# Дата публикации ролика: площадки отдают её unix-временем (VK — `date`) или
+# ISO-строкой («2024-10-04T19:29:52» — так её отдаёт Rutube в `created_ts`).
+# Оба вида приводим к unix-секундам UTC: по этому полю работает сортировка
+# «По дате заливки на сайт».
+ISO_TS_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def unix_ts(value: Any, default: int = 0) -> int:
+    """unix-время публикации: секунды числом или ISO-строка → секунды.
+
+    Строка без часового пояса считается временем UTC. Пустое поле и мусор не
+    ломают сортировку: для них возвращается ``default`` (0 — «дата
+    неизвестна»).
+    """
+    if isinstance(value, bool) or value in (None, ""):
+        return default
+    if isinstance(value, (int, float)):
+        total = int(value)
+        return total if total > 0 else default
+    text = str(value).strip()
+    if not text:
+        return default
+    if re.fullmatch(r"\d+", text):
+        total = int(text)
+        return total if total > 0 else default
+    if not ISO_TS_RE.match(text):
+        return default
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return default
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    total = int(stamp.timestamp())
+    return total if total > 0 else default
 
 
 def year_of(value: Any = None, text: str = "") -> str:
@@ -72,6 +113,9 @@ SERIAL_MARKS_RE = re.compile(
 VOICE_RULES: Tuple[Tuple[re.Pattern, str], ...] = (
     (re.compile(r"lost\s*film|лостфильм", re.IGNORECASE), "LostFilm"),
     (re.compile(r"anilibria|анилибри[яи]", re.IGNORECASE), "AniLibria"),
+    # Студия RHS: в названиях и описаниях пишется латиницей отдельным словом
+    # («Матрица (RHS)»), поэтому ищем её только как целое слово.
+    (re.compile(r"(?:^|[^\w])rhs(?:$|[^\w])", re.IGNORECASE), "RHS"),
     (re.compile(r"дубляж|дублирован", re.IGNORECASE), "Дубляж"),
     (re.compile(r"многоголос", re.IGNORECASE), "Многоголосый"),
     (re.compile(r"двухголос", re.IGNORECASE), "Двухголосый"),
@@ -95,10 +139,105 @@ TITLE_DOMAIN_RE = re.compile(
 )
 
 
-def detect_kind(title: Any = "", description: Any = "") -> str:
-    """Вид карточки каталога: ``"serial"`` для сериалов, ``"movie"`` для фильмов."""
+# Виды карточек каталога: фильм, сериал, мультфильм и аниме.
+KINDS = ("movie", "serial", "cartoon", "anime")
+
+# Синонимы видов, которые приходят от площадок и из строки запроса: параметр
+# ``kind`` каталога и поле ``kind`` карточки всегда приводятся к KINDS.
+KIND_ALIASES: Dict[str, str] = {
+    "movie": "movie",
+    "film": "movie",
+    "фильм": "movie",
+    "фильмы": "movie",
+    "serial": "serial",
+    "series": "serial",
+    "tv": "serial",
+    "сериал": "serial",
+    "сериалы": "serial",
+    "cartoon": "cartoon",
+    "animation": "cartoon",
+    "мультфильм": "cartoon",
+    "мультфильмы": "cartoon",
+    "мультсериал": "cartoon",
+    "мультик": "cartoon",
+    "anime": "anime",
+    "аниме": "anime",
+}
+
+# Аниме и мультфильмы в названии, жанрах и описании: «аниме», «мультфильм»,
+# «мультсериал», «мультик». Проверяются раньше сериалов: «аниме-сериал» —
+# это аниме, а «мультсериал» — мультфильм.
+ANIME_RE = re.compile(r"(?i)(?:^|[^\w])(?:аниме|anime)(?:$|[^\w])")
+CARTOON_RE = re.compile(
+    r"(?i)(?:мультфильм\w*|мультсериал\w*|мультик\w*|мульт\b|cartoon\w*)"
+)
+
+
+def normalize_kind(value: Any) -> str:
+    """Вид каталога из строки: ``"series"`` → ``"serial"``, мусор → ``""``."""
+    text = str(value or "").strip().lower().replace("ё", "е")
+    return KIND_ALIASES.get(text, "")
+
+
+# Подпись вида для ``note`` карточки: «Rutube · сериал», «VK Видео · аниме».
+KIND_NOTES: Dict[str, str] = {
+    "movie": "фильм",
+    "serial": "сериал",
+    "cartoon": "мультфильм",
+    "anime": "аниме",
+}
+
+
+def kind_note(value: Any) -> str:
+    """Русская подпись вида: ``"cartoon"`` → «мультфильм», мусор → «фильм»."""
+    return KIND_NOTES.get(normalize_kind(value), "фильм")
+
+
+def series_kind(title: Any = "", description: Any = "", genres: Any = "") -> str:
+    """Вид подборки/плейлиста: сериал, мультсериал или аниме-сериал.
+
+    Подборка собрана из серий, поэтому «фильм» для неё невозможен: если по
+    названию и описанию вид не распознан как мультфильм или аниме, это сериал.
+    """
+    kind = detect_kind(title, description, genres)
+    return "serial" if kind == "movie" else kind
+
+
+def detect_kind(
+    title: Any = "",
+    description: Any = "",
+    genres: Any = "",
+    source_type: Any = "",
+) -> str:
+    """Вид карточки каталога: ``movie``, ``serial``, ``cartoon`` или ``anime``.
+
+    Порядок правил: явный тип источника → аниме → мультфильм → сериал →
+    фильм. Тип источника (``anime-serial``, ``cartoon-serial`` и т. п.)
+    главнее текста: название «Наруто» без пометок останется аниме, если
+    площадка так его и пометила.
+    """
+    kind = normalize_kind(source_type)
+    if kind:
+        return kind
+    # Типы площадок вида «anime-serial», «cartoon-serial», «foreign-movie»:
+    # синонимов в KIND_ALIASES для них нет, поэтому разбираем основу типа.
+    raw_type = str(source_type or "").strip().lower()
+    if raw_type:
+        if "anime" in raw_type or ANIME_RE.search(raw_type):
+            return "anime"
+        if "cartoon" in raw_type or CARTOON_RE.search(raw_type):
+            return "cartoon"
+        if "serial" in raw_type:
+            return "serial"
+        if "movie" in raw_type or "film" in raw_type:
+            return "movie"
     name = str(title or "")
     text = str(description or "")
+    extras = f"{genres or ''} {text}"
+    if ANIME_RE.search(f"{name} {extras}"):
+        return "anime"
+    if CARTOON_RE.search(f"{name} {extras}"):
+        return "cartoon"
     if SERIAL_TITLE_RE.search(name) or SERIAL_MARKS_RE.search(name):
         return "serial"
     if SERIAL_MARKS_RE.search(text):
@@ -193,6 +332,107 @@ def episode_base_title(title: Any = "") -> str:
     text = re.sub(r"[^\w\s]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+# --- Подборки и альбомы площадок (Rutube, VK Видео) ----------------------- #
+
+# Тип и год в названии подборки: «Паук-Нуар (цветная версия) (сериал, 2026)» →
+# «Паук-Нуар (цветная версия)». Скобки с чем-то другим («(цветная версия)»)
+# — часть названия, их не трогаем: иначе версии сериала слились бы в одну.
+PLAYLIST_TYPE_RE = re.compile(
+    r"(?i)\(\s*(?:мини[- ])?(?:теле)?(?:сериал|мультсериал|фильм|мультфильм|"
+    r"шоу|тв-шоу|передача|документальн\w*)\w*[^)]*\)"
+)
+# Слова тематических подборок каналов («Комедии США», «Все фильмы»): это не
+# название сериала, по ним подборка или альбом к ролику не подбираются.
+PLAYLIST_GENERIC = frozenset(
+    (
+        "фильмы",
+        "сериалы",
+        "мультфильмы",
+        "мультсериалы",
+        "мультики",
+        "комедии",
+        "мелодрамы",
+        "боевики",
+        "триллеры",
+        "ужасы",
+        "драмы",
+        "фэнтези",
+        "фантастика",
+        "детективы",
+        "приключения",
+        "новинки",
+        "шоу",
+        "передачи",
+        "клипы",
+        "концерты",
+        "подборка",
+        "подборки",
+        "лучшее",
+        "русские",
+        "зарубежные",
+        "американские",
+        "советские",
+        "отечественные",
+        "индийские",
+        "турецкие",
+        "корейские",
+        "сша",
+        "россии",
+        "ссср",
+        "европы",
+        "азии",
+    )
+)
+
+
+def playlist_key(value: Any = "") -> str:
+    """Ключ подборки/альбома: название без типа, года, сезона и служебных слов.
+
+    «Паук-Нуар (цветная версия) (сериал, 2026)» → «паук нуар цветная версия»,
+    «Кухня | 6 сезон» → «кухня»: по этому ключу подборка канала находится по
+    названию ролика (см. :func:`playlist_matches`).
+    """
+    text = str(value or "").replace("ё", "е").replace("Ё", "Е").lower()
+    if not text:
+        return ""
+    text = text.replace("_", " ")
+    text = PLAYLIST_TYPE_RE.sub(" ", text)
+    text = YEAR_RE.sub(" ", text)
+    text = EPISODE_NOISE_PHRASE_RE.sub(" ", text)
+    text = EPISODE_NOISE_RE.sub(" ", text)
+    text = re.sub(r"\d{1,4}", " ", text)
+    text = re.sub(r"[^\w\s]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def playlist_season(value: Any = "") -> int:
+    """Сезон из названия подборки/альбома: «Кухня | 6 сезон» → 6; иначе 0."""
+    match = SEASON_WORD_RE.search(str(value or ""))
+    if not match:
+        return 0
+    return digits(match.group(1) or match.group(2), 0)
+
+
+def playlist_matches(name: Any, title: Any) -> bool:
+    """Подборка ``name`` относится к ролику ``title``: её ключ — начало ключа ролика.
+
+    Название ролика продолжается номером серии и названием эпизода
+    («Экстраординарная 1 сезон 1 серия «Без дара»»), поэтому ключ подборки
+    («экстраординарная») сверяется с началом ключа ролика, а не на равенство.
+    Тематические подборки каналов («Комедии США», «Все фильмы») не подходят:
+    их названия — не название сериала.
+    """
+    key = playlist_key(name)
+    if len(key) < 3:
+        return False
+    if all(word in PLAYLIST_GENERIC for word in key.split()):
+        return False
+    roll = episode_base_title(title)
+    if not roll:
+        return False
+    return roll == key or roll.startswith(key + " ")
 
 
 def series_count_text(count: Any) -> str:

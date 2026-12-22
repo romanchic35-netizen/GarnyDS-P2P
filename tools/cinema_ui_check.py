@@ -96,6 +96,22 @@ CATALOG_STUB_JS = """(() => {
   }));
   window.fetch = (input, init) => {
     const url = String(input && input.url ? input.url : input);
+    if (url.indexOf('/api/cinema/catalog/featured') >= 0) {
+      window.__cgLastFeatured = url;
+      return reply({ ok: true, mode: 'popular', decade: '', genre: '',
+        kind: '', errors: {}, items: [
+        { source: 'kodik', id: 'k1', title: 'Матрица', year: '1999',
+          note: 'Kodik', poster: 'https://st.kp.yandex.net/p.jpg',
+          link: 'https://kodikplayer.com/k1',
+          overview: 'Нео узнаёт правду о своём мире.',
+          genre: 'фантастика, боевик', rating: '8.5', kind: 'movie',
+          duration: 0, published_ts: 0, views: 0 },
+        { source: 'kodik', id: 'k2', title: 'Наруто', year: '2002',
+          note: 'Kodik', poster: '', link: 'https://kodikplayer.com/k2',
+          overview: 'Аниме о ниндзя.', genre: 'аниме', rating: '8.2',
+          kind: 'anime', duration: 0, published_ts: 0, views: 0 }
+      ] });
+    }
     if (url.indexOf('/api/cinema/catalog/search') >= 0) {
       window.__cgLastSearch = url;
       return reply({ ok: true, errors: {}, items: [
@@ -159,11 +175,94 @@ CATALOG_STUB_JS = """(() => {
 
 async def check_catalog(page: Page) -> None:
     """Онлайн-каталог: окно, поиск, компактные карточки, детали и запуск."""
+    # Подменяем сеть до открытия: окно каталога сразу грузит витрину Kodik.
+    await page.eval(CATALOG_STUB_JS)
     opened = await page.eval("window.GarnyDS.cinemaCatalogOpen()")
     await wait_for(
         page,
         "document.querySelectorAll('#cinema-catalog-chips .cinema-chip').length >= 4",
         8.0,
+    )
+    await wait_for(
+        page,
+        "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 2",
+        8.0,
+    )
+    await asyncio.sleep(0.3)
+    showcase = await page.eval(
+        "(() => {"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " const nodes = (id) => Array.from("
+        "   document.querySelectorAll('#' + id + ' .cinema-chip'));"
+        " const grid = Array.from("
+        "   document.querySelectorAll('#cinema-catalog-grid .cinema-card'));"
+        " const shown = (id) => {"
+        "   const el = document.getElementById(id);"
+        "   return Boolean(el && !el.hidden"
+        "     && getComputedStyle(el).display !== 'none');"
+        " };"
+        " const modes = nodes('cinema-catalog-modes');"
+        " return {"
+        "   featured: Boolean(window.GarnyDS.state.cinemaCatalogFeatured),"
+        "   isFeatured: Boolean(win && win.classList.contains('is-featured')),"
+        "   modes: modes.map((node) => node.textContent),"
+        "   modeActive: (modes.find((node) =>"
+        "     node.classList.contains('is-active')) || {}).textContent || '',"
+        "   kinds: nodes('cinema-catalog-kinds')"
+        "     .map((node) => node.textContent),"
+        "   modesShown: shown('cinema-catalog-modes'),"
+        "   kindsShown: shown('cinema-catalog-kinds'),"
+        "   yearShown: shown('cinema-catalog-year-wrap'),"
+        "   genreShown: shown('cinema-catalog-genre-wrap'),"
+        "   sortShown: shown('cinema-catalog-sort-wrap'),"
+        "   sourcesShown: shown('cinema-catalog-chips'),"
+        "   titles: grid.map((node) =>"
+        "     (node.querySelector('.cinema-card-title') || {}).textContent || ''),"
+        "   badges: grid.map((node) =>"
+        "     (node.querySelector('.cinema-card-kind') || {}).textContent || ''),"
+        "   badgeClasses: grid.map((node) =>"
+        "     (node.querySelector('.cinema-card-kind') || {}).className || ''),"
+        "   url: String(window.__cgLastFeatured || ''),"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина каталога: режимы=%s (%s), виды=%s, год=%s, жанр=%s, сортировка=%s, "
+        "источники=%s, карточек=%s, бейджи=%s, статус=%s"
+        % (
+            ",".join(showcase.get("modes") or []),
+            showcase.get("modeActive"),
+            ",".join(showcase.get("kinds") or []),
+            showcase.get("yearShown"),
+            showcase.get("genreShown"),
+            showcase.get("sortShown"),
+            showcase.get("sourcesShown"),
+            len(showcase.get("titles") or []),
+            ",".join(showcase.get("badges") or []),
+            str(showcase.get("status") or "")[:40],
+        ),
+        showcase.get("featured") is True
+        and showcase.get("isFeatured") is True
+        and showcase.get("modes") == ["Популярное", "Новинки"]
+        and showcase.get("modeActive") == "Популярное"
+        and showcase.get("kinds")
+        == ["Все", "Фильмы", "Сериалы", "Мультфильмы", "Аниме"]
+        and showcase.get("modesShown") is True
+        and showcase.get("kindsShown") is True
+        and showcase.get("yearShown") is True
+        and showcase.get("genreShown") is True
+        # В витрине порядок задаёт режим Kodik: сортировка и источники скрыты.
+        and showcase.get("sortShown") is False
+        and showcase.get("sourcesShown") is False
+        and showcase.get("titles") == ["Матрица", "Наруто"]
+        and showcase.get("badges") == ["Фильм", "Аниме"]
+        and "is-movie" in str((showcase.get("badgeClasses") or [""])[0])
+        and "is-anime" in str((showcase.get("badgeClasses") or ["", ""])[1])
+        and "mode=popular" in str(showcase.get("url") or "")
+        and "kind=" in str(showcase.get("url") or "")
+        and str(showcase.get("status") or "") == "Витрина Kodik: 2",
     )
     state = await page.eval(
         "(() => {"
@@ -199,7 +298,6 @@ async def check_catalog(page: Page) -> None:
         and "Все источники" in (state.get("chips") or []),
     )
 
-    await page.eval(CATALOG_STUB_JS)
     await page.eval(
         "(() => {"
         " document.getElementById('cinema-catalog-input').value = 'Кино';"
@@ -239,6 +337,14 @@ async def check_catalog(page: Page) -> None:
         "     ((node.querySelector('.cinema-card-kind') || {}).textContent || '')),"
         "   playlists: nodes.map((node) =>"
         "     ((node.querySelector('.cinema-card-playlist') || {}).textContent || '')),"
+        "   facts: movie"
+        "     ? ((movie.querySelector('.cinema-card-facts') || {}).textContent || '')"
+        "     : '',"
+        "   firstFacts: first"
+        "     ? ((first.querySelector('.cinema-card-facts') || {}).textContent || '')"
+        "     : '',"
+        "   voices: nodes.map((node) =>"
+        "     ((node.querySelector('.cinema-card-voice') || {}).textContent || '')),"
         "   clean: nodes.every((node) => {"
         "     const t = (node.querySelector('.cinema-card-title') || {}).textContent || '';"
         "     return !t.includes('[18-2]');"
@@ -251,7 +357,7 @@ async def check_catalog(page: Page) -> None:
     report(
         "поиск по каталогу: карточек=%s, статус=%s, постер=%sx%s, "
         "карточка=%s, ряд=%s, описание в выдаче=%s, виды=%s, плейлисты=%s, "
-        "бейджи=%s/%s"
+        "бейджи=%s/%s, факты=%s, озвучки=%s"
         % (
             cards.get("count"),
             str(cards.get("status") or "")[:60],
@@ -264,6 +370,8 @@ async def check_catalog(page: Page) -> None:
             " | ".join(cards.get("playlists") or []),
             str(cards.get("badge") or ""),
             str(cards.get("movieBadge") or ""),
+            str(cards.get("facts") or ""),
+            ",".join(cards.get("voices") or []),
         ),
         cards.get("count") == 2
         and str(cards.get("status") or "") == "Найдено фильмов: 2"
@@ -278,12 +386,21 @@ async def check_catalog(page: Page) -> None:
         and "/api/cinema/poster?url=" in str(cards.get("poster") or "")
         and 0 < float(cards.get("posterWidth") or 0) <= 72
         and 0 < float(cards.get("posterHeight") or 0) <= 104
-        and 0 < float(cards.get("cardHeight") or 0) <= 108
+        # Карточка выше постера (96) на рамку и отступы: постер больше не
+        # обрезается по высоте, а строка фактов добавляет четвёртую строку.
+        and 0 < float(cards.get("cardHeight") or 0) <= 118
         and cards.get("row") == "row"
         and cards.get("overview") == 0
         and "Фантастика" in str(cards.get("meta") or "")
         and "8.5" in str(cards.get("meta") or "")
-        and "1 ч 32 мин" in str(cards.get("meta") or ""),
+        and "1 ч 32 мин" in str(cards.get("meta") or "")
+        # Факты карточки: дата заливки на сайт и просмотры на сайте. У HDVB
+        # этих полей нет — строка фактов не показывается вовсе.
+        and "залито" in str(cards.get("facts") or "")
+        and re.search(r"\d\d\.\d\d\.\d{4}", str(cards.get("facts") or ""))
+        and "13 тыс. просм." in str(cards.get("facts") or "")
+        and str(cards.get("firstFacts") or "") == ""
+        and cards.get("voices") == ["Дубляж", "Дубляж"],
     )
 
     # Панель выдачи: сортировка и фильтр «Без трейлеров (> 40 мин)».
@@ -322,7 +439,8 @@ async def check_catalog(page: Page) -> None:
             controls.get("pressed"),
             str(controls.get("url") or "").split("?")[-1][:90],
         ),
-        controls.get("options") == ["fresh", "views", "rating", "title"]
+        controls.get("options")
+        == ["fresh", "published_ts", "views", "duration", "title"]
         and controls.get("sort") == "views"
         and controls.get("filter") is True
         and controls.get("active") is True
@@ -359,7 +477,8 @@ async def check_catalog(page: Page) -> None:
     switched = await page.eval(
         "(() => ({"
         " source: window.GarnyDS.state.cinemaCatalogSource,"
-        " active: (document.querySelector('.cinema-chip.is-active') || {})"
+        " active: (document.querySelector("
+        "   '#cinema-catalog-chips .cinema-chip.is-active') || {})"
         "   .textContent || '',"
         "}))()"
     ) or {}

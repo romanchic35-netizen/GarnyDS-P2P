@@ -346,6 +346,16 @@ CATALOG_STUB_JS = """(() => {
     + ' ловушки Матрицы.';
   window.fetch = (input, init) => {
     const url = String(input && input.url ? input.url : input);
+    if (url.indexOf('/api/cinema/catalog/featured') >= 0) {
+      return reply({ ok: true, mode: 'popular', decade: '', genre: '',
+        kind: '', errors: {}, items: [
+        { source: 'kodik', id: 'k1', title: 'Матрица', year: '1999',
+          note: 'Kodik', poster: 'https://st.kp.yandex.net/p.jpg',
+          link: 'https://kodikplayer.com/k1', overview: 'Нео узнаёт правду.',
+          genre: 'фантастика', rating: '8.5', kind: 'movie',
+          duration: 0, published_ts: 0, views: 0 }
+      ] });
+    }
     if (url.indexOf('/api/cinema/catalog/search') >= 0) {
       return reply({ ok: true, errors: {}, items: [
         { source: 'rutube', id: 'abc123',
@@ -644,8 +654,22 @@ async def check_catalog(page: Page, width: int, height: int) -> None:
     """Окно «Выбор фильма» на телефоне: безопасный отступ, чипы и детали."""
     tag = "%sx%s" % (width, height)
     await resize(page, width, height)
+    # Заглушка сети — до открытия: окно каталога сразу грузит витрину Kodik.
+    await page.eval(CATALOG_STUB_JS)
     opened = await page.eval("window.GarnyDS.cinemaCatalogOpen()")
     await wait_for(page, "document.querySelectorAll('.cinema-chip').length >= 4", 8.0)
+    # Дальше проверяем обычную выдачу поиска: чипы источников, сетка, детали.
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-input').value = 'Кино';"
+        " return window.GarnyDS.cinemaCatalogSearch();"
+        "})()"
+    )
+    await wait_for(
+        page,
+        "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 1",
+        8.0,
+    )
     await asyncio.sleep(0.3)
     data = await probe(page, CATALOG_JS)
     check(
@@ -707,18 +731,6 @@ async def check_catalog(page: Page, width: int, height: int) -> None:
         "влезли=%s, scrollLeft=%s" % (not chips_scrollable, chip_scroll),
     )
     await shot(page, "catalog-%s.png" % tag)
-
-    await page.eval(CATALOG_STUB_JS)
-    await page.eval(
-        "(() => {"
-        " document.getElementById('cinema-catalog-input').value = 'Кино';"
-        " return window.GarnyDS.cinemaCatalogSearch();"
-        "})()"
-    )
-    await wait_for(
-        page, "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 1", 8.0
-    )
-    await asyncio.sleep(0.3)
     clicked = await page.eval(
         "(() => {"
         " const first = document.querySelector('#cinema-catalog-grid .cinema-card');"

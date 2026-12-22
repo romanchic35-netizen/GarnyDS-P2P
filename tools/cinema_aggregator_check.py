@@ -10,10 +10,19 @@
 * без интернета — метаданные карточек (вид «Фильм»/«Сериал», озвучка,
   чистое название, длительность), порядок выдачи каталога (свежие /
   популярные / рейтинг / название) и фильтр «Без трейлеров (> 40 мин)»;
+* без интернета — подборки площадок: ключ подборки, прямая ссылка на
+  подборку Rutube (``rutube.ru/plst/<id>/``) и плейлист VK
+  (``vkvideo.ru/playlist/<owner>_<album>``), сборка сериала из подборки или
+  альбома владельца, лимиты выдачи (30 карточек на источник, 60 максимум);
+* без интернета — витрина Kodik (популярное/новинки, десятилетие, жанр и вид),
+  склейка повторов по «название + год», фильтр ``kind`` и счётчики видов
+  ``kinds`` в поиске, кэш ответа и выключенный источник (Kodik подменяется
+  заглушкой);
 * вживую — поиск по открытым источникам (Rutube, VK Видео, HDVB, Kodik),
   варианты и выдача потока, его открытие: HLS начинается с ``#EXTM3U``,
-  mp4 отдаёт видео. Если источник не отвечает (нет сети, площадка лежит),
-  это «пропуск», а не провал: скрипт годится для запуска в офлайне.
+  mp4 отдаёт видео, а ссылка на подборку — одна карточка сериала. Если
+  источник не отвечает (нет сети, площадка лежит), это «пропуск», а не
+  провал: скрипт годится для запуска в офлайне.
 
 Запуск: python tools/cinema_aggregator_check.py
 Отчёт: tools/cinema_aggregator_report.txt
@@ -37,6 +46,7 @@ from cinema_aggregator import (  # noqa: E402
     POSTER_HOSTS,
     PROVIDERS,
     ProviderError,
+    featured,
     overview,
     play,
     poster_allowed,
@@ -48,6 +58,7 @@ from cinema_aggregator import (  # noqa: E402
 from cinema_aggregator import net as catalog_net  # noqa: E402
 from cinema_aggregator import service as catalog_service  # noqa: E402
 from cinema_aggregator.providers import common as provider_common  # noqa: E402
+from cinema_aggregator.providers import kodik as kodik_module  # noqa: E402
 
 REPORT = ROOT / "tools" / "cinema_aggregator_report.txt"
 QUERY = "матрица"
@@ -181,6 +192,7 @@ def local_checks() -> None:
     for url, allowed in (
         ("https://st.kp.yandex.net/p.jpg", True),
         ("https://sun9-1.userapi.com/p.jpg", True),
+        ("https://sun9-46.vkuserphoto.ru/p.jpg", True),
         ("https://img.rtbcdn.ru/a.png", True),
         ("https://example.com/p.jpg", False),
         ("https://filmix.my/p.jpg", False),
@@ -262,6 +274,7 @@ def local_checks() -> None:
     quality_extra_checks()
     episode_checks()
     sorts_checks()
+    featured_checks()
 
 
 def meta_checks() -> None:
@@ -682,11 +695,15 @@ def episode_checks() -> None:
     ]
     vk_provider._EPISODES_CACHE.clear()
     original_search = vk_provider._search_raw
+    original_albums = vk_provider._albums
     vk_provider._search_raw = lambda *args, **kwargs: vk_search
+    # Альбомов у владельца нет: ряд серий собирается поиском по названию.
+    vk_provider._albums = lambda owner, options: []
     try:
         vk_episode_rows = vk_provider.variants(vk_first, {})
     finally:
         vk_provider._search_raw = original_search
+        vk_provider._albums = original_albums
     check(
         "VK: серии склеиваются по номерам, дубль с чужого канала отброшен",
         sorted({row["episode"] for row in vk_episode_rows}) == [1, 2]
@@ -810,13 +827,17 @@ def episode_checks() -> None:
     }
     original_search_raw = vk_provider._search_raw
     original_video = vk_provider._video
+    original_albums = vk_provider._albums
     vk_provider._search_raw = lambda *args, **kwargs: vk_playlist_raw
     vk_provider._video = lambda ident, options: vk_playlist_videos.get(ident, {})
+    # Альбомов у владельца нет: ряд серий собирается поиском по названию.
+    vk_provider._albums = lambda owner, options: []
     try:
         vk_playlist = vk_provider.search("ну погоди", 12, {})
     finally:
         vk_provider._search_raw = original_search_raw
         vk_provider._video = original_video
+        vk_provider._albums = original_albums
     check(
         "VK: три серии — одна карточка-плейлист, серии скрыты",
         [row["title"] for row in vk_playlist]
@@ -835,27 +856,258 @@ def episode_checks() -> None:
     vk_provider._EPISODES_CACHE.clear()
     reset_caches()
 
+    # Подборки площадок (нативные плейлисты): ключ подборки, разбор ссылки и
+    # сборка сериала из подборки, а не поиском по названию.
+    check(
+        "ключ подборки: тип, год и сезон отрезаются",
+        provider_common.playlist_key("Паук-Нуар (цветная версия) (сериал, 2026)")
+        == "паук нуар цветная версия"
+        and provider_common.playlist_key("Кухня | 6 сезон") == "кухня"
+        and provider_common.playlist_key("Экстраординарная (сериал, 2023)")
+        == "экстраординарная"
+        and provider_common.playlist_season("Кухня | 6 сезон") == 6
+        and provider_common.playlist_season("Экстраординарная (сериал, 2023)") == 0,
+        provider_common.playlist_key("Паук-Нуар (цветная версия) (сериал, 2026)"),
+    )
+    check(
+        "подборка подходит по началу названия ролика, тематическая — нет",
+        provider_common.playlist_matches(
+            "Экстраординарная (сериал, 2023)",
+            "Экстраординарная 1 сезон 1 серия «Без дара» (сериал, 2023)",
+        )
+        and provider_common.playlist_matches("Кухня | 6 сезон", "Кухня | 6 сезон 20 серия")
+        and not provider_common.playlist_matches("Комедии США", "Комедии США 1 серия")
+        and not provider_common.playlist_matches("Все фильмы", "Все фильмы 1 серия")
+        and not provider_common.playlist_matches(
+            "Паук-Нуар (сериал, 2026)", "Паук 1 серия"
+        ),
+    )
+
+    rutube_html = (
+        '<a class="pl" href="/plst/1652672/">'
+        "Паук-Нуар (цветная версия) (сериал, 2026)</a>"
+        '<a class="pl" href="/plst/1042484/">Комедии США</a>'
+    )
+    rutube_pairs = rutube_provider._playlist_pairs(rutube_html)
+    check(
+        "Rutube: HTML профиля даёт пары «подборка — название»",
+        rutube_pairs
+        == [
+            ("1652672", "Паук-Нуар (цветная версия) (сериал, 2026)"),
+            ("1042484", "Комедии США"),
+        ],
+        str(rutube_pairs),
+    )
+    check(
+        "Rutube: прямая ссылка на подборку разбирается",
+        rutube_provider._playlist_link("https://rutube.ru/plst/1652672/") == "1652672"
+        and rutube_provider._playlist_link("rutube.ru/plst/1981182") == "1981182"
+        and rutube_provider._playlist_link("https://rutube.ru/plst/abc/") == ""
+        and rutube_provider._playlist_link("ну погоди") == "",
+    )
+
+    original_channel = rutube_provider._channel_playlists
+    rutube_provider._channel_playlists = lambda author: [
+        ("1042484", "Комедии США"),
+        ("1652672", "Паук-Нуар (цветная версия) (сериал, 2026)"),
+        ("1981182", "Экстраординарная (сериал, 2023)"),
+    ]
+    try:
+        rutube_plst_found = rutube_provider._playlist_for(
+            "12345", "Паук-Нуар (цветная версия) 4 серия (сериал, 2026)"
+        )
+        rutube_plst_missing = rutube_provider._playlist_for(
+            "12345", "Комедии США 1 серия"
+        )
+    finally:
+        rutube_provider._channel_playlists = original_channel
+    check(
+        "Rutube: подборка канала находится по названию ролика",
+        rutube_plst_found == "1652672" and rutube_plst_missing == "",
+        "%s / %s" % (rutube_plst_found, rutube_plst_missing),
+    )
+
+    # Rutube: серии из подборки канала и карточка по ссылке на подборку.
+    rutube_provider._EPISODES_CACHE.clear()
+    rutube_provider._PLAYLIST_VIDEOS_CACHE.clear()
+    rutube_plst_rows = {
+        "results": [
+            {"id": "b" * 32, "title": "Ну погоди! Серия 2", "duration": 610},
+            {"id": "a" * 32, "title": "Ну погоди! Серия 1", "duration": 600},
+            {"id": "e" * 32, "title": "Ну погоди! Серия 3", "duration": 620},
+        ],
+        "has_next": False,
+    }
+    original_channel = rutube_provider._channel_playlists
+    original_fetch = rutube_provider.fetch_json
+    rutube_provider._channel_playlists = lambda author: [("777", "Ну погоди!")]
+    rutube_provider.fetch_json = lambda *args, **kwargs: rutube_plst_rows
+    try:
+        rutube_plst_episodes = rutube_provider._episodes(
+            "a" * 32, "Ну погоди! Серия 1", "12345"
+        )
+    finally:
+        rutube_provider._channel_playlists = original_channel
+        rutube_provider.fetch_json = original_fetch
+    check(
+        "Rutube: серии берутся из подборки канала, порядок — по номерам",
+        [row["episode"] for row in rutube_plst_episodes] == [1, 2, 3]
+        and [row["id"] for row in rutube_plst_episodes]
+        == ["a" * 32, "b" * 32, "e" * 32],
+        str([row["episode"] for row in rutube_plst_episodes]),
+    )
+    rutube_provider._EPISODES_CACHE.clear()
+    rutube_provider._PLAYLIST_VIDEOS_CACHE.clear()
+
+    rutube_plst_info = {
+        "id": 1652672,
+        "title": "Паук-Нуар (цветная версия) (сериал, 2026)",
+        "description": "Нью-Йорк 1930-х живёт в дымке ночных улиц.",
+        "thumbnail_url": "https://pic.rtbcdn.ru/playlist/paak.jpg",
+    }
+
+    def rutube_link_fetch(url: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "/api/playlist/custom/1652672/videos/" in str(url):
+            return rutube_plst_rows
+        return rutube_plst_info
+
+    original_fetch = rutube_provider.fetch_json
+    rutube_provider.fetch_json = rutube_link_fetch
+    try:
+        rutube_link_cards = rutube_provider.search(
+            "https://rutube.ru/plst/1652672/", 12, {}
+        )
+    finally:
+        rutube_provider.fetch_json = original_fetch
+    check(
+        "Rutube: ссылка на подборку — карточка сериала со всеми сериями",
+        len(rutube_link_cards) == 1
+        and rutube_link_cards[0]["title"]
+        == "Паук-Нуар (цветная версия) (сериал, 2026)"
+        and rutube_link_cards[0].get("playlist") is True
+        and rutube_link_cards[0].get("episodes") == 3
+        and rutube_link_cards[0].get("kind") == "serial"
+        and rutube_link_cards[0].get("link") == "https://rutube.ru/plst/1652672/"
+        and rutube_link_cards[0].get("poster")
+        == "https://pic.rtbcdn.ru/playlist/paak.jpg"
+        and len(rutube_provider._EPISODES_CACHE.get("a" * 32) or []) == 3,
+        str([row["title"] for row in rutube_link_cards]),
+    )
+    rutube_provider._EPISODES_CACHE.clear()
+    rutube_provider._PLAYLIST_VIDEOS_CACHE.clear()
+
+    # VK: прямая ссылка на плейлист, альбомы владельца и серии из альбома.
+    check(
+        "VK: прямая ссылка на плейлист разбирается",
+        vk_provider._playlist_link("https://vkvideo.ru/playlist/-18496184_55633803")
+        == ("-18496184", 55633803)
+        and vk_provider._playlist_link("vk.com/playlist/-1_5") == ("-1", 5)
+        and vk_provider._playlist_link("https://vkvideo.ru/playlist/-1_0") is None
+        and vk_provider._playlist_link("ну погоди") is None,
+    )
+    vk_provider._ALBUMS_CACHE.clear()
+    vk_albums_answer = {
+        "response": {
+            "count": 2,
+            "items": [
+                {"id": 55633803, "title": "Кухня | 6 сезон"},
+                {"id": 55633920, "title": "Усатые факты"},
+            ],
+        }
+    }
+    original_fetch_json = vk_provider.fetch_json
+    original_token = vk_provider._TOKENS.token
+    vk_provider.fetch_json = lambda *args, **kwargs: vk_albums_answer
+    vk_provider._TOKENS.token = lambda options: "test-token"
+    try:
+        vk_albums = vk_provider._albums("-18496184", {})
+        vk_album_found = vk_provider._album_for(
+            "-18496184", "Кухня | 6 сезон 20 серия", {}
+        )
+        vk_album_other = vk_provider._album_for(
+            "-18496184", "Кухня | 5 сезон 1 серия", {}
+        )
+    finally:
+        vk_provider.fetch_json = original_fetch_json
+        vk_provider._TOKENS.token = original_token
+    check(
+        "VK: альбомы владельца читаются из video.getAlbums",
+        vk_albums
+        == [(55633803, "Кухня | 6 сезон"), (55633920, "Усатые факты")]
+        and vk_album_found == 55633803
+        and vk_album_other == 0,
+        "%s / %s" % (vk_album_found, vk_album_other),
+    )
+    vk_provider._ALBUMS_CACHE.clear()
+
+    vk_album_rows = [
+        {
+            "id": 224, "owner_id": -18496184, "title": "Кухня | 6 сезон 4 серия",
+            "duration": 1600,
+        },
+        {
+            "id": 222, "owner_id": -18496184, "title": "Кухня | 6 сезон 2 серия",
+            "duration": 1600,
+        },
+        {
+            "id": 221, "owner_id": -18496184, "title": "Кухня | 6 сезон 1 серия",
+            "duration": 1600,
+        },
+    ]
+    vk_album_series = vk_provider._album_series(vk_album_rows, "-18496184")
+    check(
+        "VK: серии альбома упорядочены по номерам",
+        [row["episode"] for row in vk_album_series] == [1, 2, 4]
+        and [row["id"] for row in vk_album_series]
+        == ["-18496184_221", "-18496184_222", "-18496184_224"],
+        str([row["id"] for row in vk_album_series]),
+    )
+    reset_caches()
+
 
 def sorts_checks() -> None:
     """Вид тайтла, метаданные карточек, сортировка и фильтр трейлеров."""
     report("--- сериалы, метаданные и сортировка (без сети) ---")
     check(
-        "вид тайтла: фильм / сериал по названию и описанию",
+        "вид тайтла: фильм / сериал / мультфильм / аниме по названию и описанию",
         provider_common.detect_kind("Матрица (1999)") == "movie"
         and provider_common.detect_kind("Игра престолов — сериал") == "serial"
         and provider_common.detect_kind("Фильм 1-4 серия") == "serial"
         and provider_common.detect_kind("Сериал", "S01E02 вышел вчера") == "serial"
         and provider_common.detect_kind("Матрица", "1 сезон, 4 серия") == "serial"
         and provider_common.detect_kind("Матрица", "Нео выбирает красную таблетку")
-        == "movie",
+        == "movie"
+        and provider_common.detect_kind("Ну, погоди!", "мультфильм") == "cartoon"
+        and provider_common.detect_kind("Наруто", "аниме-сериал", "Аниме") == "anime"
+        and provider_common.detect_kind("Матрица", "", "мультсериал") == "cartoon"
+        and provider_common.detect_kind("Матрица", "", "", "cartoon-serial")
+        == "cartoon"
+        and provider_common.detect_kind("Матрица", "", "", "anime-serial") == "anime"
+        and provider_common.detect_kind("Матрица", "", "", "foreign-serial") == "serial"
+        and provider_common.detect_kind("Матрица", "", "", "foreign-movie") == "movie",
     )
     check(
-        "озвучка распознаётся: дубляж, многоголосый, оригинал, LostFilm",
+        "озвучка распознаётся: дубляж, многоголосый, оригинал, LostFilm, RHS",
         provider_common.detect_voice("Дублированный") == "Дубляж"
         and provider_common.detect_voice("многоголосый закадровый") == "Многоголосый"
         and provider_common.detect_voice("Оригинал") == "Оригинал"
         and provider_common.detect_voice("LostFilm") == "LostFilm"
+        and provider_common.detect_voice("Матрица (RHS)") == "RHS"
+        and provider_common.detect_voice("rhs") == "RHS"
+        and provider_common.detect_voice("Прах") == ""
         and provider_common.detect_voice("") == "",
+    )
+    check(
+        "unix_ts: unix-время числом и ISO-строкой → секунды, мусор → 0",
+        provider_common.unix_ts(1700000000) == 1700000000
+        and provider_common.unix_ts("1700000000") == 1700000000
+        and provider_common.unix_ts("2024-10-04T19:29:52") == 1728070192
+        and provider_common.unix_ts("2024-10-04T19:29:52Z") == 1728070192
+        and provider_common.unix_ts("2024-10-04T19:29:52+03:00") == 1728059392
+        and provider_common.unix_ts("") == 0
+        and provider_common.unix_ts(None) == 0
+        and provider_common.unix_ts(0) == 0
+        and provider_common.unix_ts("не дата") == 0,
     )
     check(
         "название очищается от пометок площадок",
@@ -872,7 +1124,8 @@ def sorts_checks() -> None:
     )
     check(
         "service: порядки выдачи и порог «Без трейлеров (> 40 мин)»",
-        catalog_service.SORTS == ("fresh", "views", "rating", "title")
+        catalog_service.SORTS
+        == ("fresh", "published_ts", "views", "duration", "title")
         and catalog_service.DEFAULT_SORT == "fresh"
         and catalog_service.FULL_DURATION == 2400,
     )
@@ -887,16 +1140,45 @@ def sorts_checks() -> None:
          "views": 0, "rating": "9.1", "duration": 0},
     ]
     fresh = catalog_service._sorted_items(rows, "матрица", "fresh")
+    by_date = catalog_service._sorted_items(rows, "матрица", "published_ts")
     by_views = catalog_service._sorted_items(rows, "матрица", "views")
-    by_rating = catalog_service._sorted_items(rows, "матрица", "rating")
+    by_duration = catalog_service._sorted_items(rows, "матрица", "duration")
     by_title = catalog_service._sorted_items(rows, "матрица", "title")
     check(
-        "service: свежие (по дате), популярные, рейтинг и название",
-        fresh[0]["title"] == "Матрица — трейлер"
-        and fresh[-1]["title"] == "HDVB фильм"
-        and by_views[0]["title"] == "Матрица: Перезагрузка"
-        and by_rating[0]["title"] == "HDVB фильм"
-        and [row["title"] for row in by_title]
+        "service: свежие по году, дата заливки, просмотры, длительность, название",
+        [row["title"] for row in fresh]
+        == [
+            "HDVB фильм",
+            "Матрица — трейлер",
+            "Матрица: Перезагрузка",
+            "Матрица (1999)",
+        ]
+        and [row["title"] for row in by_date]
+        == [
+            "Матрица — трейлер",
+            "Матрица: Перезагрузка",
+            "Матрица (1999)",
+            "HDVB фильм",
+        ]
+        and [row["title"] for row in by_views]
+        == [
+            "Матрица: Перезагрузка",
+            "Матрица (1999)",
+            "Матрица — трейлер",
+            "HDVB фильм",
+        ]
+        and [row["title"] for row in by_duration]
+        == [
+            "Матрица: Перезагрузка",
+            "Матрица (1999)",
+            "Матрица — трейлер",
+            "HDVB фильм",
+        ],
+        " · ".join(row["title"] for row in fresh),
+    )
+    check(
+        "service: порядок по названию — по алфавиту",
+        [row["title"] for row in by_title]
         == sorted(row["title"] for row in rows),
     )
     mixed = rows + [
@@ -944,6 +1226,68 @@ def sorts_checks() -> None:
         all(not getattr(provider, "FILMS_ONLY", False) for provider in PROVIDERS),
     )
 
+    # Лимит выдачи: источники отдают страницы по 20-100 роликов, поэтому
+    # интерфейс просит 30 карточек на источник, а сервис не просит у площадки
+    # больше 60 карточек — иначе выдача площадок обрезалась вполовину.
+    check(
+        "service: лимиты выдачи — 30 по умолчанию, 60 максимум",
+        DEFAULT_LIMIT == 30 and catalog_service.MAX_LIMIT == 60,
+        "%s / %s" % (DEFAULT_LIMIT, catalog_service.MAX_LIMIT),
+    )
+    asked_limits: List[int] = []
+
+    class _ManySearch:
+        SOURCE_ID = "rutube"
+        TITLE = "Много"
+        NOTE = "тест"
+
+        def search(
+            self, text: str, limit: int, options: Dict[str, Any]
+        ) -> List[Dict[str, Any]]:
+            asked_limits.append(int(limit))
+            return [
+                {
+                    "source": "rutube",
+                    "id": "f" * 28 + "%04d" % number,
+                    "title": "Матрица %04d" % number,
+                    "overview": "Описание",
+                    "kind": "movie",
+                    "duration": 3600,
+                    "year": 2000,
+                    "poster": "",
+                    "link": "",
+                    "note": "",
+                    "voice": "",
+                    "genre": "",
+                    "views": number,
+                    "published_ts": 1700000000 + number,
+                }
+                for number in range(int(limit))
+            ]
+
+    original_providers = catalog_service.PROVIDERS
+    catalog_service.PROVIDERS = [_ManySearch()]
+    try:
+        reset_caches()
+        many_default = search("матрица", "", 0, {})
+        reset_caches()
+        many_max = search("матрица", "", 100, {})
+    finally:
+        catalog_service.PROVIDERS = original_providers
+        reset_caches()
+    check(
+        "service: выдача растёт до 60 карточек, а просьба больше — режется",
+        len(many_default.get("items") or []) == DEFAULT_LIMIT
+        and len(many_max.get("items") or []) == catalog_service.MAX_LIMIT
+        and asked_limits == [DEFAULT_LIMIT, catalog_service.MAX_LIMIT],
+        "%s / %s / %s"
+        % (
+            len(many_default.get("items") or []),
+            len(many_max.get("items") or []),
+            asked_limits,
+        ),
+    )
+
     rutube_provider = next(
         provider for provider in PROVIDERS if provider.SOURCE_ID == "rutube"
     )
@@ -971,6 +1315,26 @@ def sorts_checks() -> None:
         and rutube_item["note"] == "Rutube · сериал",
         "%s · %s" % (rutube_item["kind"], rutube_item["voice"]),
     )
+    # Живой ответ Rutube отдаёт created_ts ISO-строкой («2024-10-04T19:29:52»):
+    # раньше digits() превращал её в 0 и сортировка «Сначала свежие» не работала.
+    rutube_iso = rutube_provider._item(
+        {
+            "id": "b" * 32,
+            "title": "Матрица",
+            "duration": 5400,
+            "description": "Боевик",
+            "created_ts": "2024-10-04T19:29:52",
+            "hits": 1500,
+            "movie_meta": {"genres": ["Боевик"], "kinopoisk_rating": 8.5},
+        }
+    )
+    check(
+        "Rutube: дата публикации ISO-строкой → unix-время",
+        rutube_iso["published_ts"] == provider_common.unix_ts("2024-10-04T19:29:52")
+        and rutube_iso["published_ts"] > 0
+        and rutube_iso["views"] == 1500,
+        str(rutube_iso["published_ts"]),
+    )
 
     vk_provider = next(
         provider for provider in PROVIDERS if provider.SOURCE_ID == "vk"
@@ -991,13 +1355,13 @@ def sorts_checks() -> None:
         }
     )
     check(
-        "VK: карточка отдаёт вид, дату, просмотры и озвучку",
+        "VK: карточка отдаёт вид (мультфильм), дату, просмотры и озвучку",
         vk_item is not None
-        and vk_item["kind"] == "serial"
+        and vk_item["kind"] == "cartoon"
         and vk_item["published_ts"] == 1710000000
         and vk_item["views"] == 1500
         and vk_item["voice"] == "Многоголосый"
-        and vk_item["note"] == "VK Видео · сериал",
+        and vk_item["note"] == "VK Видео · мультфильм",
     )
 
     hdvb_provider = next(
@@ -1021,6 +1385,259 @@ def sorts_checks() -> None:
             {"type": "unknown", "seasons": {"1": {"episodes": {"1": "link"}}}}
         )
         is True,
+    )
+
+
+def featured_checks() -> None:
+    """Витрина Kodik и виды карточек: 4 вида, фильтр ``kind`` и кэш (без сети)."""
+    report("--- витрина Kodik и виды карточек (без сети) ---")
+    check(
+        "вид тайтла: 4 вида — фильм, сериал, мультфильм, аниме",
+        provider_common.KINDS == ("movie", "serial", "cartoon", "anime")
+        and provider_common.normalize_kind("фильм") == "movie"
+        and provider_common.normalize_kind("Мультфильмы") == "cartoon"
+        and provider_common.normalize_kind("сериалы") == "serial"
+        and provider_common.normalize_kind("аниме") == "anime"
+        and provider_common.normalize_kind("мусор") == ""
+        and provider_common.kind_note("cartoon") == "мультфильм"
+        and provider_common.kind_note("anime") == "аниме"
+        and provider_common.kind_note("") == "фильм"
+        and provider_common.series_kind("Ну, погоди!", "мультсериал") == "cartoon"
+        and provider_common.series_kind("Матрица") == "serial",
+    )
+    kodik = kodik_module
+    check(
+        "Kodik: вид карточки по типу и жанрам material_data",
+        kodik._kind_of({"type": "anime-serial"}) == "anime"
+        and kodik._kind_of({"type": "cartoon-serial"}) == "cartoon"
+        and kodik._kind_of({"type": "soviet-cartoon"}) == "cartoon"
+        and kodik._kind_of(
+            {"type": "foreign-movie", "material_data": {"genres": ["мультфильм"]}}
+        )
+        == "cartoon"
+        and kodik._kind_of(
+            {"type": "foreign-movie", "material_data": {"genres": ["аниме"]}}
+        )
+        == "anime"
+        and kodik._kind_of({"type": "foreign-serial"}) == "serial"
+        and kodik._kind_of({"type": "foreign-movie"}) == "movie",
+    )
+    check(
+        "Kodik: десятилетия витрины и список лет для year",
+        kodik.FEATURED_SORTS == ("kinopoisk_rating", "year")
+        and kodik.FEATURED_DECADES.get("1990") == (1990, 1999)
+        and kodik._featured_years("1990").split(",")[0] == "1990"
+        and kodik._featured_years("1990").split(",")[-1] == "1999"
+        and len(kodik._featured_years("2020").split(",")) == 10
+        and kodik._featured_years("") == ""
+        and kodik._featured_years("мусор") == "",
+    )
+    url_popular = kodik._featured_url({}, "kinopoisk_rating", "1990,1991", "комедия")
+    url_new = kodik._featured_url({}, "year", "", "")
+    check(
+        "Kodik: адрес витрины — sort, список лет и жанр",
+        "sort=kinopoisk_rating" in url_popular
+        and "year=1990,1991" in url_popular
+        and "genres=" in url_popular
+        and "with_material_data=true" in url_popular
+        and "&year=" not in url_new
+        and "&genres=" not in url_new
+        and "sort=year" in url_new,
+        url_popular,
+    )
+
+    rows_stub = {
+        "results": [
+            {
+                "id": "a1",
+                "type": "foreign-movie",
+                "title": "Матрица",
+                "year": 1999,
+                "material_data": {
+                    "kinopoisk_rating": 8.5,
+                    "genres": ["фантастика", "боевик"],
+                    "description": "Нео узнаёт правду о своём мире.",
+                    "poster_url": "https://st.kp.yandex.net/p.jpg",
+                },
+            },
+            {
+                # Та же «Матрица» в другой озвучке и с рейтингом ниже —
+                # склеивается с первой, остаётся карточка с лучшим рейтингом.
+                "id": "a2",
+                "type": "foreign-movie",
+                "title": "Матрица",
+                "year": 1999,
+                "material_data": {
+                    "kinopoisk_rating": 6.1,
+                    "genres": ["фантастика"],
+                },
+            },
+            {
+                "id": "b1",
+                "type": "cartoon-serial",
+                "title": "Ну, погоди!",
+                "year": 1969,
+                "material_data": {
+                    "kinopoisk_rating": 8.8,
+                    "genres": ["мультфильм"],
+                },
+            },
+            {
+                "id": "c1",
+                "type": "anime-serial",
+                "title": "Наруто",
+                "year": 2002,
+                "material_data": {"kinopoisk_rating": 8.2, "genres": ["аниме"]},
+            },
+            {
+                "id": "d1",
+                "type": "foreign-serial",
+                "title": "Игра престолов",
+                "year": 2011,
+                "material_data": {"kinopoisk_rating": 9.0, "genres": ["фэнтези"]},
+            },
+        ]
+    }
+    asked: List[str] = []
+
+    def fake_get_json(url, **kwargs):
+        asked.append(str(url))
+        return rows_stub
+
+    real_get_json = kodik.get_json
+    kodik.get_json = fake_get_json
+    kodik._FEATURED_CACHE.clear()
+    original_providers = catalog_service.PROVIDERS
+    reset_caches()
+    try:
+        showcase = featured("popular", "", "", "", DEFAULT_LIMIT, {})
+        showcase_new = featured("new", "1990", "комедия", "", DEFAULT_LIMIT, {})
+        showcase_kind = featured("popular", "", "", "cartoon", DEFAULT_LIMIT, {})
+        showcase_cached = featured("popular", "", "", "", DEFAULT_LIMIT, {})
+        off = featured(
+            "no-such-mode",
+            "мусор",
+            "",
+            "мусор",
+            20,
+            {"kodik_enabled": False},
+        )
+    finally:
+        kodik.get_json = real_get_json
+        kodik._FEATURED_CACHE.clear()
+        catalog_service.PROVIDERS = original_providers
+        reset_caches()
+    items = showcase.get("items") or []
+    check(
+        "service: витрина — 4 вида, повторы склеены по названию и году",
+        showcase.get("mode") == "popular"
+        and showcase.get("errors") == {}
+        and [str(item.get("title")) for item in items]
+        == ["Матрица", "Ну, погоди!", "Наруто", "Игра престолов"]
+        and items[0].get("id") == "a1"
+        and items[0].get("rating") == "8.5"
+        and items[0].get("genre") == "фантастика, боевик"
+        and items[0].get("poster") == "https://st.kp.yandex.net/p.jpg"
+        and items[0].get("kind") == "movie"
+        and items[1].get("kind") == "cartoon"
+        and items[2].get("kind") == "anime"
+        and items[3].get("kind") == "serial",
+        " · ".join(
+            "%s (%s)" % (item.get("title"), item.get("kind")) for item in items
+        ),
+    )
+    check(
+        "service: витрина — новинки, десятилетие и жанр уходят в Kodik",
+        showcase_new.get("mode") == "new"
+        and showcase_new.get("decade") == "1990"
+        and showcase_new.get("genre") == "комедия"
+        and len(asked) >= 2
+        and "sort=year" in asked[1]
+        and "year=1990," in asked[1]
+        and "genres=" in asked[1],
+        asked[1] if len(asked) > 1 else "",
+    )
+    check(
+        "service: витрина — фильтр по виду и кэш ответа",
+        [str(item.get("title")) for item in showcase_kind.get("items") or []]
+        == ["Ну, погоди!"]
+        and showcase_kind.get("kind") == "cartoon"
+        and showcase_cached.get("items") == items
+        # Фильтр по виду режется уже после ответа Kodik, поэтому список
+        # «популярного» берётся из кэша площадки: запросов всего два —
+        # «популярное» и «новинки 1990-х с комедиями».
+        and len(asked) == 2,
+        "%s запросов к Kodik" % len(asked),
+    )
+    check(
+        "service: выключенный Kodik — пустая витрина с причиной в errors",
+        off.get("items") == []
+        and off.get("mode") == "popular"
+        and off.get("decade") == ""
+        and off.get("kind") == ""
+        and "kodik" in (off.get("errors") or {})
+        and len(asked) == 2,
+    )
+
+    class _KindsSearch:
+        SOURCE_ID = "rutube"
+        TITLE = "Виды"
+        NOTE = "тест"
+
+        def search(
+            self, text: str, limit: int, options: Dict[str, Any]
+        ) -> List[Dict[str, Any]]:
+            rows: List[Dict[str, Any]] = []
+            for kind, title in (
+                ("movie", "Матрица"),
+                ("serial", "Матрица: сериал"),
+                ("cartoon", "Матрица: мультфильм"),
+                ("anime", "Матрица: аниме"),
+            ):
+                rows.append(
+                    {
+                        "source": "rutube",
+                        "id": kind[0] * 32,
+                        "title": title,
+                        "overview": "Описание",
+                        "kind": kind,
+                        "duration": 3600,
+                        "year": 1999,
+                        "poster": "",
+                        "link": "",
+                        "note": "",
+                        "voice": "",
+                        "genre": "",
+                        "views": 10,
+                        "published_ts": 1700000000,
+                    }
+                )
+            return rows
+
+    catalog_service.PROVIDERS = [_KindsSearch()]
+    reset_caches()
+    try:
+        all_kinds = search("матрица", "rutube", DEFAULT_LIMIT, {})
+        reset_caches()
+        only_anime = search(
+            "матрица", "rutube", DEFAULT_LIMIT, {}, "fresh", 0, "anime"
+        )
+    finally:
+        catalog_service.PROVIDERS = original_providers
+        reset_caches()
+    check(
+        "service: поиск — счётчики видов kinds и фильтр kind",
+        all_kinds.get("kinds") == {"movie": 1, "serial": 1, "cartoon": 1, "anime": 1}
+        and len(all_kinds.get("items") or []) == 4
+        and all_kinds.get("kind") == ""
+        and only_anime.get("kind") == "anime"
+        and [
+            str(row.get("title")) for row in only_anime.get("items") or []
+        ]
+        == ["Матрица: аниме"]
+        and only_anime.get("kinds")
+        == {"movie": 1, "serial": 1, "cartoon": 1, "anime": 1},
+        str(all_kinds.get("kinds")),
     )
 
 
@@ -1155,6 +1772,41 @@ def live_checks() -> None:
                 status in (200, 206) and len(head) > 0,
                 "код %s, %s байт" % (status, len(head)),
             )
+
+    # Подборка по прямой ссылке: площадка отдаёт одну карточку сериала, а её
+    # серии — переключателем вариантов.
+    live_links = (
+        ("rutube", "https://rutube.ru/plst/1652672/"),
+        ("vk", "https://vkvideo.ru/playlist/-18496184_55633803"),
+    )
+    for source_id, link in live_links:
+        try:
+            data = search(link, source_id, 3, {})
+        except Exception as exc:  # noqa: BLE001
+            skip(
+                "%s: подборка по ссылке" % source_id,
+                "%s: %s" % (type(exc).__name__, exc),
+            )
+            continue
+        rows = [
+            row for row in (data.get("items") or []) if row.get("source") == source_id
+        ]
+        if not rows:
+            skip(
+                "%s: подборка по ссылке" % source_id,
+                str((data.get("errors") or {}).get(source_id) or "пустая выдача")[:160],
+            )
+            continue
+        online = True
+        card = rows[0]
+        check(
+            "%s: ссылка на подборку — карточка сериала" % source_id,
+            card.get("playlist") is True
+            and int(card.get("episodes") or 0) >= 2
+            and card.get("kind") == "serial"
+            and (not card.get("poster") or poster_allowed(str(card.get("poster")))),
+            "%s · серий %s" % (card.get("title"), card.get("episodes")),
+        )
 
     if not online:
         skip("живые проверки", "нет сети или все источники недоступны")

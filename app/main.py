@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.0"
+APP_VERSION = "4.5.1"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -6618,12 +6618,15 @@ def create_app(
         limit: int = 0,
         sort: str = "",
         min_duration: int = 0,
+        kind: str = "",
     ) -> JSONResponse:
         """Поиск фильмов и сериалов по онлайн-каталогу: один запрос — все источники.
 
-        ``sort`` — порядок выдачи (fresh/views/rating/title, по умолчанию свежие),
-        ``min_duration`` — порог длительности в секундах: «Без трейлеров
-        (> 40 мин)» передаёт 2400 и отбрасывает короткие ролики.
+        ``sort`` — порядок выдачи (fresh/published_ts/views/duration/title,
+        по умолчанию свежие по году), ``min_duration`` — порог длительности в
+        секундах: «Без трейлеров (> 40 мин)» передаёт 2400 и отбрасывает
+        короткие ролики, ``kind`` — вид карточки (movie/serial/cartoon/anime,
+        пусто — все виды).
         """
         catalog = cinema_catalog_require()
         query = str(q or "").strip()
@@ -6648,7 +6651,7 @@ def create_app(
         options = cinema_catalog_options()
         try:
             data = await run_blocking(
-                catalog.search, query, name, count, options, order, floor
+                catalog.search, query, name, count, options, order, floor, kind
             )
         except catalog.ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -6663,6 +6666,40 @@ def create_app(
         if isinstance(errors, dict):
             for failed_id in sorted(errors):
                 log(f"кинозал: каталог {failed_id} — «{query}»: {errors[failed_id]}")
+        return JSONResponse({"ok": True, **data})
+
+    @app.get("/api/cinema/catalog/featured")
+    async def api_cinema_catalog_featured(
+        mode: str = "",
+        decade: str = "",
+        genre: str = "",
+        kind: str = "",
+    ) -> JSONResponse:
+        """Витрина онлайн-каталога: популярное и новинки с фильтрами.
+
+        ``mode`` — popular (популярное по рейтингу) или new (новинки по году),
+        ``decade`` — десятилетие (1980/1990/2000/2010/2020), ``genre`` — жанр
+        строчными («комедия»), ``kind`` — вид карточки (movie/serial/cartoon/
+        anime). Витрину отдаёт Kodik; выключенный источник — пустой список и
+        причина в ``errors`` (окно каталога остаётся рабочим).
+        """
+        catalog = cinema_catalog_require()
+        options = cinema_catalog_options()
+        try:
+            data = await run_blocking(
+                catalog.featured, mode, decade, genre, kind, 0, options
+            )
+        except catalog.ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log(f"кинозал: витрина каталога не удалась: {exc!r}")
+            raise HTTPException(
+                status_code=502, detail=f"Каталог недоступен: {exc}"
+            ) from exc
+        errors = data.get("errors") if isinstance(data, dict) else None
+        if isinstance(errors, dict):
+            for failed_id in sorted(errors):
+                log(f"кинозал: витрина {failed_id} — {errors[failed_id]}")
         return JSONResponse({"ok": True, **data})
 
     @app.post("/api/cinema/catalog/play")

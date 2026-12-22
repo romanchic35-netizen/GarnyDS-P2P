@@ -957,14 +957,46 @@
                     <div class="cinema-history-list" id="cinema-watch-history"></div>
                   </div>
                 </div>
+                <div class="cinema-catalog-modes" id="cinema-catalog-modes" hidden></div>
+                <div class="cinema-catalog-kinds" id="cinema-catalog-kinds" hidden></div>
                 <div class="cinema-catalog-chips" id="cinema-catalog-chips"></div>
                 <div class="cinema-catalog-controls" id="cinema-catalog-controls">
-                  <label class="cinema-catalog-sort">
+                  <label class="cinema-catalog-sort cinema-catalog-year" id="cinema-catalog-year-wrap" hidden>
+                    <span class="cinema-catalog-sort-label">Год</span>
+                    <select id="cinema-catalog-year" class="input" title="Годы выпуска в витрине">
+                      <option value="">Все годы</option>
+                      <option value="2020">2020-е</option>
+                      <option value="2010">2010-е</option>
+                      <option value="2000">2000-е</option>
+                      <option value="1990">90-е</option>
+                      <option value="1980">80-е</option>
+                    </select>
+                  </label>
+                  <label class="cinema-catalog-sort cinema-catalog-genre" id="cinema-catalog-genre-wrap" hidden>
+                    <span class="cinema-catalog-sort-label">Жанр</span>
+                    <select id="cinema-catalog-genre" class="input" title="Жанр в витрине">
+                      <option value="">Все жанры</option>
+                      <option value="боевик">Боевик</option>
+                      <option value="комедия">Комедия</option>
+                      <option value="драма">Драма</option>
+                      <option value="фэнтези">Фэнтези</option>
+                      <option value="фантастика">Фантастика</option>
+                      <option value="триллер">Триллер</option>
+                      <option value="ужасы">Ужасы</option>
+                      <option value="приключения">Приключения</option>
+                      <option value="детектив">Детектив</option>
+                      <option value="мелодрама">Мелодрама</option>
+                      <option value="мультфильм">Мультфильм</option>
+                      <option value="аниме">Аниме</option>
+                    </select>
+                  </label>
+                  <label class="cinema-catalog-sort cinema-catalog-order" id="cinema-catalog-sort-wrap">
                     <span class="cinema-catalog-sort-label">Сортировка</span>
                     <select id="cinema-catalog-sort" class="input" title="Порядок фильмов в выдаче">
                       <option value="fresh">Сначала свежие</option>
-                      <option value="views">Сначала популярные</option>
-                      <option value="rating">Сначала с высоким рейтингом</option>
+                      <option value="published_ts">По дате заливки на сайт</option>
+                      <option value="views">По просмотрам на сайте</option>
+                      <option value="duration">По длительности</option>
                       <option value="title">По названию</option>
                     </select>
                   </label>

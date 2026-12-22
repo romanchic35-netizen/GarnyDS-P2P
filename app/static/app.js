@@ -227,8 +227,15 @@
     cinemaCatalogSearchBtn: $("cinema-catalog-search-btn"),
     cinemaCatalogCloseBtn: $("cinema-catalog-close-btn"),
     cinemaCatalogChips: $("cinema-catalog-chips"),
+    cinemaCatalogModes: $("cinema-catalog-modes"),
+    cinemaCatalogKinds: $("cinema-catalog-kinds"),
     cinemaCatalogControls: $("cinema-catalog-controls"),
     cinemaCatalogSort: $("cinema-catalog-sort"),
+    cinemaCatalogSortWrap: $("cinema-catalog-sort-wrap"),
+    cinemaCatalogYear: $("cinema-catalog-year"),
+    cinemaCatalogYearWrap: $("cinema-catalog-year-wrap"),
+    cinemaCatalogGenre: $("cinema-catalog-genre"),
+    cinemaCatalogGenreWrap: $("cinema-catalog-genre-wrap"),
     cinemaCatalogNoTrailers: $("cinema-catalog-no-trailers"),
     cinemaCatalogStatus: $("cinema-catalog-status"),
     cinemaCatalogGrid: $("cinema-catalog-grid"),
@@ -573,10 +580,27 @@
     // Момент последней записи места просмотра: timeupdate не чаще раза в 5 с.
     cinemaProgressAt: 0,
     cinemaCatalogSource: "",
-    // Порядок выдачи каталога: fresh (сначала свежие), views, rating, title.
+    // Порядок выдачи каталога: fresh (сначала свежие), published_ts (по дате
+    // заливки на сайт), views (по просмотрам на сайте), duration, title.
     cinemaCatalogSort: "fresh",
     // Фильтр «Без трейлеров (> 40 мин)»: скрывает трейлеры и короткие ролики.
     cinemaCatalogNoTrailers: false,
+    // Витрина Kodik: показывается при пустом поле поиска. mode — popular
+    // (популярное) или new (новинки), decade — десятилетие («1990»…), genre —
+    // жанр строчными («комедия»), kind — вид карточки (movie/serial/…).
+    cinemaCatalogFeatured: false,
+    cinemaCatalogMode: "popular",
+    cinemaCatalogDecade: "",
+    cinemaCatalogGenre: "",
+    cinemaCatalogKind: "",
+    // Сколько карточек каждого вида нашлось в поиске (ответ сервера):
+    // по ним строка чипов показывает только встретившиеся виды.
+    cinemaCatalogKindCounts: {},
+    // Строка статуса на время поиска: «Ищу по всем источникам: …».
+    cinemaCatalogNotice: "",
+    // Номер последнего запроса каталога: поздний ответ витрины не должен
+    // перетирать поиск, начатый позже, и наоборот.
+    cinemaCatalogTicket: 0,
     cinemaCatalogQuery: "",
     cinemaCatalogItems: [],
     cinemaCatalogSources: [],
@@ -1359,6 +1383,38 @@
     "Скрыть": "Hide",
     "Скрыть каталог": "Hide the catalog",
     "Все источники": "All sources",
+    "Популярное": "Popular",
+    "Новинки": "New",
+    "Все": "All",
+    "Все годы": "All years",
+    "Все жанры": "All genres",
+    "Год": "Year",
+    "Жанр": "Genre",
+    "Годы выпуска в витрине": "Release years in the showcase",
+    "Жанр в витрине": "Genre in the showcase",
+    "2020-е": "2020s",
+    "2010-е": "2010s",
+    "2000-е": "2000s",
+    "90-е": "1990s",
+    "80-е": "1980s",
+    "Фильмы": "Movies",
+    "Сериалы": "Series",
+    "Мультфильмы": "Cartoons",
+    "Мультфильм": "Cartoon",
+    "Аниме": "Anime",
+    "Боевик": "Action",
+    "Комедия": "Comedy",
+    "Драма": "Drama",
+    "Фэнтези": "Fantasy",
+    "Фантастика": "Sci-Fi",
+    "Триллер": "Thriller",
+    "Ужасы": "Horror",
+    "Приключения": "Adventure",
+    "Детектив": "Detective",
+    "Мелодрама": "Melodrama",
+    "Загружаю витрину…": "Loading the showcase…",
+    "Ничего не нашлось: попробуйте другие фильтры.":
+      "Nothing was found: try other filters.",
     "Ищу…": "Searching…",
     "Назад к поиску": "Back to search",
     "Введите название фильма — найдём на Rutube, VK Видео, HDVB и Kodik.":
@@ -1377,9 +1433,15 @@
     "Сортировка": "Sort",
     "Порядок фильмов в выдаче": "The order of titles in the results",
     "Сначала свежие": "Newest first",
-    "Сначала популярные": "Most viewed first",
-    "Сначала с высоким рейтингом": "Highest rated first",
+    "По дате заливки на сайт": "By upload date on the site",
+    "По просмотрам на сайте": "By views on the site",
+    "По длительности": "By duration",
     "По названию": "By title",
+    "Дубляж": "Dubbed",
+    "Многоголосый": "Multi-voice",
+    "Двухголосый": "Two-voice",
+    "Одноголосый": "Single-voice",
+    "Оригинал": "Original",
     "Без трейлеров (> 40 мин)": "No trailers (> 40 min)",
     "Скрыть трейлеры и короткие ролики — останутся фильмы и серии длиннее 40 минут":
       "Hide trailers and short clips — only movies and episodes longer than 40 minutes remain",
@@ -2181,6 +2243,9 @@
     [/^Не удалось открыть файл: (.+)$/, "Could not open the file: $1"],
     [/^Не удалось загрузить видео: (.+)$/, "Could not load the video: $1"],
     [/^Найдено фильмов: (\d+)$/, "Movies found: $1"],
+    [/^Витрина Kodik: (\d+)$/, "Kodik showcase: $1"],
+    [/^Витрина недоступна: (.+)$/, "The showcase is unavailable: $1"],
+    [/^Ищу по всем источникам: (.+)$/, "Searching all sources: $1"],
     [/^Каталог недоступен: (.+)$/, "The catalog is unavailable: $1"],
     [/^Готовлю поток: «(.+)»…$/, "Preparing the stream: “$1”…"],
     [/^Не удалось включить фильм: (.+)$/, "Could not start the movie: $1"],
@@ -2226,6 +2291,11 @@
     [/^Плейлист · (\d+) серий$/, "Playlist · $1 episodes"],
     [/^Плейлист · (\d+) серии$/, "Playlist · $1 episodes"],
     [/^Плейлист · (\d+) серия$/, "Playlist · $1 episode"],
+    // Факты карточки каталога: дата заливки на сайт и просмотры на сайте.
+    [/^залито (\d{2}\.\d{2}\.\d{4})$/, "uploaded $1"],
+    [/^(\d+) просм\.$/, "$1 views"],
+    [/^(.+) тыс\. просм\.$/, "$1 K views"],
+    [/^(.+) млн просм\.$/, "$1 M views"],
     [/^Готовлю поток: «(.+)»…$/, "Preparing the stream: “$1”…"],
     [/^Фильм включён: «(.+)»$/, "Movie started: “$1”"],
     [/^Не удалось включить фильм: (.+)$/, "Could not start the movie: $1"],
@@ -12242,21 +12312,42 @@
   // --- Метаданные карточки каталога: вид, длительность, дата, просмотры --- //
   // Строки собираются из того, что отдал источник: если поля нет, подпись
   // просто не показывается (HDVB и Kodik не отдают дату и просмотры).
+  // Виды карточки каталога: фильм, сериал, мультфильм и аниме.
+  const CINEMA_KIND_IDS = ["movie", "serial", "cartoon", "anime"];
+  const CINEMA_KIND_TITLES = {
+    movie: "Фильм",
+    serial: "Сериал",
+    cartoon: "Мультфильм",
+    anime: "Аниме",
+  };
+  // Чипы видов в каталоге: «Все» показывает все виды.
+  const CINEMA_KIND_CHIPS = [
+    { id: "", title: "Все" },
+    { id: "movie", title: "Фильмы" },
+    { id: "serial", title: "Сериалы" },
+    { id: "cartoon", title: "Мультфильмы" },
+    { id: "anime", title: "Аниме" },
+  ];
+  // Режимы витрины Kodik: популярное по рейтингу и новинки по году.
+  const CINEMA_MODE_CHIPS = [
+    { id: "popular", title: "Популярное" },
+    { id: "new", title: "Новинки" },
+  ];
+
   function cinemaKindOf(item) {
-    return String((item && item.kind) || "").trim().toLowerCase() === "serial"
-      ? "serial"
-      : "movie";
+    const raw = String((item && item.kind) || "").trim().toLowerCase();
+    return CINEMA_KIND_IDS.indexOf(raw) >= 0 ? raw : "movie";
   }
 
   function cinemaKindLabel(item) {
-    return t(cinemaKindOf(item) === "serial" ? "Сериал" : "Фильм");
+    const kind = cinemaKindOf(item);
+    return t(CINEMA_KIND_TITLES[kind] || "Фильм");
   }
 
   function cinemaCardKindBadge(item) {
     const kind = cinemaKindOf(item);
     const badge = document.createElement("span");
-    badge.className =
-      "cinema-card-kind" + (kind === "serial" ? " is-serial" : " is-movie");
+    badge.className = "cinema-card-kind is-" + kind;
     badge.textContent = cinemaKindLabel(item);
     return badge;
   }
@@ -12359,8 +12450,75 @@
     return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
   }
 
+  // Дата заливки на сайт для карточки: «залито 04.10.2024».
+  // Готовая русская строка прогоняется через t(): на английском её меняет
+  // правило EN_RULES («uploaded 04.10.2024»).
+  function cinemaHumanUploadDate(ts) {
+    const date = cinemaHumanDate(ts);
+    return date ? t(`залито ${date}`) : "";
+  }
+
+  // Просмотры на сайте коротко, для карточки: 1 250 000 → «1,3 млн просм.»,
+  // 12 500 → «13 тыс. просм.», 450 → «450 просм.». Полная подпись
+  // («1,3 млн просмотров») остаётся в панели деталей.
+  function cinemaHumanViewsShort(views) {
+    const total = Math.max(0, Math.round(Number(views) || 0));
+    if (!total) {
+      return "";
+    }
+    if (total >= 1000000) {
+      const value = (total / 1000000).toFixed(1).replace(".", ",").replace(",0", "");
+      return t(`${value} млн просм.`);
+    }
+    if (total >= 1000) {
+      return t(`${Math.round(total / 1000)} тыс. просм.`);
+    }
+    return t(`${total} просм.`);
+  }
+
+  // Озвучка бейджем карточки: «Дубляж» → «Dubbed» (EN_TEXT), студии
+  // («LostFilm», «AniLibria», «RHS») остаются как есть.
+  function cinemaVoiceBadge(item) {
+    const voice = String((item && item.voice) || "").trim();
+    if (!voice) {
+      return null;
+    }
+    const badge = document.createElement("span");
+    badge.className = "cinema-card-voice";
+    badge.textContent = t(voice);
+    badge.title = `${t("Озвучка")}: ${badge.textContent}`;
+    return badge;
+  }
+
   // Панель сортировки и фильтра: значения из state — в элементы окна.
+  // В витрине вместо сортировки и фильтра трейлеров видны выборы года и
+  // жанра, а чипы источников скрываются: витрину отдаёт только Kodik.
   function cinemaCatalogSyncControls() {
+    const showcase = Boolean(state.cinemaCatalogFeatured);
+    if (ui.cinemaCatalogWindow) {
+      ui.cinemaCatalogWindow.classList.toggle("is-featured", showcase);
+    }
+    if (ui.cinemaCatalogSortWrap) {
+      ui.cinemaCatalogSortWrap.hidden = showcase;
+    }
+    if (ui.cinemaCatalogNoTrailers) {
+      ui.cinemaCatalogNoTrailers.hidden = showcase;
+    }
+    if (ui.cinemaCatalogYearWrap) {
+      ui.cinemaCatalogYearWrap.hidden = !showcase;
+    }
+    if (ui.cinemaCatalogGenreWrap) {
+      ui.cinemaCatalogGenreWrap.hidden = !showcase;
+    }
+    if (ui.cinemaCatalogChips) {
+      ui.cinemaCatalogChips.hidden = showcase;
+    }
+    if (ui.cinemaCatalogYear) {
+      ui.cinemaCatalogYear.value = String(state.cinemaCatalogDecade || "");
+    }
+    if (ui.cinemaCatalogGenre) {
+      ui.cinemaCatalogGenre.value = String(state.cinemaCatalogGenre || "");
+    }
     if (ui.cinemaCatalogSort) {
       ui.cinemaCatalogSort.value = String(state.cinemaCatalogSort || "fresh");
     }
@@ -12396,6 +12554,87 @@
         state.cinemaCatalogSource = String(row.id || "");
         cinemaCatalogRenderChips();
         if (state.cinemaCatalogQuery) {
+          cinemaCatalogSearch();
+        }
+      });
+      wrap.appendChild(chip);
+    });
+  }
+
+  // Чипы витрины: «Популярное» и «Новинки». Видны только при пустом поле
+  // поиска — в поиске порядок задаёт панель сортировки.
+  function cinemaCatalogRenderModes() {
+    const wrap = ui.cinemaCatalogModes;
+    if (!wrap) {
+      return;
+    }
+    wrap.textContent = "";
+    wrap.hidden = !state.cinemaCatalogFeatured;
+    if (!state.cinemaCatalogFeatured) {
+      return;
+    }
+    CINEMA_MODE_CHIPS.forEach((row) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "cinema-chip cinema-mode-chip";
+      chip.dataset.mode = String(row.id);
+      chip.textContent = t(String(row.title));
+      if (String(row.id) === String(state.cinemaCatalogMode || "popular")) {
+        chip.classList.add("is-active");
+      }
+      chip.addEventListener("click", () => {
+        if (String(state.cinemaCatalogMode || "") === String(row.id)) {
+          return;
+        }
+        state.cinemaCatalogMode = String(row.id);
+        cinemaCatalogRenderModes();
+        cinemaCatalogLoadFeatured();
+      });
+      wrap.appendChild(chip);
+    });
+  }
+
+  // Чипы видов: в витрине — все четыре вида, в поиске — только те, что
+  // встретились в выдаче (один вид — строку прячем совсем).
+  function cinemaCatalogKindRows() {
+    if (state.cinemaCatalogFeatured) {
+      return CINEMA_KIND_CHIPS.slice();
+    }
+    const counts = state.cinemaCatalogKindCounts || {};
+    const active = String(state.cinemaCatalogKind || "");
+    const present = CINEMA_KIND_CHIPS.filter(
+      (row) =>
+        row.id && (Number(counts[row.id]) > 0 || String(row.id) === active)
+    );
+    if (!active && present.length <= 1) {
+      return [];
+    }
+    return [{ id: "", title: "Все" }].concat(present);
+  }
+
+  function cinemaCatalogRenderKinds() {
+    const wrap = ui.cinemaCatalogKinds;
+    if (!wrap) {
+      return;
+    }
+    wrap.textContent = "";
+    const rows = cinemaCatalogKindRows();
+    wrap.hidden = !rows.length;
+    rows.forEach((row) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "cinema-chip cinema-kind-chip";
+      chip.dataset.kind = String(row.id || "");
+      chip.textContent = t(String(row.title || "Все"));
+      if (String(row.id || "") === String(state.cinemaCatalogKind || "")) {
+        chip.classList.add("is-active");
+      }
+      chip.addEventListener("click", () => {
+        state.cinemaCatalogKind = String(row.id || "");
+        cinemaCatalogRenderKinds();
+        if (state.cinemaCatalogFeatured) {
+          cinemaCatalogLoadFeatured();
+        } else if (state.cinemaCatalogQuery) {
           cinemaCatalogSearch();
         }
       });
@@ -12448,9 +12687,19 @@
     if (ui.cinemaCatalogStatus) {
       let text = "";
       if (state.cinemaCatalogLoading) {
-        text = t("Ищу…");
+        if (state.cinemaCatalogNotice) {
+          text = t(`Ищу по всем источникам: ${state.cinemaCatalogNotice}`);
+        } else {
+          text = t(state.cinemaCatalogFeatured ? "Загружаю витрину…" : "Ищу…");
+        }
       } else if (state.cinemaCatalogError) {
         text = t(state.cinemaCatalogError);
+      } else if (state.cinemaCatalogFeatured) {
+        if (!(state.cinemaCatalogItems || []).length) {
+          text = t("Ничего не нашлось: попробуйте другие фильтры.");
+        } else {
+          text = t(`Витрина Kodik: ${state.cinemaCatalogItems.length}`);
+        }
       } else if (!state.cinemaCatalogQuery) {
         text = t("Введите название фильма — поиск идёт по всем источникам.");
       } else if (!(state.cinemaCatalogItems || []).length) {
@@ -12511,8 +12760,23 @@
         metaRow.textContent = meta.join(" · ");
         info.appendChild(metaRow);
       }
-      // Нижняя строка: «Фильм»/«Сериал», «Плейлист · N серий» и название
-      // источника — по ним видно, что это за тайтл и откуда он.
+      // Факты карточки: когда ролик залит на сайт и сколько у него просмотров.
+      // Источники, которые этих полей не отдают (HDVB, Kodik), строку не
+      // показывают — карточка остаётся прежней.
+      const facts = [
+        cinemaHumanUploadDate(item.published_ts),
+        cinemaHumanViewsShort(item.views),
+      ]
+        .map((value) => String(value || "").trim())
+        .filter(Boolean);
+      if (facts.length) {
+        const factsRow = document.createElement("span");
+        factsRow.className = "cinema-card-facts";
+        factsRow.textContent = facts.join(" · ");
+        info.appendChild(factsRow);
+      }
+      // Нижняя строка: «Фильм»/«Сериал», «Плейлист · N серий», озвучка и
+      // название источника — по ним видно, что это за тайтл и откуда он.
       const tags = document.createElement("span");
       tags.className = "cinema-card-tags";
       tags.appendChild(cinemaCardKindBadge(item));
@@ -12523,6 +12787,10 @@
         playlist.textContent = playlistLabel;
         tags.appendChild(playlist);
       }
+      const voiceBadge = cinemaVoiceBadge(item);
+      if (voiceBadge) {
+        tags.appendChild(voiceBadge);
+      }
       const badge = document.createElement("span");
       badge.className = "cinema-card-badge";
       badge.textContent = cinemaSourceTitle(item.source);
@@ -12531,8 +12799,15 @@
       // Описание в карточке не показываем: оно раскрывается в панели деталей,
       // чтобы в выдаче помещалось больше фильмов.
       card.appendChild(info);
+      // Карточка витрины открывает поиск по всем источникам: у Kodik в
+      // витрине только афиша, а поток ищется обычным поиском. Карточка
+      // выдачи открывает детали фильма, как и раньше.
       card.addEventListener("click", () => {
-        cinemaCatalogStart(item);
+        if (state.cinemaCatalogFeatured) {
+          cinemaCatalogShowcasePick(item);
+        } else {
+          cinemaCatalogStart(item);
+        }
       });
       grid.appendChild(card);
     });
@@ -12544,6 +12819,10 @@
     const query = String(
       opts.query !== undefined ? opts.query : input ? input.value : ""
     ).trim();
+    // Пустое поле поиска — витрина: популярное и новинки Kodik по фильтрам.
+    if (!query) {
+      return cinemaCatalogLoadFeatured();
+    }
     if (query.length < 2) {
       showToast("Введите название фильма (минимум 2 буквы)");
       if (input) {
@@ -12551,9 +12830,15 @@
       }
       return [];
     }
+    const ticket = (state.cinemaCatalogTicket =
+      (state.cinemaCatalogTicket || 0) + 1);
     state.cinemaCatalogQuery = query;
+    state.cinemaCatalogFeatured = false;
     state.cinemaCatalogLoading = true;
     state.cinemaCatalogError = "";
+    state.cinemaCatalogNotice = String(opts.notice || "");
+    cinemaCatalogSyncControls();
+    cinemaCatalogRenderModes();
     cinemaCatalogRender();
     try {
       const params = new URLSearchParams({
@@ -12561,6 +12846,10 @@
         source: state.cinemaCatalogSource || "",
         sort: String(state.cinemaCatalogSort || "fresh"),
       });
+      // Вид карточки: «Все» — параметр не передаётся.
+      if (state.cinemaCatalogKind) {
+        params.set("kind", String(state.cinemaCatalogKind));
+      }
       // «Без трейлеров (> 40 мин)»: порог длительности считает сервер.
       if (state.cinemaCatalogNoTrailers) {
         params.set("min_duration", "2400");
@@ -12570,6 +12859,10 @@
       if (!response.ok || !payload) {
         throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
       }
+      if (ticket !== state.cinemaCatalogTicket) {
+        // Пока шёл поиск, пользователь уже открыл витрину — ответ устарел.
+        return state.cinemaCatalogItems;
+      }
       // Плейлисты — первыми, остальные карточки в порядке выбранной
       // сортировки (её уже применил сервер).
       state.cinemaCatalogItems = cinemaCatalogOrdered(
@@ -12577,17 +12870,87 @@
       );
       state.cinemaCatalogErrors =
         payload.errors && typeof payload.errors === "object" ? payload.errors : {};
+      state.cinemaCatalogKindCounts =
+        payload.kinds && typeof payload.kinds === "object" ? payload.kinds : {};
     } catch (error) {
+      if (ticket !== state.cinemaCatalogTicket) {
+        return state.cinemaCatalogItems;
+      }
       state.cinemaCatalogItems = [];
       state.cinemaCatalogErrors = {};
+      state.cinemaCatalogKindCounts = {};
       state.cinemaCatalogError = `Каталог недоступен: ${(error && error.message) || "ошибка"}`;
     }
     state.cinemaCatalogLoading = false;
+    state.cinemaCatalogNotice = "";
     if (!state.cinemaCatalogError) {
       cinemaSearchHistoryRemember(query);
     }
+    cinemaCatalogSyncControls();
+    cinemaCatalogRenderKinds();
     cinemaCatalogRender();
     return state.cinemaCatalogItems;
+  }
+
+  // Витрина каталога: популярное и новинки Kodik при пустом поле поиска.
+  // Фильтры — режим, десятилетие, жанр и вид; ответ кэширует сервер.
+  async function cinemaCatalogLoadFeatured() {
+    const ticket = (state.cinemaCatalogTicket =
+      (state.cinemaCatalogTicket || 0) + 1);
+    state.cinemaCatalogQuery = "";
+    state.cinemaCatalogFeatured = true;
+    state.cinemaCatalogLoading = true;
+    state.cinemaCatalogError = "";
+    state.cinemaCatalogNotice = "";
+    cinemaCatalogSyncControls();
+    cinemaCatalogRenderModes();
+    cinemaCatalogRenderKinds();
+    cinemaCatalogRender();
+    try {
+      const params = new URLSearchParams({
+        mode: String(state.cinemaCatalogMode || "popular"),
+        decade: String(state.cinemaCatalogDecade || ""),
+        genre: String(state.cinemaCatalogGenre || ""),
+        kind: String(state.cinemaCatalogKind || ""),
+      });
+      const response = await fetch(
+        `/api/cinema/catalog/featured?${params.toString()}`
+      );
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload) {
+        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
+      }
+      if (ticket !== state.cinemaCatalogTicket) {
+        // Пока грузилась витрина, пользователь уже начал поиск — ответ устарел.
+        return state.cinemaCatalogItems;
+      }
+      state.cinemaCatalogItems = Array.isArray(payload.items) ? payload.items : [];
+      state.cinemaCatalogErrors =
+        payload.errors && typeof payload.errors === "object" ? payload.errors : {};
+    } catch (error) {
+      if (ticket !== state.cinemaCatalogTicket) {
+        return state.cinemaCatalogItems;
+      }
+      state.cinemaCatalogItems = [];
+      state.cinemaCatalogErrors = {};
+      state.cinemaCatalogError = `Витрина недоступна: ${(error && error.message) || "ошибка"}`;
+    }
+    state.cinemaCatalogLoading = false;
+    cinemaCatalogRender();
+    return state.cinemaCatalogItems;
+  }
+
+  // Клик по карточке витрины: название подставляется в поле поиска и ищется
+  // по всем источникам — там найдутся озвучки, серии и поток.
+  function cinemaCatalogShowcasePick(item) {
+    const title = cinemaCleanTitle(item && item.title);
+    if (!title) {
+      return [];
+    }
+    if (ui.cinemaCatalogInput) {
+      ui.cinemaCatalogInput.value = title;
+    }
+    return cinemaCatalogSearch({ query: title, notice: title });
   }
 
   // Варианты просмотра: источники отдают плоский список
@@ -12864,11 +13227,12 @@
         .filter(Boolean);
       ui.cinemaDetailsMeta.textContent = meta.join(" · ");
     }
-    // Бейдж вида: «Фильм» или «Сериал» — сразу видно, что откроется.
+    // Бейдж вида: «Фильм», «Сериал», «Мультфильм» или «Аниме» — сразу видно,
+    // что откроется. Класс вида — is-movie/is-serial/is-cartoon/is-anime.
     if (ui.cinemaDetailsKind) {
       const kind = cinemaKindOf(item);
       ui.cinemaDetailsKind.textContent = cinemaKindLabel(item);
-      ui.cinemaDetailsKind.classList.toggle("is-serial", kind === "serial");
+      ui.cinemaDetailsKind.className = "cinema-details-kind is-" + kind;
       ui.cinemaDetailsKind.hidden = false;
     }
     // Факты карточки: год, дата публикации, длительность, просмотры и озвучка.
@@ -13372,11 +13736,20 @@
     }
     cinemaCatalogSyncControls();
     cinemaCatalogRenderChips();
+    cinemaCatalogRenderModes();
+    cinemaCatalogRenderKinds();
     cinemaCatalogRender();
     cinemaResumeRender();
     cinemaVariantsRender();
     if (ui.cinemaCatalogInput) {
       ui.cinemaCatalogInput.focus();
+    }
+    // Пустое поле поиска — показываем витрину: популярное и новинки Kodik.
+    const typed = String(
+      ui.cinemaCatalogInput ? ui.cinemaCatalogInput.value : ""
+    ).trim();
+    if (!typed && !state.cinemaCatalogQuery) {
+      await cinemaCatalogLoadFeatured();
     }
     return true;
   }
@@ -13519,6 +13892,32 @@
         if (event.key === "Enter") {
           event.preventDefault();
           cinemaCatalogSearch();
+        }
+      });
+      // Очистили поле поиска — возвращаемся к витрине.
+      ui.cinemaCatalogInput.addEventListener("input", () => {
+        const typed = String(ui.cinemaCatalogInput.value || "").trim();
+        if (!typed && state.cinemaCatalogQuery) {
+          cinemaCatalogLoadFeatured();
+        }
+      });
+    }
+    // Витрина: десятилетие и жанр — выбор в списках, запрос сразу новый.
+    if (ui.cinemaCatalogYear) {
+      ui.cinemaCatalogYear.addEventListener("change", () => {
+        state.cinemaCatalogDecade = String(ui.cinemaCatalogYear.value || "");
+        cinemaCatalogSyncControls();
+        if (state.cinemaCatalogFeatured) {
+          cinemaCatalogLoadFeatured();
+        }
+      });
+    }
+    if (ui.cinemaCatalogGenre) {
+      ui.cinemaCatalogGenre.addEventListener("change", () => {
+        state.cinemaCatalogGenre = String(ui.cinemaCatalogGenre.value || "");
+        cinemaCatalogSyncControls();
+        if (state.cinemaCatalogFeatured) {
+          cinemaCatalogLoadFeatured();
         }
       });
     }

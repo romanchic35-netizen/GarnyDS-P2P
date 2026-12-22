@@ -29,9 +29,14 @@ from .common import (
     digits,
     episode_base_title,
     episode_number,
+    kind_note,
     pick_height,
+    playlist_matches,
     playlist_note,
+    playlist_season,
     quality_label,
+    series_kind,
+    unix_ts,
 )
 
 SOURCE_ID = "vk"
@@ -41,11 +46,21 @@ NOTE = "фильмы и сериалы"
 TOKEN_URL = "https://login.vk.com/?act=get_anonym_token"
 SEARCH_URL = "https://api.vkvideo.ru/method/catalog.getVideoSearchWeb2"
 VIDEO_URL = "https://api.vkvideo.ru/method/video.get"
+ALBUMS_URL = "https://api.vkvideo.ru/method/video.getAlbums"
 API_VERSION = "5.264"
 # Сериал на VK — это альбом (плейлист) владельца: берём его ролики, а если
 # альбома нет — ищем по базовому названию и склеиваем серии по номерам.
 EPISODE_LIMIT = 60
 EPISODE_SEARCH_COUNT = 50
+# Сколько роликов просим у поиска VK: одна страница выдачи, а после отсева
+# мусора и сворачивания серий в плейлисты карточек остаётся меньше, чем
+# роликов (каталог показывает до 60 карточек на источник).
+SEARCH_COUNT = 100
+# Альбомы владельца отдаются по 100 за страницу: у больших каналов (у СТС их
+# 479) альбом ищется перебором названий, поэтому страниц листаем не больше
+# пяти — дальше поиск по названию быстрее.
+ALBUM_PAGE_SIZE = 100
+ALBUM_PAGES = 5
 # Плейлист — это две серии и больше: одиночный ролик остаётся обычной карточкой.
 PLAYLIST_MIN = 2
 # Сколько групп-одиночек за поиск проверяем по названию: каждая проверка —
@@ -64,6 +79,13 @@ PAGE_HEADERS = {
 STREAM_HEADERS = {"Referer": "https://vkvideo.ru/", "Origin": "https://vkvideo.ru"}
 # Идентификатор каталога: «owner_id» + «_» + «video_id» (owner бывает < 0).
 ID_RE = re.compile(r"^-?\d{1,20}_\d{1,20}$")
+# Прямая ссылка на плейлист: vkvideo.ru/playlist/<owner>_<album> — так её
+# отдаёт ``share_url`` альбома.
+PLAYLIST_LINK_RE = re.compile(
+    r"^(?:https?://)?(?:m\.)?(?:vkvideo\.ru|vk\.com|vk\.ru)/playlist/"
+    r"(-?\d{1,20})_(\d{1,20})/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
 QUALITY_ORDER = ("mp4_1080", "mp4_720", "mp4_480", "mp4_360", "mp4_240", "mp4_144")
 # Ключи качества в ``files``: ``mp4_1080`` (веб), ``url1080`` (старый API) и
 # ``video_1080`` (приложение). Остальные поля (``hls``, ``dash_*``) — не разрешения.
@@ -74,6 +96,9 @@ _VIDEO_CACHE = TTLCache(ttl=300.0, limit=64)
 # Ряды серий по id ролика: карточка и переключатель серий спрашивают варианты
 # дважды, а поиск серий — это отдельные сетевые запросы.
 _EPISODES_CACHE = TTLCache(ttl=600.0, limit=64)
+# Альбомы владельца (по owner_id): список «id — название» — это до пяти
+# запросов video.getAlbums, а нужен он каждой карточке сериала.
+_ALBUMS_CACHE = TTLCache(ttl=600.0, limit=32)
 # Длительность полного фильма/серии — 40 минут: подсказка для интерфейса,
 # фильтр «Без трейлеров (> 40 мин)» включает сам зритель.
 FULL_DURATION = 2400
@@ -287,22 +312,23 @@ def _video_item(video: Any) -> Optional[Dict[str, Any]]:
         return None
     description = str(video.get("description") or "")
     overview = _vk_overview(description)
-    kind = detect_kind(title, description)
+    kind = detect_kind(title, description, _vk_genre(description))
     return {
         "source": SOURCE_ID,
         "id": f"{owner}_{vid}",
         "title": title,
         "year": _year(title),
-        "note": "VK Видео · " + ("сериал" if kind == "serial" else "фильм"),
+        "note": "VK Видео · " + kind_note(kind),
         "poster": _poster(video),
         "duration": duration,
         "link": str(video.get("share_url") or f"https://vk.com/video{owner}_{vid}"),
         "overview": overview,
         "genre": _vk_genre(description),
         # Метаданные карточки: вид, дата публикации, просмотры и озвучка.
-        # VK отдаёт дату ролика в `date` (unix-время) и счётчик в `views`.
+        # VK отдаёт дату ролика в `date` (unix-время) и счётчик в `views`;
+        # unix_ts понимает и число секунд, и строку с ним.
         "kind": kind,
-        "published_ts": digits(video.get("date"), 0),
+        "published_ts": unix_ts(video.get("date")),
         "views": digits(video.get("views"), 0),
         "voice": detect_voice(title + " " + description),
     }
@@ -407,7 +433,11 @@ def _playlist_items(
         hidden.update(str(row.get("id") or "") for row in rows)
         hidden.update(str(row.get("id") or "") for row in parts)
         card = dict(rep)
-        card["kind"] = "serial"
+        card["kind"] = series_kind(
+            str(rep.get("title") or ""),
+            str(rep.get("overview") or ""),
+            str(rep.get("genre") or ""),
+        )
         card["playlist"] = True
         card["episodes"] = len(parts)
         card["note"] = playlist_note(len(parts))
@@ -438,10 +468,17 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
 
     Серии одного сериала сворачиваются в одну карточку-плейлист: отдельными
     карточками в выдаче остаются только ролики вне плейлиста.
+
+    Вместо названия можно вставить ссылку на плейлист VK
+    (``vkvideo.ru/playlist/<owner>_<album>``): тогда выдача — одна карточка
+    сериала со всеми роликами плейлиста.
     """
+    link = _playlist_link(query)
+    if link:
+        return _playlist_card(link[0], link[1], options)
     items: List[Dict[str, Any]] = []
     seen = set()
-    for video in _search_raw(query, options, 30):
+    for video in _search_raw(query, options, SEARCH_COUNT):
         item = _video_item(video)
         if item is None or item["id"] in seen:
             continue
@@ -450,6 +487,113 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         if len(items) >= limit:
             break
     return _playlist_items(items, options)
+
+
+def _albums(owner: str, options: Dict[str, Any]) -> List[Tuple[int, str]]:
+    """Альбомы (плейлисты) владельца: ``[(id, название)]`` (кэш 10 минут).
+
+    ``video.getAlbums`` отдаёт по :data:`ALBUM_PAGE_SIZE` альбомов за страницу:
+    у больших каналов их сотни, поэтому листаем не больше :data:`ALBUM_PAGES`
+    страниц. Сбой сети — пустой список: сериал тогда собирается поиском.
+    """
+    owner_id = str(owner or "").strip()
+    if not owner_id:
+        return []
+    client_id = str(options.get("vk_client_id") or CLIENT_ID)
+    cache_key = f"{client_id}|{owner_id}"
+    cached = _ALBUMS_CACHE.get(cache_key)
+    if isinstance(cached, list):
+        return cached
+    url = f"{ALBUMS_URL}?v={API_VERSION}&client_id={client_id}"
+    albums: List[Tuple[int, str]] = []
+    for page in range(ALBUM_PAGES):
+        form = urlencode(
+            {
+                "owner_id": owner_id,
+                "count": str(ALBUM_PAGE_SIZE),
+                "offset": str(page * ALBUM_PAGE_SIZE),
+                "extended": "1",
+                "access_token": _TOKENS.token(options),
+            }
+        ).encode("utf-8")
+        try:
+            data = fetch_json(
+                url, data=form, method="POST", headers=PAGE_HEADERS, timeout=20,
+                what="VK Видео",
+            )
+        except ProviderError:
+            break
+        if _api_error(data):
+            break
+        response = data.get("response") if isinstance(data, dict) else None
+        items = response.get("items") if isinstance(response, dict) else None
+        if not isinstance(items, list) or not items:
+            break
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            album = digits(row.get("id"), 0)
+            name = str(row.get("title") or "").strip()
+            if album > 0 and name:
+                albums.append((album, name))
+        total = digits(response.get("count") if isinstance(response, dict) else 0, 0)
+        if len(albums) >= total or len(items) < ALBUM_PAGE_SIZE:
+            break
+    if albums:
+        _ALBUMS_CACHE.put(cache_key, albums)
+    return albums
+
+
+def _playlist_link(query: str) -> Optional[Tuple[str, int]]:
+    """``vkvideo.ru/playlist/<owner>_<album>`` → ``(owner, album)``; иначе ``None``."""
+    match = PLAYLIST_LINK_RE.match(str(query or "").strip())
+    if not match:
+        return None
+    album = digits(match.group(2), 0)
+    if album <= 0:
+        return None
+    return match.group(1), album
+
+
+def _playlist_card(owner: str, album: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Карточка сериала по прямой ссылке ``vkvideo.ru/playlist/<owner>_<album>``.
+
+    Название альбома берётся из списка альбомов владельца, а если альбома там
+    нет — из названия первого ролика. Состав запоминается под id первой серии:
+    карточка и переключатель серий получат весь ряд сразу.
+    """
+    rows = _album_videos(owner, album, options)
+    parts = _album_series(rows, owner)
+    if not parts:
+        raise ProviderError("В плейлисте VK нет видео: ссылка устарела или закрыта")
+    title = ""
+    for ident, name in _albums(owner, options):
+        if ident == album:
+            title = name
+            break
+    first = parts[0]
+    title = title or first["title"]
+    card: Dict[str, Any] = {
+        "source": SOURCE_ID,
+        "id": first["id"],
+        "title": title,
+        "year": _year(title),
+        "note": playlist_note(len(parts)),
+        "poster": _poster(rows[0]) if rows else "",
+        "duration": digits(first.get("duration"), 0),
+        "link": f"https://vkvideo.ru/playlist/{owner}_{album}",
+        "overview": "",
+        "genre": "",
+        "kind": series_kind(title),
+        "published_ts": 0,
+        "views": 0,
+        "voice": "",
+        "playlist": True,
+        "episodes": len(parts),
+        "parts": parts,
+    }
+    _EPISODES_CACHE.put(first["id"], parts)
+    return [card]
 
 
 def _album_videos(
@@ -487,8 +631,10 @@ def _album_videos(
 def _episodes(ident: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Серии сериала VK: альбом владельца, иначе поиск по базовому названию.
 
-    Ряд серий — это ролики с тем же базовым названием и распознанным номером
-    серии, отсортированные по ``(сезон, серия)``. Один ролик — не сериал:
+    Сначала берётся нативный плейлист VK — альбом владельца ролика: он ищется
+    по названию среди альбомов владельца, а его ролики дают весь ряд серий.
+    Если альбома нет или роликов в нём меньше двух — работает старый путь:
+    поиск по базовому названию и склейка по номерам. Один ролик — не сериал:
     ряд короче двух серий не отдаётся.
     """
     cached = _EPISODES_CACHE.get(ident)
@@ -499,16 +645,95 @@ def _episodes(ident: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     base = episode_base_title(title)
     if len(base) < 3:
         return []
-    rows: List[Dict[str, Any]] = []
-    album = digits(video.get("album_id"), 0)
     owner = str(video.get("owner_id") or "").strip()
-    if album > 0 and owner:
-        rows = _album_videos(owner, album, options)
-    if len(rows) < 2:
-        try:
-            rows = _search_raw(base, options, EPISODE_SEARCH_COUNT)
-        except ProviderError:
-            return []
+    found = _album_episodes(owner, title, options)
+    if len(found) < 2:
+        found = _search_episodes(base, options)
+    if len(found) < 2:
+        return []
+    ordered = found[:EPISODE_LIMIT]
+    _EPISODES_CACHE.put(ident, ordered)
+    return ordered
+
+
+def _album_episodes(
+    owner: str, title: str, options: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Серии из альбома владельца ролика (нативный плейлист VK)."""
+    album = _album_for(owner, title, options)
+    if album <= 0:
+        return []
+    return _album_series(_album_videos(owner, album, options), owner)
+
+
+def _album_for(owner: str, title: str, options: Dict[str, Any]) -> int:
+    """Альбом владельца для ролика: ``0`` — подходящего альбома нет.
+
+    ``video.get`` не отдаёт ``album_id`` (а ``video.getAlbumsByVideo`` отвечает
+    ошибкой 10), поэтому альбом ищется по названию среди альбомов владельца
+    ролика; сезон альбома, если он указан, должен совпадать с сезоном ролика.
+    """
+    season = episode_number(title)[0]
+    for album, name in _albums(owner, options):
+        if not playlist_matches(name, title):
+            continue
+        found = playlist_season(name)
+        if found and season and found != season:
+            continue
+        return album
+    return 0
+
+
+def _album_series(rows: List[Dict[str, Any]], owner: str) -> List[Dict[str, Any]]:
+    """Серии альбома VK: ``[{id, season, episode, title, duration}]``.
+
+    Альбом — плейлист владельца: в нём лежат ролики сериала, и берётся весь
+    состав целиком. Номер серии — из названия, а если номер не распознан —
+    порядковым номером ролика в альбоме; порядок серий — по ``(сезон, серия)``.
+    """
+    found: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    position = 0
+    for row in rows:
+        if row.get("live") or row.get("is_ads"):
+            continue
+        name = str(row.get("title") or "").strip()
+        lowered = name.lower()
+        if not name or any(word in lowered for word in SKIP_WORDS):
+            continue
+        row_owner = str(row.get("owner_id") or owner).strip()
+        row_id = str(row.get("id") or "").strip()
+        if not row_owner or not row_id:
+            continue
+        row_ident = f"{row_owner}_{row_id}"
+        if not ID_RE.match(row_ident):
+            continue
+        position += 1
+        season, episode = episode_number(name)
+        if episode <= 0:
+            season, episode = 1, position
+        key = (season or 1, episode)
+        if key in found:
+            continue
+        found[key] = {
+            "id": row_ident,
+            "season": key[0],
+            "episode": key[1],
+            "title": name,
+            "duration": digits(row.get("duration"), 0),
+        }
+    return [found[key] for key in sorted(found)][:EPISODE_LIMIT]
+
+
+def _search_episodes(base: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Запасной путь: серии ищутся по базовому названию и склеиваются по номерам.
+
+    Ролики с тем же базовым названием и распознанным номером серии
+    сортируются по ``(сезон, серия)``; дубли одной серии отбрасываются.
+    """
+    try:
+        rows = _search_raw(base, options, EPISODE_SEARCH_COUNT)
+    except ProviderError:
+        return []
     found: Dict[Tuple[int, int], Dict[str, Any]] = {}
     for row in rows:
         if row.get("live") or row.get("is_ads"):
@@ -539,11 +764,7 @@ def _episodes(ident: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
             "title": name,
             "duration": digits(row.get("duration"), 0),
         }
-    if len(found) < 2:
-        return []
-    ordered = [found[key] for key in sorted(found)][:EPISODE_LIMIT]
-    _EPISODES_CACHE.put(ident, ordered)
-    return ordered
+    return [found[key] for key in sorted(found)]
 
 
 def _episode_qualities(
