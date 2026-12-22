@@ -50,13 +50,6 @@ def ssl_context() -> ssl.SSLContext:
     return _SSL_CONTEXT
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Обработчик, который не идёт по редиректам (нужен для кук авторизации)."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
-        return None
-
-
 def http(
     url: str,
     *,
@@ -65,17 +58,12 @@ def http(
     method: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
     max_bytes: int = MAX_BODY_BYTES,
-    follow: bool = True,
 ) -> Tuple[int, Dict[str, str], bytes]:
     """GET/POST запрос: ``(статус, заголовки, тело)``.
 
     Сетевой сбой (DNS, TLS, таймаут) — это :class:`ProviderError`, а HTTP-коды
     ошибок (403, 404, 500) возвращаются как обычный статус: вызывающий сам
     решает, пробовать ли зеркало или показать ошибку.
-
-    ``follow=False`` отключает переходы по редиректам: так DLE-форумы
-    (iRemux) отдают куки авторизации в ответе 302, а ``urllib`` по умолчанию
-    их проглатывает.
     """
     request = urllib.request.Request(str(url), data=data, method=method)
     request.add_header("User-Agent", CINEMA_UA)
@@ -84,16 +72,9 @@ def http(
         if value is not None and str(value) != "":
             request.add_header(str(name), str(value))
     try:
-        if follow:
-            response = urllib.request.urlopen(
-                request, timeout=timeout, context=ssl_context()
-            )
-        else:
-            opener = urllib.request.build_opener(
-                urllib.request.HTTPSHandler(context=ssl_context()),
-                _NoRedirect(),
-            )
-            response = opener.open(request, timeout=timeout)
+        response = urllib.request.urlopen(
+            request, timeout=timeout, context=ssl_context()
+        )
     except urllib.error.HTTPError as exc:
         body = b""
         try:
@@ -127,8 +108,8 @@ def http(
 def _collect_headers(source: Any) -> Dict[str, str]:
     """Заголовки ответа как словарь; несколько Set-Cookie склеиваются в один.
 
-    ``dict(headers.items())`` теряет все куки, кроме последней, а авторизация
-    DLE-форумов (iRemux) и Rezka отдаёт именно несколько Set-Cookie сразу.
+    ``dict(headers.items())`` теряет все куки, кроме последней, а площадки
+    отдают несколько Set-Cookie сразу.
     """
     if source is None:
         return {}

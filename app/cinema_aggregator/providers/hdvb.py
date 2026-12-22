@@ -30,16 +30,20 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from ..errors import ProviderError
 from ..net import http, text_of
-from .common import TTLCache, hls_streams, pick_height, quality_label
+from .common import (
+    TTLCache,
+    detect_kind,
+    detect_voice,
+    hls_streams,
+    pick_height,
+    quality_label,
+)
 
 SOURCE_ID = "hdvb"
 TITLE = "HDVB"
-NOTE = "фильмы, мультипереводы"
-NEEDS_TOKEN = False
-TOKEN_HINT = ""
-HELP_URL = ""
-GUIDE = ()
-FILMS_ONLY = True
+NOTE = "фильмы и сериалы, мультипереводы"
+# Типы раздела apivb: фильмы и сериалы (остальные — шоу и мусор).
+FILM_TYPES = ("movie", "serial")
 
 API_URL = "https://apivb.com/api/videos.json"
 API_TOKEN = "5e2fe4c70bafd9a7414c4f170ee1b192"
@@ -83,7 +87,7 @@ def _genres(raw: Dict[str, Any]) -> str:
 
 
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Фильмы HDVB по названию: только ``type == movie`` с токеном плеера."""
+    """Фильмы и сериалы HDVB по названию: ``type`` из ``movie``/``serial``."""
     token = str(options.get("hdvb_token") or API_TOKEN)
     url = f"{API_URL}?token={quote(token)}&title={quote(query)}"
     status, _, body = http(url, timeout=15)
@@ -98,7 +102,10 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
     items: List[Dict[str, Any]] = []
     seen = set()
     for raw in data:
-        if not isinstance(raw, dict) or str(raw.get("type") or "") != "movie":
+        if not isinstance(raw, dict):
+            continue
+        item_type = str(raw.get("type") or "").strip().lower()
+        if item_type not in FILM_TYPES:
             continue
         token_value = str(raw.get("token") or "").strip()
         if not TOKEN_RE.match(token_value) or token_value in seen:
@@ -108,6 +115,7 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
             continue
         translator = str(raw.get("translator") or "").strip()
         quality = str(raw.get("quality") or "").strip()
+        kind = "serial" if item_type == "serial" else detect_kind(title)
         note_parts = ["HDVB"]
         if translator:
             note_parts.append(translator)
@@ -128,6 +136,13 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
                 # (cinema_aggregator.overview) уже после сборки каталога.
                 "overview": "",
                 "genre": _genres(raw),
+                # Метаданные карточки: вид и озвучка из перевода площадки.
+                # Дату и просмотры apivb не отдаёт — карточка покажет
+                # только то, что известно (год, озвучка, качество).
+                "kind": kind,
+                "published_ts": 0,
+                "views": 0,
+                "voice": detect_voice(translator) or translator[:40],
             }
         )
         if len(items) >= limit:

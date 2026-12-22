@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -96,18 +97,34 @@ CATALOG_STUB_JS = """(() => {
   window.fetch = (input, init) => {
     const url = String(input && input.url ? input.url : input);
     if (url.indexOf('/api/cinema/catalog/search') >= 0) {
+      window.__cgLastSearch = url;
       return reply({ ok: true, errors: {}, items: [
         { source: 'rutube', id: 'abc123', title: '[18-2] / Кинотест', year: '2024',
           note: 'Rutube · фильм', poster: 'https://st.kp.yandex.net/p.jpg',
           link: 'https://rutube.ru/video/abc123/',
           overview: 'Нео узнаёт, что мир вокруг — симуляция.',
-          genre: 'Фантастика', rating: '8.5' },
+          genre: 'Фантастика', rating: '8.5',
+          kind: 'movie', duration: 5520, published_ts: 1700000000,
+          views: 12500, voice: 'Дубляж' },
         { source: 'hdvb', id: 'e0809274b7f26da3f11813965d873a09',
-          title: 'Второй фильм', year: '2021', note: 'HDVB · Дубляж',
-          poster: '', link: '' }
+          title: 'Второй сериал', year: '2021', note: 'HDVB · Дубляж',
+          poster: '', link: '', kind: 'serial', duration: 0,
+          published_ts: 0, views: 0, voice: 'Дубляж' }
       ] });
     }
     if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
+      if (url.indexOf('source=hdvb') >= 0) {
+        return reply({ ok: true, source: 'hdvb', notice: '', variants: [
+          { pick: 's1e1|1|1|720p', voice: 'Дубляж', season: 1, episode: 1,
+            quality: '720p', kind: 'serial' },
+          { pick: 's1e2|1|2|720p', voice: 'Дубляж', season: 1, episode: 2,
+            quality: '720p', kind: 'serial' },
+          { pick: 's2e1|2|1|720p', voice: 'Дубляж', season: 2, episode: 1,
+            quality: '720p', kind: 'serial' },
+          { pick: 's2e3|2|3|1080p', voice: 'Дубляж', season: 2, episode: 3,
+            quality: '1080p', kind: 'serial' }
+        ] });
+      }
       return reply({ ok: true, source: 'rutube', notice: '', variants: [
         { pick: 'v1|0|0|1080p', voice: 'Дубляж', season: 0, episode: 0,
           quality: '1080p', kind: 'movie' },
@@ -118,6 +135,13 @@ CATALOG_STUB_JS = """(() => {
       ] });
     }
     if (url.indexOf('/api/cinema/catalog/play') >= 0) {
+      const body = String((init && init.body) || '');
+      window.__cgLastPlay = body;
+      if (body.indexOf('"source":"hdvb"') >= 0) {
+        return reply({ ok: true, url: 'https://cdn.example.com/serial.mp4',
+          kind: 'video', provider: 'internet', source: 'hdvb',
+          title: 'Второй сериал' });
+      }
       return reply({ ok: true, url: 'https://cdn.example.com/movie.mp4',
         kind: 'video', provider: 'internet', source: 'rutube',
         title: 'Кинотест' });
@@ -131,7 +155,11 @@ CATALOG_STUB_JS = """(() => {
 async def check_catalog(page: Page) -> None:
     """Онлайн-каталог: окно, поиск, компактные карточки, детали и запуск."""
     opened = await page.eval("window.GarnyDS.cinemaCatalogOpen()")
-    await wait_for(page, "document.querySelectorAll('.cinema-chip').length >= 4", 8.0)
+    await wait_for(
+        page,
+        "document.querySelectorAll('#cinema-catalog-chips .cinema-chip').length >= 4",
+        8.0,
+    )
     state = await page.eval(
         "(() => {"
         " const el = document.getElementById('cinema-catalog');"
@@ -140,8 +168,10 @@ async def check_catalog(page: Page) -> None:
         "   modal: el ? getComputedStyle(el).position : '',"
         "   window: !!document.querySelector('#cinema-catalog .cinema-catalog-window'),"
         "   sources: (window.GarnyDS.state.cinemaCatalogSources || []).length,"
-        "   chips: Array.from(document.querySelectorAll('.cinema-chip'))"
+        "   chips: Array.from("
+        "     document.querySelectorAll('#cinema-catalog-chips .cinema-chip'))"
         "     .map((node) => node.textContent),"
+        "   filters: document.querySelectorAll('#cinema-catalog-controls').length,"
         " };"
         "})()"
     ) or {}
@@ -160,6 +190,7 @@ async def check_catalog(page: Page) -> None:
         and state.get("window") is True
         and int(state.get("sources") or 0) >= 3
         and len(state.get("chips") or []) == int(state.get("sources") or 0) + 1
+        and state.get("filters") == 1
         and "Все источники" in (state.get("chips") or []),
     )
 
@@ -195,6 +226,8 @@ async def check_catalog(page: Page) -> None:
         "   badge: first"
         "     ? ((first.querySelector('.cinema-card-badge') || {}).textContent || '')"
         "     : '',"
+        "   kinds: nodes.map((node) =>"
+        "     ((node.querySelector('.cinema-card-kind') || {}).textContent || '')),"
         "   clean: nodes.every((node) => {"
         "     const t = (node.querySelector('.cinema-card-title') || {}).textContent || '';"
         "     return !t.includes('[18-2]');"
@@ -206,7 +239,7 @@ async def check_catalog(page: Page) -> None:
     ) or {}
     report(
         "поиск по каталогу: карточек=%s, статус=%s, постер=%sx%s, "
-        "карточка=%s, ряд=%s, описание в выдаче=%s"
+        "карточка=%s, ряд=%s, описание в выдаче=%s, виды=%s"
         % (
             cards.get("count"),
             str(cards.get("status") or "")[:60],
@@ -215,12 +248,14 @@ async def check_catalog(page: Page) -> None:
             cards.get("cardHeight"),
             cards.get("row"),
             cards.get("overview"),
+            ",".join(cards.get("kinds") or []),
         ),
         cards.get("count") == 2
         and str(cards.get("status") or "") == "Найдено фильмов: 2"
         and "Кинотест" in (cards.get("titles") or [])
         and bool(cards.get("clean"))
         and str(cards.get("badge") or "") == "Rutube"
+        and cards.get("kinds") == ["Фильм", "Сериал"]
         and "/api/cinema/poster?url=" in str(cards.get("poster") or "")
         and 0 < float(cards.get("posterWidth") or 0) <= 72
         and 0 < float(cards.get("posterHeight") or 0) <= 104
@@ -228,8 +263,70 @@ async def check_catalog(page: Page) -> None:
         and cards.get("row") == "row"
         and cards.get("overview") == 0
         and "Фантастика" in str(cards.get("meta") or "")
-        and "8.5" in str(cards.get("meta") or ""),
+        and "8.5" in str(cards.get("meta") or "")
+        and "1 ч 32 мин" in str(cards.get("meta") or ""),
     )
+
+    # Панель выдачи: сортировка и фильтр «Без трейлеров (> 40 мин)».
+    controls = await page.eval(
+        "(() => {"
+        " const select = document.getElementById('cinema-catalog-sort');"
+        " const filter = document.getElementById('cinema-catalog-no-trailers');"
+        " const wrap = document.getElementById('cinema-catalog-controls');"
+        " const options = select"
+        "   ? Array.from(select.options).map((o) => o.value) : [];"
+        " if (select) {"
+        "   select.value = 'views';"
+        "   select.dispatchEvent(new Event('change', { bubbles: true }));"
+        " }"
+        " if (filter) { filter.click(); }"
+        " return {"
+        "   options: options,"
+        "   sort: String(window.GarnyDS.state.cinemaCatalogSort || ''),"
+        "   filter: Boolean(window.GarnyDS.state.cinemaCatalogNoTrailers),"
+        "   active: Boolean(filter && filter.classList.contains('is-active')),"
+        "   pressed: filter ? String(filter.getAttribute('aria-pressed') || '') : '',"
+        "   label: filter ? filter.textContent.trim() : '',"
+        "   visible: wrap ? getComputedStyle(wrap).display !== 'none' : false,"
+        "   url: String(window.__cgLastSearch || ''),"
+        " };"
+        "})()"
+    ) or {}
+    await asyncio.sleep(0.5)
+    report(
+        "сортировка и фильтр каталога: порядки=%s, выбран=%s, фильтр=%s/%s, "
+        "запрос=%s"
+        % (
+            ",".join(controls.get("options") or []),
+            controls.get("sort"),
+            controls.get("filter"),
+            controls.get("pressed"),
+            str(controls.get("url") or "").split("?")[-1][:90],
+        ),
+        controls.get("options") == ["fresh", "views", "rating", "title"]
+        and controls.get("sort") == "views"
+        and controls.get("filter") is True
+        and controls.get("active") is True
+        and controls.get("pressed") == "true"
+        and "Без трейлеров" in str(controls.get("label") or "")
+        and controls.get("visible") is True
+        and "sort=views" in str(controls.get("url") or "")
+        and "min_duration=2400" in str(controls.get("url") or ""),
+    )
+    # Возвращаем значения по умолчанию: дальше проверки идут с обычным поиском.
+    await page.eval(
+        "(() => {"
+        " const select = document.getElementById('cinema-catalog-sort');"
+        " const filter = document.getElementById('cinema-catalog-no-trailers');"
+        " if (select) {"
+        "   select.value = 'fresh';"
+        "   select.dispatchEvent(new Event('change', { bubbles: true }));"
+        " }"
+        " if (filter && filter.classList.contains('is-active')) { filter.click(); }"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.5)
 
     await page.eval(
         "(() => {"
@@ -296,14 +393,26 @@ async def check_catalog(page: Page) -> None:
         "   play: (document.getElementById('cinema-details-play') || {})"
         "     .textContent.replace(/\\s+/g, ' ').trim(),"
         "   catalogOpen: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        "   kind: ((document.getElementById('cinema-details-kind') || {})"
+        "     .textContent || '').trim(),"
+        "   kindSerial: Boolean("
+        "     document.getElementById('cinema-details-kind')"
+        "     && document.getElementById('cinema-details-kind')"
+        "       .classList.contains('is-serial')),"
+        "   facts: Array.from("
+        "     document.querySelectorAll('#cinema-details-facts .cinema-fact'))"
+        "     .map((node) => (node.textContent || '').trim()),"
+        "   factsHidden: (document.getElementById('cinema-details-facts') || {})"
+        "     .hidden,"
+
         "   provider: (window.GarnyDS.state.cinemaSource || {}).provider || '',"
         " };"
         "})()"
     ) or {}
     report(
         "клик по карточке открывает детали: details=%s, окно=%s, сетка скрыта=%s, "
-        "поиск=%s, чипы=%s, название=%s, постер=%s, мета=%s, синопсис=%s, "
-        "озвучки=%s, качества=%s, кнопка=%s"
+        "поиск=%s, чипы=%s, название=%s, вид=%s, постер=%s, мета=%s, синопсис=%s, "
+        "факты=%s, озвучки=%s, качества=%s, кнопка=%s"
         % (
             details.get("hidden"),
             details.get("isDetails"),
@@ -311,9 +420,11 @@ async def check_catalog(page: Page) -> None:
             details.get("searchDisplay"),
             details.get("chipsDisplay"),
             details.get("title"),
+            details.get("kind"),
             "есть" if details.get("poster") else "нет",
             str(details.get("meta") or "")[:50],
             str(details.get("overview") or "")[:40],
+            " | ".join(str(row) for row in (details.get("facts") or []))[:80],
             ",".join(details.get("voices") or []),
             ",".join(details.get("qualities") or []),
             str(details.get("play") or "")[:40],
@@ -325,6 +436,22 @@ async def check_catalog(page: Page) -> None:
         and details.get("searchDisplay") == "none"
         and details.get("chipsDisplay") == "none"
         and details.get("title") == "Кинотест"
+        and details.get("kind") == "Фильм"
+        and details.get("kindSerial") is False
+        and details.get("factsHidden") is False
+        and any(
+            "Дубляж" in str(row) for row in (details.get("facts") or [])
+        )
+        and any(
+            "1 ч 32 мин" in str(row) for row in (details.get("facts") or [])
+        )
+        and any(
+            "13 тыс. просмотров" in str(row) for row in (details.get("facts") or [])
+        )
+        and any(
+            re.match(r"\d\d\.\d\d\.\d{4}", str(row))
+            for row in (details.get("facts") or [])
+        )
         and "/api/cinema/poster?url=" in str(details.get("poster") or "")
         and details.get("posterHidden") is False
         and "2024" in str(details.get("meta") or "")
@@ -499,6 +626,190 @@ async def check_catalog(page: Page) -> None:
         " && document.getElementById('cinema-catalog').hidden === true"
     )
     report("каталог закрывается", bool(closed))
+
+    # Сериал из выдачи: детали показывают «Сериал», сезон и серии, а кнопка
+    # «Включить для всех» отправляет на сервер выбранную серию.
+    # Фильм уже включён, поэтому клиент считает себя ведущим своего потока:
+    # без этого окно каталога и карточки были бы заблокированы как зрителю.
+    await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " s.peerId = s.peerId || 'host-1';"
+        " s.cinemaLeaderId = s.cinemaLeaderId || s.peerId;"
+        " return true;"
+        "})()"
+    )
+    await page.eval(CATALOG_STUB_JS)
+    await page.eval("window.GarnyDS.cinemaCatalogOpen(); true")
+    await asyncio.sleep(0.4)
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-input').value = 'Кино';"
+        " return window.GarnyDS.cinemaCatalogSearch();"
+        "})()"
+    )
+    await wait_for(
+        page,
+        "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 2",
+        8.0,
+    )
+    await asyncio.sleep(0.3)
+    serial_clicked = await page.eval(
+        "(() => {"
+        " const card = document.querySelector('.cinema-card[data-source=\"hdvb\"]');"
+        " if (!card) { return false; }"
+        " card.click();"
+        " return true;"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    serial = await page.eval(
+        "(() => {"
+        " const options = (id) => Array.from("
+        "   document.querySelectorAll('#' + id + ' option')).map((o) => o.value);"
+        " const shown = (id) => {"
+        "   const wrap = document.getElementById(id);"
+        "   return Boolean(wrap && !wrap.hidden);"
+        " };"
+        " return {"
+        "   kind: ((document.getElementById('cinema-details-kind') || {})"
+        "     .textContent || '').trim(),"
+        "   serial: Boolean(document.getElementById('cinema-details-kind')"
+        "     && document.getElementById('cinema-details-kind')"
+        "       .classList.contains('is-serial')),"
+        "   seasons: options('cinema-details-season'),"
+        "   seasonShown: shown('cinema-details-season-wrap'),"
+        "   episodes: options('cinema-details-episode'),"
+        "   episodeShown: shown('cinema-details-episode-wrap'),"
+        "   title: (document.getElementById('cinema-details-title') || {})"
+        "     .textContent || '',"
+        "   choice: (window.GarnyDS.state.cinemaCatalogPick || {}).choice || {},"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "сериал открывается в деталях: название=%s, вид=%s/%s, сезоны=%s (%s), "
+        "серии=%s (%s), выбор=%s"
+        % (
+            serial.get("title"),
+            serial.get("kind"),
+            serial.get("serial"),
+            ",".join(serial.get("seasons") or []),
+            serial.get("seasonShown"),
+            ",".join(serial.get("episodes") or []),
+            serial.get("episodeShown"),
+            (serial.get("choice") or {}).get("pick"),
+        ),
+        bool(serial_clicked)
+        and serial.get("title") == "Второй сериал"
+        and serial.get("kind") == "Сериал"
+        and serial.get("serial") is True
+        and serial.get("seasons") == ["1", "2"]
+        and serial.get("seasonShown") is True
+        and serial.get("episodes") == ["1", "2"]
+        and serial.get("episodeShown") is True
+        and (serial.get("choice") or {}).get("pick") == "s1e1|1|1|720p",
+    )
+    serial_chosen = await page.eval(
+        "(() => {"
+        " const pick = (id, value) => {"
+        "   const select = document.getElementById(id);"
+        "   if (!select) { return ''; }"
+        "   select.value = value;"
+        "   select.dispatchEvent(new Event('change', { bubbles: true }));"
+        "   return select.value;"
+        " };"
+        " const season = pick('cinema-details-season', '2');"
+        " const episodes = Array.from("
+        "   document.querySelectorAll('#cinema-details-episode option'))"
+        "   .map((o) => o.value);"
+        " const episode = pick('cinema-details-episode', '3');"
+        " const choice = (window.GarnyDS.state.cinemaCatalogPick || {}).choice"
+        "   || {};"
+        " return {"
+        "   season: season,"
+        "   episodes: episodes,"
+        "   episode: episode,"
+        "   pick: choice.pick || '',"
+        "   voice: choice.voice || '',"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "выбор сезона меняет список серий: сезон=%s, серии=%s, выбрана=%s, "
+        "вариант=%s (%s)"
+        % (
+            serial_chosen.get("season"),
+            ",".join(serial_chosen.get("episodes") or []),
+            serial_chosen.get("episode"),
+            serial_chosen.get("pick"),
+            serial_chosen.get("voice"),
+        ),
+        serial_chosen.get("season") == "2"
+        and serial_chosen.get("episodes") == ["1", "3"]
+        and serial_chosen.get("episode") == "3"
+        and serial_chosen.get("pick") == "s2e3|2|3|1080p",
+    )
+    await page.eval(
+        "(() => {"
+        " const button = document.getElementById('cinema-details-play');"
+        " if (!button) { return false; }"
+        " window.__cgLastPlay = '';"
+        " button.click();"
+        " return true;"
+        "})()"
+    )
+    await wait_for(page, "String(window.__cgLastPlay || '').length > 0", 8.0)
+    await asyncio.sleep(0.5)
+    serial_started = await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state.cinemaSource || {};"
+        " return {"
+        "   body: String(window.__cgLastPlay || ''),"
+        "   title: s.title || '',"
+        "   url: s.url || '',"
+        "   kind: s.kind || '',"
+        "   catalogHidden: document.getElementById('cinema-catalog').hidden,"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "«Включить для всех» для сериала отправляет выбранную серию: %s, "
+        "поток=%s, окно каталога скрыто=%s"
+        % (
+            str(serial_started.get("body") or "")[:120],
+            str(serial_started.get("url") or "")[:48],
+            serial_started.get("catalogHidden"),
+        ),
+        '"pick":"s2e3|2|3|1080p"' in str(serial_started.get("body") or "")
+        and '"source":"hdvb"' in str(serial_started.get("body") or "")
+        and serial_started.get("kind") == "video"
+        and serial_started.get("url") == "https://cdn.example.com/serial.mp4"
+        and serial_started.get("catalogHidden") is True,
+    )
+    # Возвращаем историю просмотров к состоянию после фильма: проверка истории
+    # ниже ждёт первым «Кинотест» с озвучкой «Оригинал» и качеством 720p.
+    # Запись появляется только после загрузки потока — ждём её.
+    await wait_for(
+        page,
+        "(window.GarnyDS.state.cinemaWatchHistory || []).some("
+        " (row) => String((row || {}).source || '') === 'hdvb')",
+        20.0,
+    )
+    await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " s.cinemaWatchHistory = (s.cinemaWatchHistory || []).filter("
+        "   (row) => String((row || {}).source || '') !== 'hdvb');"
+        " try {"
+        "   localStorage.setItem('cinema-watch-history',"
+        "     JSON.stringify(s.cinemaWatchHistory));"
+        " } catch (error) {}"
+        " return true;"
+        "})()"
+    )
+
 
 
 async def check_history(page: Page) -> None:

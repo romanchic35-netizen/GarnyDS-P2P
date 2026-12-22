@@ -3,13 +3,13 @@
 ; Компиляция: powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ; Результат:   dist\GarnyDS-<версия>-setup.exe
 ;
-; Версию передаёт скрипт сборки (/DAppVersion=4.4.2) — она берётся из
+; Версию передаёт скрипт сборки (/DAppVersion=4.4.3) — она берётся из
 ; APP_VERSION в app/main.py, чтобы установщик и сборка не разъезжались.
 ; Оформление: палитра логотипа (тёмно-синий + бирюза) и медвежонок из
 ; app/bear_ico.png; картинки рисует tools/make_installer_assets.py.
 
 #ifndef AppVersion
-  #define AppVersion "4.4.2"
+  #define AppVersion "4.4.3"
 #endif
 
 #define AppName "GarnyDS"
@@ -112,10 +112,19 @@ Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; GarnyDS.exe собран с --uac-admin, то есть с манифестом requireAdministrator.
+; Записи [Run] с флагом postinstall по умолчанию запускаются с правами
+; исходного пользователя без повышения (runasoriginaluser), и CreateProcess
+; падал с ошибкой 740 «Запрошенная операция требует повышения» — галочка
+; «Запустить GarnyDS» на последней странице мастера не работала. Флаг
+; shellexec запускает программу через оболочку: она сама показывает запрос UAC
+; по манифесту и стартует GarnyDS с нужными правами. Флаг nowait не нужен:
+; при shellexec установщик программу не ждёт.
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: shellexec postinstall skipifsilent
 ; Автообновление запускает установщик с /SILENT (окно мастера не появляется),
-; поэтому после тихой установки программу запускаем этой записью.
-Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
+; поэтому после тихой установки программу запускаем этой записью. shellexec
+; нужен по той же причине: манифест GarnyDS требует прав администратора.
+Filename: "{app}\{#AppExe}"; Flags: shellexec; Check: WizardSilent
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{#AppExe}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe}"; Flags: uninsdeletekey

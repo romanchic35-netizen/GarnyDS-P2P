@@ -4,9 +4,10 @@
 
 * :mod:`cinema_aggregator.providers.rutube` — Rutube (поиск + HLS);
 * :mod:`cinema_aggregator.providers.vk` — VK Видео (анонимный токен + mp4);
-* :mod:`cinema_aggregator.providers.hdvb` — HDVB через apivb.com (HLS).
+* :mod:`cinema_aggregator.providers.hdvb` — HDVB через apivb.com (HLS);
+* :mod:`cinema_aggregator.providers.kodik` — Kodik через открытый API (HLS).
 
-Все три доступны из России без VPN, не требуют ключей Кинопоиска/TMDB и
+Все четыре доступны из России без VPN, не требуют ключей Кинопоиска/TMDB и
 отдают прямой поток, поэтому «Кинозал» играет фильм у всех участников одним
 ``<video>`` с синхронной паузой и перемоткой.
 
@@ -30,10 +31,11 @@ from . import overview
 from .errors import ProviderError
 from .service import (
     DEFAULT_LIMIT,
+    DEFAULT_SORT,
+    FULL_DURATION,
     POSTER_HOSTS,
     PROVIDERS,
-    device_finish,
-    device_start,
+    SORTS,
     play,
     poster_allowed,
     reset_caches,
@@ -44,11 +46,12 @@ from .service import (
 
 __all__ = [
     "DEFAULT_LIMIT",
+    "DEFAULT_SORT",
+    "FULL_DURATION",
     "POSTER_HOSTS",
     "PROVIDERS",
     "ProviderError",
-    "device_finish",
-    "device_start",
+    "SORTS",
     "overview",
     "play",
     "poster_allowed",

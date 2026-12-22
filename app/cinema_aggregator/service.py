@@ -6,23 +6,24 @@ JSON и заголовки.
 
 Как устроена выдача
 -------------------
-* :func:`sources` — список провайдеров для интерфейса (кто включён и нужен
-  ли личный ключ);
+* :func:`sources` — список провайдеров для интерфейса (кто включён);
 * :func:`search` — опрашивает все включённые провайдеры параллельно, ошибки
   одного не мешают остальным (они возвращаются в ``errors``), результаты
-  сортируются по совпадению с запросом; источники без личного ключа
-  попадают в ``skipped``;
+  сортируются по выбранному порядку (``sort``: «fresh» — сначала свежие,
+  «views» — популярные, «rating» — с высоким рейтингом, «title» — по
+  названию) и фильтруются по длительности (``min_duration``: «Без трейлеров
+  (> 40 мин)» отбрасывает ролики короче порога, если длительность известна);
 * :func:`variants` — озвучки, сезоны, серии и качества выбранного фильма;
 * :func:`play` — прямой поток выбранного варианта + заголовки для прокси;
 * :func:`poster_allowed` — белый список хостов афиш для прокси-загрузки.
 
 Настройки приходят из раздела ``cinema_catalog`` файла config.json:
-``rutube_enabled``/``vk_enabled``/``hdvb_enabled`` (выключить источник),
-``hdvb_host``/``hdvb_hosts`` (зеркала плеера HDVB), ``hdvb_token``,
-``vk_client_id``/``vk_client_secret``/``vk_app_id``, ``wiki_enabled``
-(подтягивать описания фильмов из Википедии) и ``keys`` — личные ключи
-пользователя (``{"filmix": "…", "kinopub": "…"}``). Перезапуск приложения
-не нужен: конфиг читается на каждый запрос.
+``rutube_enabled``/``vk_enabled``/``hdvb_enabled``/``kodik_enabled``
+(выключить источник), ``hdvb_host``/``hdvb_hosts`` (зеркала плеера HDVB),
+``hdvb_token``, ``vk_client_id``/``vk_client_secret``/``vk_app_id``,
+``kodik_api`` (адрес API Kodik) и ``wiki_enabled`` (подтягивать описания
+фильмов из Википедии). Перезапуск приложения не нужен: конфиг читается на
+каждый запрос.
 """
 
 from __future__ import annotations
@@ -37,24 +38,7 @@ from urllib.parse import urlsplit
 
 from . import overview
 from .errors import ProviderError
-from .providers import (
-    alloha,
-    cdnvideohub,
-    filmix,
-    filmixtv,
-    getstv,
-    hdvb,
-    iptvonline,
-    iremux,
-    kinopub,
-    kodik,
-    rezka,
-    rutube,
-    sakhtv,
-    vk,
-    vokino,
-)
-from .providers.common import key_of
+from .providers import hdvb, kodik, rutube, vk
 
 MAX_QUERY = 120
 DEFAULT_LIMIT = 12
@@ -63,26 +47,20 @@ SEARCH_TTL = 600.0
 PLAY_TTL = 600.0
 VARIANTS_TTL = 600.0
 CACHE_LIMIT = 64
-# Сколько источников опрашиваем одновременно: 15 площадок по очереди — это
-# минута ожидания, а параллельно — 8-10 секунд.
-SEARCH_WORKERS = 8
+# Сколько источников опрашиваем одновременно: 4 площадки по очереди — это
+# десяток секунд ожидания, а параллельно — 3-5 секунд.
+SEARCH_WORKERS = 4
+# Порядок выдачи каталога: свежие (по умолчанию), популярные, рейтинг, название.
+SORTS = ("fresh", "views", "rating", "title")
+DEFAULT_SORT = "fresh"
+# Порог фильтра «Без трейлеров (> 40 мин)»: трейлеры и ролики короче отсекаются.
+FULL_DURATION = 2400
 
 PROVIDERS = (
     rutube,
     vk,
     hdvb,
-    filmix,
     kodik,
-    cdnvideohub,
-    rezka,
-    kinopub,
-    filmixtv,
-    vokino,
-    getstv,
-    sakhtv,
-    iremux,
-    iptvonline,
-    alloha,
 )
 _BY_ID = {provider.SOURCE_ID: provider for provider in PROVIDERS}
 
@@ -96,20 +74,8 @@ POSTER_HOSTS = (
     "vkuser.net",
     "vk.com",
     "vkvideo.ru",
-    "filmix.my",
-    "filmixapp.cyou",
-    "filmixapp.vip",
-    "filmixapp.me",
-    "fxapp.biz",
-    "filmix.tv",
-    "rezka.ag",
-    "kino.pub",
-    "getstv.com",
-    "sakh.tv",
     "kodik.biz",
     "kodikplayer.com",
-    "alloha.tv",
-    "megaoblako.com",
     "kinopoisk.ru",
     "tmdb.org",
     "image.tmdb.org",
@@ -128,28 +94,12 @@ def normalize_query(query: str) -> str:
     return " ".join(text.split())[:MAX_QUERY]
 
 
-def _cache_tag(cfg: Dict[str, Any]) -> str:
-    """Часть ключа кэша: при смене набора ключей старые ответы не годятся."""
-    keys = cfg.get("keys")
-    if isinstance(keys, dict) and keys:
-        return ",".join(sorted(str(name) for name in keys))
-    return ""
-
-
-def source_ready(provider: Any, options: Any) -> bool:
-    """Можно ли опрашивать источник: ключ не нужен или он уже введён."""
-    if not getattr(provider, "NEEDS_TOKEN", False):
-        return True
-    return bool(key_of(options, provider.SOURCE_ID))
-
-
 def sources(options: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Провайдеры для интерфейса: название, подпись, признак включения и ключ."""
+    """Провайдеры для интерфейса: название, подпись и признак включения."""
     cfg = options or {}
     result: List[Dict[str, Any]] = []
     for provider in PROVIDERS:
         enabled = cfg.get(f"{provider.SOURCE_ID}_enabled")
-        needs = bool(getattr(provider, "NEEDS_TOKEN", False))
         result.append(
             {
                 "id": provider.SOURCE_ID,
@@ -157,16 +107,6 @@ def sources(options: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
                 "note": provider.NOTE,
                 "filmsOnly": bool(getattr(provider, "FILMS_ONLY", False)),
                 "enabled": True if enabled is None else bool(enabled),
-                "needsToken": needs,
-                "hasToken": bool(key_of(cfg, provider.SOURCE_ID)),
-                "tokenHint": str(getattr(provider, "TOKEN_HINT", "") or ""),
-                "helpUrl": str(getattr(provider, "HELP_URL", "") or ""),
-                "guide": [
-                    str(line)
-                    for line in (getattr(provider, "GUIDE", ()) or ())
-                    if str(line).strip()
-                ],
-                "device": callable(getattr(provider, "device_code", None)),
             }
         )
     return result
@@ -219,6 +159,94 @@ def _score(query: str, item: Dict[str, Any]) -> float:
     return score
 
 
+def _int(value: Any, default: int = 0) -> int:
+    """Целое из поля карточки: строка, число или мусор (→ ``default``)."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _rating_value(value: Any) -> float:
+    """Рейтинг карточки числом (пустой/мусор → 0.0)."""
+    try:
+        return float(str(value or "").replace(",", "."))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _title_key(item: Dict[str, Any]) -> str:
+    return str(item.get("title") or "").lower().replace("ё", "е")
+
+
+def _sorted_items(
+    items: List[Dict[str, Any]], query: str, order: str
+) -> List[Dict[str, Any]]:
+    """Порядок выдачи: выбранный зрителем признак, затем релевантность.
+
+    * ``fresh`` — сначала свежие (по дате публикации, затем по году);
+    * ``views`` — сначала популярные;
+    * ``rating`` — сначала с высоким рейтингом;
+    * ``title`` — по алфавиту.
+    Ничья всегда решается совпадением с запросом, чтобы точное название
+    оставалось выше случайных роликов.
+    """
+    rows = list(items)
+    if order == "title":
+        rows.sort(key=lambda item: (_title_key(item), -_score(query, item)))
+        return rows
+    if order == "views":
+        rows.sort(
+            key=lambda item: (
+                -_int(item.get("views")),
+                -_int(item.get("published_ts")),
+                -_int(item.get("year")),
+                -_score(query, item),
+                _title_key(item),
+            )
+        )
+        return rows
+    if order == "rating":
+        rows.sort(
+            key=lambda item: (
+                -_rating_value(item.get("rating")),
+                -_int(item.get("published_ts")),
+                -_int(item.get("year")),
+                -_score(query, item),
+                _title_key(item),
+            )
+        )
+        return rows
+    rows.sort(
+        key=lambda item: (
+            -_int(item.get("published_ts")),
+            -_int(item.get("year")),
+            -_score(query, item),
+            _title_key(item),
+        )
+    )
+    return rows
+
+
+def _long_enough(items: List[Dict[str, Any]], min_duration: int) -> List[Dict[str, Any]]:
+    """Фильтр «Без трейлеров (> 40 мин)»: короткие ролики отсекаются.
+
+    Карточки без известной длительности (HDVB, Kodik отдают 0) остаются:
+    иначе вместе с трейлерами пропали бы целые источники.
+    """
+    if min_duration <= 0:
+        return list(items)
+    keep: List[Dict[str, Any]] = []
+    for item in items:
+        duration = _int(item.get("duration"))
+        if 0 < duration < min_duration:
+            continue
+        keep.append(item)
+    return keep
+
+
 def _ask(
     provider: Any, text: str, per_source: int, cfg: Dict[str, Any]
 ) -> Tuple[str, List[Dict[str, Any]], str]:
@@ -242,8 +270,14 @@ def search(
     source: str = "",
     limit: int = DEFAULT_LIMIT,
     options: Optional[Dict[str, Any]] = None,
+    sort: str = DEFAULT_SORT,
+    min_duration: int = 0,
 ) -> Dict[str, Any]:
-    """Поиск по всем включённым источникам: ``{query, items, errors, skipped}``."""
+    """Поиск по всем включённым источникам: ``{query, items, errors, skipped}``.
+
+    ``sort`` — порядок выдачи (``SORTS``: fresh/views/rating/title),
+    ``min_duration`` — порог длительности в секундах (0 — без фильтра).
+    """
     text = normalize_query(query)
     if len(text) < 2:
         raise ProviderError("Введите название фильма (минимум 2 буквы)")
@@ -252,23 +286,28 @@ def search(
         per_source = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     except (TypeError, ValueError):
         per_source = DEFAULT_LIMIT
+    order = str(sort or "").strip().lower()
+    if order not in SORTS:
+        order = DEFAULT_SORT
+    try:
+        floor = max(0, int(min_duration or 0))
+    except (TypeError, ValueError):
+        floor = 0
     wanted = str(source or "").strip().lower()
-    cache_key = f"{text.lower()}|{wanted}|{per_source}|{_cache_tag(cfg)}"
+    cache_key = f"{text.lower()}|{wanted}|{per_source}|{order}|{floor}"
     cached = _cache_get(_SEARCH_CACHE, cache_key, SEARCH_TTL)
     if cached is not None:
         return cached
+    # Провайдеры получают выбранный порядок в options: площадки, знающие
+    # сортировку (Rutube), отдают более подходящие результаты сразу.
+    provider_options = dict(cfg)
+    provider_options["sort"] = order
     errors: Dict[str, str] = {}
-    skipped: Dict[str, str] = {}
     active: List[Any] = []
     for provider in PROVIDERS:
         if wanted and provider.SOURCE_ID != wanted:
             continue
         if cfg.get(f"{provider.SOURCE_ID}_enabled") is False:
-            continue
-        if not source_ready(provider, cfg):
-            skipped[provider.SOURCE_ID] = (
-                str(getattr(provider, "TOKEN_HINT", "") or "нужен личный ключ")
-            )
             continue
         active.append(provider)
     results: List[Tuple[str, List[Dict[str, Any]], str]] = []
@@ -276,7 +315,7 @@ def search(
         workers = max(1, min(SEARCH_WORKERS, len(active)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
-                pool.submit(_ask, provider, text, per_source, cfg)
+                pool.submit(_ask, provider, text, per_source, provider_options)
                 for provider in active
             ]
             for future in futures:
@@ -286,14 +325,16 @@ def search(
                     errors["каталог"] = f"ошибка опроса ({exc.__class__.__name__})"
     else:
         for provider in active:
-            results.append(_ask(provider, text, per_source, cfg))
+            results.append(_ask(provider, text, per_source, provider_options))
     items: List[Dict[str, Any]] = []
     for source_id, rows, error in results:
         if error:
             errors[source_id] = error
             continue
         items.extend(rows)
-    items.sort(key=lambda item: (-_score(text, item), str(item.get("title") or "")))
+    # Фильтр «Без трейлеров (> 40 мин)», затем сортировка выбранным порядком.
+    items = _long_enough(items, floor)
+    items = _sorted_items(items, text, order)
     # Лимит — на каждый источник: иначе выдача одного провайдера вытесняет
     # остальные и выбор фильма в интерфейсе пропадает.
     answered = sum(1 for source_id, _rows, error in results if not error)
@@ -306,7 +347,9 @@ def search(
         "query": text,
         "items": result_items,
         "errors": errors,
-        "skipped": skipped,
+        "skipped": {},
+        "sort": order,
+        "min_duration": floor,
     }
     _cache_put(_SEARCH_CACHE, cache_key, data)
     return data
@@ -319,9 +362,9 @@ def variants(
 
     Источники с качеством отдают по варианту на каждое разрешение: Rutube и
     HDVB — разбор мастер-плейлиста (``RESOLUTION=WxH``), VK — ссылки
-    ``url1080..url360`` из ``files``, Filmix — шаблоны ``[1080,720,480].mp4``.
-    У источников без выбора (один поток, одна озвучка) список пустой —
-    интерфейс просто не показывает селекторы.
+    ``url1080..url360`` из ``files``, Kodik — переводы и серии. У источников
+    без выбора (один поток, одна озвучка) список пустой — интерфейс просто не
+    показывает селекторы.
     """
     provider = _BY_ID.get(str(source or "").strip().lower())
     if provider is None:
@@ -330,7 +373,7 @@ def variants(
     if not ident or len(ident) > 512:
         raise ProviderError("Не выбран фильм для запуска")
     cfg = options or {}
-    cache_key = f"{provider.SOURCE_ID}|{ident}|{_cache_tag(cfg)}"
+    cache_key = f"{provider.SOURCE_ID}|{ident}"
     cached = _cache_get(_VARIANTS_CACHE, cache_key, VARIANTS_TTL)
     if cached is not None:
         return {"source": provider.SOURCE_ID, "variants": cached, "notice": ""}
@@ -355,17 +398,7 @@ def variants(
                 }
             )
     _cache_put(_VARIANTS_CACHE, cache_key, rows)
-    notice = ""
-    if not rows:
-        hint = str(getattr(provider, "TOKEN_HINT", "") or "")
-        # Filmix и подобные источники без ключа отдают карточку, но не поток,
-        # поэтому подсказка о ключе нужна и тем, у кого есть вход по коду.
-        needs_key = bool(getattr(provider, "NEEDS_TOKEN", False)) or callable(
-            getattr(provider, "device_code", None)
-        )
-        if needs_key and not key_of(cfg, provider.SOURCE_ID):
-            notice = hint or "Введите личный ключ источника"
-    return {"source": provider.SOURCE_ID, "variants": rows, "notice": notice}
+    return {"source": provider.SOURCE_ID, "variants": rows, "notice": ""}
 
 
 def _quality_text(value: Any) -> str:
@@ -417,7 +450,7 @@ def play(
     cfg = options or {}
     choice = str(pick or "").strip()[:160]
     wanted = _quality_text(quality)
-    cache_key = f"{provider.SOURCE_ID}|{ident}|{choice}|{wanted}|{_cache_tag(cfg)}"
+    cache_key = f"{provider.SOURCE_ID}|{ident}|{choice}|{wanted}"
     cached = _cache_get(_PLAY_CACHE, cache_key, PLAY_TTL)
     if cached is not None:
         return cached
@@ -440,60 +473,11 @@ def play(
 
 
 def reset_caches() -> None:
-    """Сброс кэшей каталога: вызывается после смены ключей источников."""
+    """Сброс кэшей каталога: нужен проверкам и смене настроек источников."""
     with _CACHE_LOCK:
         _SEARCH_CACHE.clear()
         _PLAY_CACHE.clear()
         _VARIANTS_CACHE.clear()
-
-
-
-
-def device_start(
-    source: str, options: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
-    """Вход по коду устройства: ``{source, userCode, code, value, instruction}``.
-
-    ``value`` заполнен у источников, которые выдают токен сразу (Filmix):
-    его можно сохранить в ключи без второго шага.
-    """
-    provider = _BY_ID.get(str(source or "").strip().lower())
-    if provider is None:
-        raise ProviderError("Неизвестный онлайн-источник")
-    starter = getattr(provider, "device_code", None)
-    if not callable(starter):
-        raise ProviderError("Этот источник не поддерживает вход по коду")
-    data = starter(options or {}) or {}
-    result = {
-        "source": provider.SOURCE_ID,
-        "userCode": str(data.get("userCode") or "").strip(),
-        "code": str(data.get("code") or "").strip(),
-        "value": str(data.get("value") or "").strip(),
-        "instruction": str(data.get("instruction") or "").strip(),
-    }
-    if not result["userCode"]:
-        raise ProviderError("Источник не выдал код активации")
-    return result
-
-
-def device_finish(
-    source: str, options: Optional[Dict[str, Any]] = None, code: str = ""
-) -> Dict[str, Any]:
-    """Второй шаг входа по коду: обмен кода активации на токен."""
-    provider = _BY_ID.get(str(source or "").strip().lower())
-    if provider is None:
-        raise ProviderError("Неизвестный онлайн-источник")
-    finisher = getattr(provider, "device_token", None)
-    if not callable(finisher):
-        raise ProviderError("Этот источник выдаёт токен сразу, код не нужен")
-    value = str(code or "").strip()
-    if not value:
-        raise ProviderError("Не передан код активации")
-    data = finisher(options or {}, value) or {}
-    token = str(data.get("value") or "").strip()
-    if not token:
-        raise ProviderError("Источник не выдал токен")
-    return {"source": provider.SOURCE_ID, "value": token}
 
 
 def poster_allowed(url: str) -> bool:

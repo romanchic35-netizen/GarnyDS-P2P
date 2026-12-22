@@ -1,12 +1,12 @@
-"""Rutube: поиск фильмов и HLS-поток через открытый API rutube.ru.
+"""Rutube: поиск фильмов и сериалов и HLS-поток через открытый API rutube.ru.
 
 Почему Rutube первым
 --------------------
 Сайт и CDN доступны из России без VPN и не требуют ни токенов, ни обхода
 защиты: поиск отдаёт JSON, а поток — обычный ``.m3u8`` с балансера
-``bl.rutube.ru``. Как и в lampac, берём только полные фильмы: сериалы и
-ролики отсекаются по длительности (меньше 40 минут — не фильм) и по словам
-в названии («трейлер», «серия», «сборник»…).
+``bl.rutube.ru``. Берём и фильмы, и сериалы (в том числе отдельные серии):
+отсекаются только заведомый мусор в названии («трейлер», «обзор», «сборник»…),
+а длительность ролика отдаётся карточке — её показывает интерфейс.
 """
 
 from __future__ import annotations
@@ -17,16 +17,19 @@ from urllib.parse import urlencode
 
 from ..errors import ProviderError
 from ..net import fetch_json, http, text_of
-from .common import TTLCache, hls_streams, pick_height, quality_label
+from .common import (
+    TTLCache,
+    detect_kind,
+    detect_voice,
+    digits,
+    hls_streams,
+    pick_height,
+    quality_label,
+)
 
 SOURCE_ID = "rutube"
 TITLE = "Rutube"
-NOTE = "фильмы, без сериалов"
-NEEDS_TOKEN = False
-TOKEN_HINT = ""
-HELP_URL = ""
-GUIDE = ()
-FILMS_ONLY = True
+NOTE = "фильмы и сериалы"
 
 SEARCH_URL = "https://rutube.ru/api/search/video/"
 OPTIONS_URL = "https://rutube.ru/api/play/options/{video}/"
@@ -34,17 +37,17 @@ OPTIONS_URL = "https://rutube.ru/api/play/options/{video}/"
 # подставить в URL чужой путь (SSRF через id).
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
-# Минимальная длительность фильма: 40 минут (ролики и серии короче).
-MIN_DURATION = 2400
+# Длительность полного фильма/серии — 40 минут: не фильтр, а подсказка
+# (фильтр «Без трейлеров (> 40 мин)» включает сам зритель в окне каталога).
+FULL_DURATION = 2400
+# Порядок выдачи Rutube (параметр sort в API): свежие и популярные.
+SORT_API = {"fresh": "date", "views": "views"}
 SKIP_WORDS = (
     "трейлер",
     "тизер",
     "обзор",
     "реакция",
     "интервью",
-    "сериал",
-    "серия",
-    "серии",
     "сборник",
     "момент",
     "сцена",
@@ -92,10 +95,54 @@ def _rating(meta: Dict[str, Any]) -> str:
     return f"{number:.1f}" if 0 < number <= 10 else ""
 
 
+def _item(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Строка каталога из результата поиска Rutube (сеть уже позади)."""
+    video_id = str(raw.get("id") or "")
+    title = str(raw.get("title") or "").strip()
+    try:
+        duration = int(raw.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    category = raw.get("category") if isinstance(raw.get("category"), dict) else {}
+    category_id = digits(category.get("id"), 0)
+    meta = raw.get("movie_meta") if isinstance(raw.get("movie_meta"), dict) else {}
+    overview = _overview(raw)
+    kind = detect_kind(title, overview)
+    # Просмотры Rutube отдаёт в `hits` (старые ответы — `view_count`).
+    views = digits(raw.get("view_count"), 0) or digits(raw.get("hits"), 0)
+    return {
+        "source": SOURCE_ID,
+        "id": video_id,
+        "title": title,
+        "year": _year(title),
+        "note": "Rutube · " + ("сериал" if kind == "serial" else "фильм"),
+        "poster": str(raw.get("thumbnail_url") or ""),
+        "duration": duration,
+        "link": str(raw.get("video_url") or f"https://rutube.ru/video/{video_id}/"),
+        # Описание и жанры Rutube отдаёт вместе с результатами поиска:
+        # карточка каталога получает текст фильма без лишних запросов.
+        "overview": overview,
+        "genre": _genres(meta),
+        "rating": _rating(meta),
+        # Категория «Фильмы» (id 4) — небольшой бонус при сортировке.
+        "category": category_id,
+        # Метаданные карточки: вид, дата публикации, просмотры и озвучка.
+        "kind": kind,
+        "published_ts": digits(raw.get("created_ts"), 0)
+        or digits(raw.get("publication_ts"), 0),
+        "views": views,
+        "voice": detect_voice(title + " " + overview),
+    }
+
+
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Фильмы Rutube по названию: длительность, категория и слова-фильтры."""
-    params = urlencode({"content_type": "video", "duration": "movie", "query": query})
-    data = fetch_json(f"{SEARCH_URL}?{params}", what="Rutube")
+    """Фильмы и сериалы Rutube по названию: без мусорных роликов в названии."""
+    cfg = options if isinstance(options, dict) else {}
+    params: Dict[str, Any] = {"content_type": "video", "query": query}
+    order = str(cfg.get("sort") or "").strip().lower()
+    if order in SORT_API:
+        params["sort"] = SORT_API[order]
+    data = fetch_json(f"{SEARCH_URL}?{urlencode(params)}", what="Rutube")
     results = data.get("results") if isinstance(data, dict) else None
     items: List[Dict[str, Any]] = []
     seen = set()
@@ -107,45 +154,12 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
             continue
         if raw.get("is_livestream") or raw.get("is_audio") or raw.get("is_deleted"):
             continue
-        try:
-            duration = int(raw.get("duration") or 0)
-        except (TypeError, ValueError):
-            duration = 0
-        if duration < MIN_DURATION:
-            continue
         title = str(raw.get("title") or "").strip()
         lowered = title.lower()
         if not title or any(word in lowered for word in SKIP_WORDS):
             continue
-        category = raw.get("category") if isinstance(raw.get("category"), dict) else {}
-        category_id = 0
-        try:
-            category_id = int(category.get("id") or 0)
-        except (TypeError, ValueError):
-            category_id = 0
         seen.add(video_id)
-        meta = raw.get("movie_meta") if isinstance(raw.get("movie_meta"), dict) else {}
-        items.append(
-            {
-                "source": SOURCE_ID,
-                "id": video_id,
-                "title": title,
-                "year": _year(title),
-                "note": "Rutube · фильм",
-                "poster": str(raw.get("thumbnail_url") or ""),
-                "duration": duration,
-                "link": str(
-                    raw.get("video_url") or f"https://rutube.ru/video/{video_id}/"
-                ),
-                # Описание и жанры Rutube отдаёт вместе с результатами поиска:
-                # карточка каталога получает текст фильма без лишних запросов.
-                "overview": _overview(raw),
-                "genre": _genres(meta),
-                "rating": _rating(meta),
-                # Категория «Фильмы» (id 4) — небольшой бонус при сортировке.
-                "category": category_id,
-            }
-        )
+        items.append(_item(raw))
         if len(items) >= limit:
             break
     return items

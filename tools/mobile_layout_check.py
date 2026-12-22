@@ -5,7 +5,7 @@
 UPnP только у ведущего, встроенный (не выдвижной) чат между сеткой участников и
 панелью управления, компактная шапка кинозала с видео 16/9, адаптивные поля
 всех девяти настольных игр, а также окно «Выбор фильма»: безопасный отступ
-сверху, лента чипов с горизонтальной прокруткой, «Назад к поиску» в одну
+сверху, лента чипов источников в одну строку, «Назад к поиску» в одну
 строку, необрезанное описание и всегда видимая кнопка «Включить для всех».
 Скриншоты складываются в tools/mobile_shots.
 
@@ -354,10 +354,13 @@ CATALOG_STUB_JS = """(() => {
           poster: 'https://st.kp.yandex.net/p.jpg',
           link: 'https://rutube.ru/video/abc123/',
           overview: new Array(7).fill(SYNOPSIS).join(' '),
-          genre: 'Фантастика', rating: '8.5' },
+          genre: 'Фантастика', rating: '8.5', kind: 'movie',
+          duration: 5520, published_ts: 1700000000, views: 1250000,
+          voice: 'Дубляж' },
         { source: 'hdvb', id: 'e0809274b7f26da3f11813965d873a09',
-          title: 'Второй фильм', year: '2021', note: 'HDVB · Дубляж',
-          poster: '', link: '' }
+          title: 'Второй сериал', year: '2021', note: 'HDVB · Дубляж',
+          poster: '', link: '', kind: 'serial', duration: 0,
+          published_ts: 0, views: 0, voice: 'Дубляж' }
       ] });
     }
     if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
@@ -674,17 +677,20 @@ async def check_catalog(page: Page, width: int, height: int) -> None:
             data.get("winClient"),
         ),
     )
+    chips_scrollable = int(data.get("chipsScroll") or 0) > int(data.get("chipsClient") or 0)
+    chip_box = data.get("chipsBox") or {}
     check(
-        "%s: чипы источников листаются по горизонтали" % tag,
+        "%s: чипы источников в одну строку и не вылезают за окно" % tag,
         data.get("chipsOverflowX") == "auto"
         and data.get("chipsWrap") == "nowrap"
-        and int(data.get("chipsScroll") or 0) > int(data.get("chipsClient") or 0),
-        "overflowX=%s, wrap=%s, scroll=%s/%s"
+        and int(chip_box.get("right") or 0) <= width + 1,
+        "overflowX=%s, wrap=%s, scroll=%s/%s, right=%s"
         % (
             data.get("chipsOverflowX"),
             data.get("chipsWrap"),
             data.get("chipsScroll"),
             data.get("chipsClient"),
+            chip_box.get("right"),
         ),
     )
     await page.eval(
@@ -696,9 +702,9 @@ async def check_catalog(page: Page, width: int, height: int) -> None:
         "(document.getElementById('cinema-catalog-chips') || {}).scrollLeft || 0"
     )
     check(
-        "%s: лента чипов реально прокручивается" % tag,
-        float(chip_scroll or 0) > 0,
-        "scrollLeft=%s" % chip_scroll,
+        "%s: лента чипов листается, если все источники не влезли" % tag,
+        (not chips_scrollable) or float(chip_scroll or 0) > 0,
+        "влезли=%s, scrollLeft=%s" % (not chips_scrollable, chip_scroll),
     )
     await shot(page, "catalog-%s.png" % tag)
 

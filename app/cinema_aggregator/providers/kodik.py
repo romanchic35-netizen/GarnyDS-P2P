@@ -12,7 +12,7 @@
 3. ``POST <linkhost><путь>`` формой с этими параметрами возвращает JSON
    ``{"720": [{"src": "…manifest.m3u8"}], …}``. Иногда ``src`` закодирован
    сдвигом букв на 18 и base64url — тогда он раскодируется.
-4. Токен по умолчанию открытый (как в lampac), свой можно указать в ключах.
+4. Токен открытый (как в lampac): ключи и регистрация не нужны.
 """
 
 from __future__ import annotations
@@ -29,23 +29,16 @@ from .common import (
     KODIK_API,
     KODIK_PUBLIC_TOKEN,
     clean_url,
+    detect_kind,
+    detect_voice,
     digits,
     get_json,
-    key_of,
     year_of,
 )
 
 SOURCE_ID = "kodik"
 TITLE = "Kodik"
 NOTE = "фильмы, сериалы и аниме (открытый API)"
-NEEDS_TOKEN = False
-TOKEN_HINT = "Свой токен Kodik API (можно не заполнять — есть общий)"
-HELP_URL = "https://kodikapi.com/"
-GUIDE = (
-    "Kodik уже работает без ключа: используется открытый токен lampac.",
-    "Свой токен можно получить в кабинете kodikapi.com и вставить в поле.",
-    "Kodik даёт 720p и подходит для аниме, фильмов и сериалов.",
-)
 
 PLAYER_HOST = "https://kodikplayer.com"
 LINK_HOST = "https://kodikres.com"
@@ -56,6 +49,14 @@ FILM_TYPES = (
     "russian-cartoon",
     "anime",
     "russian-movie",
+)
+# Типы Kodik, у которых есть сезоны и серии: в каталоге это «Сериал».
+SERIAL_TYPES = (
+    "foreign-serial",
+    "russian-serial",
+    "cartoon-serial",
+    "anime-serial",
+    "serial",
 )
 _RESULTS_CACHE = TTLCache(ttl=600.0, limit=64)
 _PLAYER_CACHE = TTLCache(ttl=3600.0, limit=32)
@@ -76,10 +77,6 @@ ATTR_RE = {
 }
 SCRIPT_POST_RE = re.compile(r'type:"POST",url:atob\("([^"]+)"\)')
 STREAM_RE = re.compile(r'"([0-9]+)p?":\[\{"src":"([^"]+)')
-
-
-def _token(options: Any) -> str:
-    return key_of(options, SOURCE_ID) or KODIK_PUBLIC_TOKEN
 
 
 def _api(options: Any) -> str:
@@ -151,7 +148,7 @@ def _translation(row: Dict[str, Any]) -> str:
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Поиск Kodik по названию (одна карточка на тайтл)."""
     url = (
-        f"{_api(options)}/search?token={_token(options)}&limit=100"
+        f"{_api(options)}/search?token={KODIK_PUBLIC_TOKEN}&limit=100"
         f"&title={quote(query)}&with_episodes=true&with_material_data=true"
     )
     data = get_json(url, headers=_headers(), timeout=15, what="Kodik")
@@ -173,11 +170,17 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         item_id = str(row.get("id") or "").strip()
         if not item_id:
             continue
-        details = [_translation(row)]
+        voice = _translation(row)
+        details = [voice]
         last_season = digits(row.get("last_season"), 0)
         if last_season > 0:
             details.append(f"{last_season}-й сезон")
         item_type = str(row.get("type") or "").strip()
+        kind = (
+            "serial"
+            if item_type in SERIAL_TYPES or last_season > 0 or detect_kind(name) == "serial"
+            else "movie"
+        )
         items.append(
             {
                 "source": SOURCE_ID,
@@ -190,6 +193,12 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
                 "link": f"https://kodikplayer.com/{item_id}",
                 "overview": "",
                 "genre": item_type,
+                # Метаданные карточки: вид и озвучка перевода. Дату и просмотры
+                # открытый API Kodik не отдаёт — карточка покажет год и озвучку.
+                "kind": kind,
+                "published_ts": 0,
+                "views": 0,
+                "voice": detect_voice(voice) or voice[:40],
             }
         )
         if len(items) >= limit:
@@ -202,12 +211,12 @@ def _by_id(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     ident = str(item_id or "").strip()
     if not ident or len(ident) > 120:
         raise ProviderError("Некорректный идентификатор Kodik")
-    cache_key = f"{_api(options)}|{_token(options)}|{ident}"
+    cache_key = f"{_api(options)}|{ident}"
     cached = _RESULTS_CACHE.get(cache_key)
     if isinstance(cached, list) and cached:
         return cached
     url = (
-        f"{_api(options)}/search?token={_token(options)}&limit=100"
+        f"{_api(options)}/search?token={KODIK_PUBLIC_TOKEN}&limit=100"
         f"&id={quote(ident, safe='')}&with_episodes=true"
     )
     data = get_json(url, headers=_headers(), timeout=15, what="Kodik")
@@ -231,12 +240,30 @@ def _episodes_of(
     return [(str(key), str(value)) for key, value in episodes.items() if value]
 
 
+def _has_episodes(row: Dict[str, Any]) -> bool:
+    """Есть ли у материала сезоны с сериями (признак сериала)."""
+    seasons = row.get("seasons") if isinstance(row.get("seasons"), dict) else {}
+    for season_key in list(seasons)[:3]:
+        if _episodes_of(row, str(season_key)):
+            return True
+    return False
+
+
+def _is_serial(row: Dict[str, Any]) -> bool:
+    """Сериал ли это по типу Kodik и наличию серий."""
+    item_type = str(row.get("type") or "").strip()
+    if item_type in SERIAL_TYPES:
+        return True
+    if item_type in FILM_TYPES:
+        return False
+    return _has_episodes(row)
+
+
 def variants(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Варианты Kodik: переводы фильма или переводы/сезоны/серии сериала."""
     rows = _by_id(item_id, options)
     out: List[Dict[str, Any]] = []
-    first_type = str(rows[0].get("type") or "").strip()
-    if first_type in FILM_TYPES:
+    if not _is_serial(rows[0]):
         for index, row in enumerate(rows[:40]):
             out.append(
                 {

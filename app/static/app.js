@@ -227,6 +227,9 @@
     cinemaCatalogSearchBtn: $("cinema-catalog-search-btn"),
     cinemaCatalogCloseBtn: $("cinema-catalog-close-btn"),
     cinemaCatalogChips: $("cinema-catalog-chips"),
+    cinemaCatalogControls: $("cinema-catalog-controls"),
+    cinemaCatalogSort: $("cinema-catalog-sort"),
+    cinemaCatalogNoTrailers: $("cinema-catalog-no-trailers"),
     cinemaCatalogStatus: $("cinema-catalog-status"),
     cinemaCatalogGrid: $("cinema-catalog-grid"),
     cinemaHistoryBtn: $("cinema-history-btn"),
@@ -235,16 +238,13 @@
     cinemaWatchHistoryList: $("cinema-watch-history"),
     cinemaSearchHistoryClearBtn: $("cinema-search-history-clear"),
     cinemaWatchHistoryClearBtn: $("cinema-watch-history-clear"),
-    cinemaKeysBtn: $("cinema-keys-btn"),
-    cinemaKeys: $("cinema-keys"),
-    cinemaKeysCloseBtn: $("cinema-keys-close-btn"),
-    cinemaKeysStatus: $("cinema-keys-status"),
-    cinemaKeysList: $("cinema-keys-list"),
     cinemaDetails: $("cinema-details"),
     cinemaDetailsTitle: $("cinema-details-title"),
     cinemaDetailsBack: $("cinema-details-back"),
     cinemaDetailsPoster: $("cinema-details-poster"),
     cinemaDetailsMeta: $("cinema-details-meta"),
+    cinemaDetailsKind: $("cinema-details-kind"),
+    cinemaDetailsFacts: $("cinema-details-facts"),
     cinemaDetailsOverview: $("cinema-details-overview"),
     cinemaDetailsVoiceWrap: $("cinema-details-voice-wrap"),
     cinemaDetailsVoice: $("cinema-details-voice"),
@@ -559,13 +559,17 @@
     // показываем кнопку «Включить звук», громкость зрителя при этом не трогаем.
     cinemaSoundBlocked: false,
     cinemaSoundWatch: false,
-    // Онлайн-каталог «Кинозала»: поиск по Rutube, VK Видео и HDVB.
+    // Онлайн-каталог «Кинозала»: поиск по Rutube, VK Видео, HDVB и Kodik.
     cinemaCatalogOpen: false,
     // История каталога: последние запросы и открытые фильмы (localStorage).
     cinemaHistoryOpen: false,
     cinemaSearchHistory: [],
     cinemaWatchHistory: [],
     cinemaCatalogSource: "",
+    // Порядок выдачи каталога: fresh (сначала свежие), views, rating, title.
+    cinemaCatalogSort: "fresh",
+    // Фильтр «Без трейлеров (> 40 мин)»: скрывает трейлеры и короткие ролики.
+    cinemaCatalogNoTrailers: false,
     cinemaCatalogQuery: "",
     cinemaCatalogItems: [],
     cinemaCatalogSources: [],
@@ -578,11 +582,6 @@
     // Кинозал: текущий фильм каталога с вариантами — селекторы над плеером
     // переключают качество и озвучку с сохранением времени просмотра.
     cinemaCurrent: null,
-    // Окно «Ключи источников»: список источников с гайдами и масками ключей.
-    cinemaKeysOpen: false,
-    cinemaKeysSources: [],
-    cinemaKeysPending: null,
-    cinemaKeysBusy: false,
     guestView: false,
     // Экономия ресурсов: auto — следить за играми, manual — включено вручную,
     // active — режим реально работает сейчас.
@@ -1345,26 +1344,38 @@
     "Завершить для всех": "Stop for everyone",
     "Выйти из просмотра": "Leave the viewing",
     "Каталог": "Catalog",
-    "Онлайн-каталог фильмов: Rutube, VK Видео, HDVB":
-      "Online movie catalog: Rutube, VK Video, HDVB",
-    "Поиск фильма по названию: Rutube, VK Видео, HDVB":
-      "Search movies by title: Rutube, VK Video, HDVB",
+    "Онлайн-каталог фильмов: Rutube, VK Видео, HDVB, Kodik":
+      "Online movie catalog: Rutube, VK Video, HDVB, Kodik",
+    "Поиск фильма по названию: Rutube, VK Видео, HDVB, Kodik":
+      "Search movies by title: Rutube, VK Video, HDVB, Kodik",
     "Найти": "Find",
     "Скрыть": "Hide",
     "Скрыть каталог": "Hide the catalog",
     "Все источники": "All sources",
     "Ищу…": "Searching…",
     "Назад к поиску": "Back to search",
-    "Введите название фильма — найдём на Rutube, VK Видео и HDVB.":
-      "Enter a movie title — we will search Rutube, VK Video and HDVB.",
+    "Введите название фильма — найдём на Rutube, VK Видео, HDVB и Kodik.":
+      "Enter a movie title — we will search Rutube, VK Video, HDVB and Kodik.",
     "Ничего не нашлось: попробуйте другое название.":
       "Nothing was found: try another title.",
     "Введите название фильма (минимум 2 буквы)":
       "Enter a movie title (at least 2 letters)",
     "Источник не отдал ссылку на поток": "The source did not return a stream link",
     "Фильм": "Movie",
+    "Сериал": "Series",
     "фильмы, без сериалов": "movies, no series",
+    "фильмы и сериалы": "movies and series",
     "фильмы, мультипереводы": "movies, multi-dub",
+    "фильмы и сериалы, мультипереводы": "movies and series, multi-dub",
+    "Сортировка": "Sort",
+    "Порядок фильмов в выдаче": "The order of titles in the results",
+    "Сначала свежие": "Newest first",
+    "Сначала популярные": "Most viewed first",
+    "Сначала с высоким рейтингом": "Highest rated first",
+    "По названию": "By title",
+    "Без трейлеров (> 40 мин)": "No trailers (> 40 min)",
+    "Скрыть трейлеры и короткие ролики — останутся фильмы и серии длиннее 40 минут":
+      "Hide trailers and short clips — only movies and episodes longer than 40 minutes remain",
     "Площадка не отдала прямой поток видео": "The site did not provide a direct video stream",
     "Источник не выбран. Вставьте ссылку или выберите файл с ПК.":
       "No source selected. Paste a link or choose a file from the PC.",
@@ -1997,7 +2008,7 @@
       "The update is available only in the GarnyDS app for Windows.",
     "Откройте страницу релизов и скачайте новую версию APK.":
       "Open the release page and download the new APK version.",
-    // ---------- кинозал: каталог, варианты и ключи источников ----------
+    // ---------- кинозал: каталог, варианты и источники ----------
     "Мини-окно": "Picture-in-picture",
     "Обычное окно": "Normal window",
     "Выйти из мини-окна (P)": "Leave picture-in-picture (P)",
@@ -2039,9 +2050,6 @@
     "Вернуться к результатам поиска": "Back to search results",
     "Переключать озвучку и качество может ведущий":
       "Only the host can switch the voice track and quality",
-    "Ключи источников": "Source keys",
-    "Ключи источников: свои токены, подсказки и вход по коду":
-      "Source keys: your tokens, tips and sign-in by code",
     "Введите название фильма — поиск идёт по всем источникам.":
       "Enter a movie title — the search runs across all sources.",
     "История": "History",
@@ -2052,26 +2060,6 @@
     "Просмотров пока нет": "Nothing watched yet",
     "Каталог открывается у того, кто создал комнату":
       "The catalog opens for the one who created the room",
-    "Закрыть окно ключей": "Close the keys window",
-    "Ключи источников меняет только хост комнаты":
-      "Only the room host can change source keys",
-    "Загружаю источники…": "Loading sources…",
-    "Ключи хранятся на этом компьютере: комната использует их для поиска и потока.":
-      "Keys are stored on this computer: the room uses them for search and streaming.",
-    "Нужен ключ": "Key required",
-    "Работает без ключа": "Works without a key",
-    "Ключ сохранён": "Key saved",
-    "Ключ удалён": "Key removed",
-    "Ключ источника": "Source key",
-    "Вставьте ключ источника": "Paste a source key",
-    "Удалить ключ": "Remove key",
-    "Получить код": "Get a code",
-    "Проверить активацию": "Check the activation",
-    "Запрашиваю код активации…": "Requesting an activation code…",
-    "Код получен — введите его на сайте источника":
-      "Code received — enter it on the source website",
-    "Проверяю активацию…": "Checking the activation…",
-    "Источник не выдал токен": "The source did not return a token",
   };
 
   // Фразы с подстановками: имя участника, число, название игры.
@@ -2189,6 +2177,14 @@
     [/^Не удалось включить фильм: (.+)$/, "Could not start the movie: $1"],
     [/^Фильм включён: «(.+)»$/, "The movie is on: “$1”"],
     [/^(.+) · фильм$/, "$1 · movie"],
+    [/^(.+) · сериал$/, "$1 · series"],
+    [/^(\d+) ч (\d+) мин$/, "$1 h $2 min"],
+    [/^(\d+) ч$/, "$1 h"],
+    [/^(\d+) мин$/, "$1 min"],
+    [/^(\d+) просмотров$/, "$1 views"],
+    [/^(.+) млн просмотров$/, "$1 M views"],
+    [/^(.+) тыс\. просмотров$/, "$1 K views"],
+    [/^меньше минуты$/, "less than a minute"],
     // ---------- файлы ----------
     [/^Готовлю копию (.+) на сервере…$/, "Preparing a copy of $1 on the server…"],
     [/^Копия не создана: (.+)$/, "The copy was not created: $1"],
@@ -11788,7 +11784,7 @@
 
   // ------------------- Онлайн-каталог фильмов (кинозал) -------------------- //
   // Кнопка «Каталог» открывает окно выбора фильма поверх кинозала: сервер
-  // комнаты ищет по открытым API Rutube, VK Видео и HDVB, а клиент показывает
+  // комнаты ищет по открытым API Rutube, VK Видео, HDVB и Kodik, а клиент показывает
   // афиши, описание и включает выбранный фильм для всех участников. После
   // выбора окно закрывается — зритель возвращается в кинозал.
   // --- История каталога: последние запросы и открытые фильмы --- //
@@ -11840,6 +11836,8 @@
       title: String(item.title || ""),
       year: String(item.year || ""),
       poster: String(item.poster || ""),
+      // Вид тайтла: «Продолжить» из истории снова покажет «Фильм»/«Сериал».
+      kind: String(item.kind || ""),
       // Последний выбранный вариант: по нему «Продолжить» открывает карточку
       // фильма сразу с нужной озвучкой, сезоном и серией.
       pick: String(picked.pick || ""),
@@ -12068,6 +12066,88 @@
     }
   }
 
+  // --- Метаданные карточки каталога: вид, длительность, дата, просмотры --- //
+  // Строки собираются из того, что отдал источник: если поля нет, подпись
+  // просто не показывается (HDVB и Kodik не отдают дату и просмотры).
+  function cinemaKindOf(item) {
+    return String((item && item.kind) || "").trim().toLowerCase() === "serial"
+      ? "serial"
+      : "movie";
+  }
+
+  function cinemaKindLabel(item) {
+    return t(cinemaKindOf(item) === "serial" ? "Сериал" : "Фильм");
+  }
+
+  function cinemaCardKindBadge(item) {
+    const kind = cinemaKindOf(item);
+    const badge = document.createElement("span");
+    badge.className = "cinema-card-kind" + (kind === "serial" ? " is-serial" : "");
+    badge.textContent = cinemaKindLabel(item);
+    return badge;
+  }
+
+  // Длительность подписью: 5520 с → «1 ч 32 мин», 2400 с → «40 мин».
+  // Готовая русская строка прогоняется через t(): на английском её меняют
+  // правила EN_RULES («1 h 32 min», «40 min»).
+  function cinemaHumanDuration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (!total) {
+      return "";
+    }
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (hours > 0) {
+      return minutes > 0
+        ? t(`${hours} ч ${minutes} мин`)
+        : t(`${hours} ч`);
+    }
+    return minutes > 0 ? t(`${minutes} мин`) : t("меньше минуты");
+  }
+
+  // Просмотры подписью: 1 250 000 → «1,3 млн просмотров», 12 500 → «13 тыс. просмотров».
+  function cinemaHumanViews(views) {
+    const total = Math.max(0, Math.round(Number(views) || 0));
+    if (!total) {
+      return "";
+    }
+    if (total >= 1000000) {
+      const value = (total / 1000000).toFixed(1).replace(".", ",").replace(",0", "");
+      return t(`${value} млн просмотров`);
+    }
+    if (total >= 1000) {
+      const value = Math.round(total / 1000);
+      return t(`${value} тыс. просмотров`);
+    }
+    return t(`${total} просмотров`);
+  }
+
+  // Дата публикации: unix-время (секунды) → «25.05.2026».
+  function cinemaHumanDate(ts) {
+    const total = Math.round(Number(ts) || 0);
+    if (total <= 0) {
+      return "";
+    }
+    const date = new Date(total > 1000000000000 ? total : total * 1000);
+    if (Number.isNaN(date.getTime())) {
+      return "";
+    }
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
+  }
+
+  // Панель сортировки и фильтра: значения из state — в элементы окна.
+  function cinemaCatalogSyncControls() {
+    if (ui.cinemaCatalogSort) {
+      ui.cinemaCatalogSort.value = String(state.cinemaCatalogSort || "fresh");
+    }
+    if (ui.cinemaCatalogNoTrailers) {
+      const active = Boolean(state.cinemaCatalogNoTrailers);
+      ui.cinemaCatalogNoTrailers.classList.toggle("is-active", active);
+      ui.cinemaCatalogNoTrailers.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
   function cinemaCatalogRenderChips() {
     const wrap = ui.cinemaCatalogChips;
     if (!wrap) {
@@ -12165,8 +12245,14 @@
       title.className = "cinema-card-title";
       title.textContent = cinemaCleanTitle(item.title);
       info.appendChild(title);
-      // Строка «год · жанр · рейтинг»: что есть из метаданных, то и показываем.
-      const meta = [item.year, item.genre, item.rating ? `★ ${item.rating}` : ""]
+      // Строка «год · жанр · рейтинг · длительность»: что есть из метаданных,
+      // то и показываем (длительность приходит в секундах).
+      const meta = [
+        item.year,
+        item.genre,
+        item.rating ? `★ ${item.rating}` : "",
+        cinemaHumanDuration(item.duration),
+      ]
         .map((value) => String(value || "").trim())
         .filter(Boolean);
       if (meta.length) {
@@ -12175,11 +12261,16 @@
         metaRow.textContent = meta.join(" · ");
         info.appendChild(metaRow);
       }
-      // Название источника отдельным бейджем: по нему видно, откуда фильм.
+      // Нижняя строка: «Фильм»/«Сериал» и название источника — по ним видно,
+      // что это за тайтл и откуда он.
+      const tags = document.createElement("span");
+      tags.className = "cinema-card-tags";
+      tags.appendChild(cinemaCardKindBadge(item));
       const badge = document.createElement("span");
       badge.className = "cinema-card-badge";
       badge.textContent = cinemaSourceTitle(item.source);
-      info.appendChild(badge);
+      tags.appendChild(badge);
+      info.appendChild(tags);
       // Описание в карточке не показываем: оно раскрывается в панели деталей,
       // чтобы в выдаче помещалось больше фильмов.
       card.appendChild(info);
@@ -12211,7 +12302,12 @@
       const params = new URLSearchParams({
         q: query,
         source: state.cinemaCatalogSource || "",
+        sort: String(state.cinemaCatalogSort || "fresh"),
       });
+      // «Без трейлеров (> 40 мин)»: порог длительности считает сервер.
+      if (state.cinemaCatalogNoTrailers) {
+        params.set("min_duration", "2400");
+      }
       const response = await fetch(`/api/cinema/catalog/search?${params.toString()}`);
       const payload = await response.json().catch(() => null);
       if (!response.ok || !payload) {
@@ -12507,6 +12603,31 @@
         .filter(Boolean);
       ui.cinemaDetailsMeta.textContent = meta.join(" · ");
     }
+    // Бейдж вида: «Фильм» или «Сериал» — сразу видно, что откроется.
+    if (ui.cinemaDetailsKind) {
+      const kind = cinemaKindOf(item);
+      ui.cinemaDetailsKind.textContent = cinemaKindLabel(item);
+      ui.cinemaDetailsKind.classList.toggle("is-serial", kind === "serial");
+      ui.cinemaDetailsKind.hidden = false;
+    }
+    // Факты карточки: год, дата публикации, длительность, просмотры и озвучка.
+    if (ui.cinemaDetailsFacts) {
+      ui.cinemaDetailsFacts.textContent = "";
+      const facts = [
+        item.year ? String(item.year) : "",
+        cinemaHumanDate(item.published_ts),
+        cinemaHumanDuration(item.duration),
+        cinemaHumanViews(item.views),
+        item.voice ? `${t("Озвучка")}: ${String(item.voice)}` : "",
+      ].filter(Boolean);
+      facts.forEach((value) => {
+        const fact = document.createElement("span");
+        fact.className = "cinema-fact";
+        fact.textContent = value;
+        ui.cinemaDetailsFacts.appendChild(fact);
+      });
+      ui.cinemaDetailsFacts.hidden = !facts.length;
+    }
     if (ui.cinemaDetailsOverview) {
       const overview = String(item.overview || "").trim();
       ui.cinemaDetailsOverview.textContent = overview;
@@ -12797,6 +12918,7 @@
     if (!(state.cinemaCatalogSources || []).length) {
       await cinemaCatalogLoadSources();
     }
+    cinemaCatalogSyncControls();
     cinemaCatalogRenderChips();
     cinemaCatalogRender();
     cinemaVariantsRender();
@@ -12819,397 +12941,6 @@
       return Promise.resolve(cinemaCatalogClose());
     }
     return cinemaCatalogOpen();
-  }
-
-  // --- Окно «Ключи источников»: личные токены, гайды и вход по коду --- //
-  async function cinemaKeysLoad() {
-    const response = await fetch("/api/cinema/catalog/keys");
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload) {
-      throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
-    }
-    state.cinemaKeysSources = Array.isArray(payload.sources)
-      ? payload.sources
-      : [];
-    return state.cinemaKeysSources;
-  }
-
-  function cinemaKeysSync() {
-    if (ui.cinemaKeys) {
-      ui.cinemaKeys.hidden = !state.cinemaKeysOpen;
-    }
-  }
-
-  async function cinemaKeysOpen() {
-    if (!roomHost()) {
-      showToast("Ключи источников меняет только хост комнаты");
-      return false;
-    }
-    state.cinemaKeysOpen = true;
-    cinemaKeysSync();
-    if (ui.cinemaKeysStatus) {
-      ui.cinemaKeysStatus.textContent = t("Загружаю источники…");
-    }
-    try {
-      await cinemaKeysLoad();
-    } catch (error) {
-      state.cinemaKeysSources = [];
-      if (ui.cinemaKeysStatus) {
-        ui.cinemaKeysStatus.textContent = `Ключи недоступны: ${
-          (error && error.message) || "ошибка"
-        }`;
-      }
-      return false;
-    }
-    cinemaKeysRender();
-    return true;
-  }
-
-  function cinemaKeysClose() {
-    state.cinemaKeysOpen = false;
-    cinemaKeysSync();
-    return true;
-  }
-
-  async function cinemaKeysSave(source, value) {
-    const text = String(value || "").trim();
-    try {
-      const response = await fetch("/api/cinema/catalog/keys", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: String(source), value: text }),
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload) {
-        throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
-      }
-      state.cinemaKeysSources = Array.isArray(payload.sources)
-        ? payload.sources
-        : state.cinemaKeysSources;
-      cinemaKeysRender();
-      showToast(text ? t("Ключ сохранён") : t("Ключ удалён"));
-      return true;
-    } catch (error) {
-      showToast(
-        `Не удалось сохранить ключ: ${(error && error.message) || "ошибка"}`
-      );
-      return false;
-    }
-  }
-
-  async function cinemaKeysDevice(source, step, code) {
-    const response = await fetch("/api/cinema/catalog/device", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        source: String(source),
-        step: String(step || "code"),
-        code: String(code || ""),
-      }),
-    });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload) {
-      throw new Error((payload && payload.detail) || `HTTP ${response.status}`);
-    }
-    return payload;
-  }
-
-  // «Получить код»: часть источников отдаёт токен сразу (Filmix), остальные
-  // (KinoPub) просят ввести код на сайте и подтвердить его кнопкой.
-  async function cinemaKeysRequestCode(source) {
-    if (state.cinemaKeysBusy) {
-      return false;
-    }
-    state.cinemaKeysBusy = true;
-    if (ui.cinemaKeysStatus) {
-      ui.cinemaKeysStatus.textContent = t("Запрашиваю код активации…");
-    }
-    try {
-      const payload = await cinemaKeysDevice(source, "code", "");
-      if (payload.value && !payload.userCode) {
-        state.cinemaKeysPending = null;
-        state.cinemaKeysBusy = false;
-        return cinemaKeysSave(source, String(payload.value));
-      }
-      // Filmix отдаёт вместе с кодом уже рабочий токен: код показываем, а
-      // сохраняем токен только по кнопке — иначе код активации промелькнёт.
-      state.cinemaKeysPending = {
-        source: String(source),
-        userCode: String(payload.userCode || ""),
-        code: String(payload.code || ""),
-        value: String(payload.value || ""),
-        instruction: String(payload.instruction || ""),
-      };
-      // Статус меняем до перерисовки и держим busy: cinemaKeysRender не должен
-      // вернуть подсказку «Ключи хранятся…» поверх сообщения о коде.
-      if (ui.cinemaKeysStatus) {
-        ui.cinemaKeysStatus.textContent = t("Код получен — введите его на сайте источника");
-      }
-      cinemaKeysRender();
-      state.cinemaKeysBusy = false;
-      const pending = state.cinemaKeysPending;
-      if (
-        pending &&
-        pending.userCode &&
-        navigator.clipboard &&
-        navigator.clipboard.writeText
-      ) {
-        navigator.clipboard.writeText(pending.userCode).catch(() => {});
-      }
-      return true;
-    } catch (error) {
-      state.cinemaKeysBusy = false;
-      const detail = (error && error.message) || "ошибка";
-      if (ui.cinemaKeysStatus) {
-        ui.cinemaKeysStatus.textContent = `Код не получен: ${detail}`;
-      }
-      showToast(`Код не получен: ${detail}`);
-      return false;
-    }
-  }
-
-  // Filmix: токен получен вместе с кодом — сохраняем его по кнопке.
-  async function cinemaKeysSavePending(source) {
-    const pending = state.cinemaKeysPending;
-    const token =
-      pending && pending.source === source ? String(pending.value || "").trim() : "";
-    if (!token) {
-      return false;
-    }
-    state.cinemaKeysPending = null;
-    const saved = await cinemaKeysSave(source, token);
-    if (!saved) {
-      state.cinemaKeysPending = pending;
-      cinemaKeysRender();
-    }
-    return saved;
-  }
-
-  async function cinemaKeysCheckCode(source) {
-    const pending = state.cinemaKeysPending;
-    if (!pending || pending.source !== source || !pending.code) {
-      return false;
-    }
-    if (state.cinemaKeysBusy) {
-      return false;
-    }
-    state.cinemaKeysBusy = true;
-    if (ui.cinemaKeysStatus) {
-      ui.cinemaKeysStatus.textContent = t("Проверяю активацию…");
-    }
-    try {
-      const payload = await cinemaKeysDevice(source, "token", pending.code);
-      const token = String(payload.value || "").trim();
-      if (!token) {
-        throw new Error(t("Источник не выдал токен"));
-      }
-      state.cinemaKeysPending = null;
-      state.cinemaKeysBusy = false;
-      return cinemaKeysSave(source, token);
-    } catch (error) {
-      state.cinemaKeysBusy = false;
-      const detail = (error && error.message) || "ошибка";
-      if (ui.cinemaKeysStatus) {
-        ui.cinemaKeysStatus.textContent = `Активация не подтверждена: ${detail}`;
-      }
-      showToast(`Активация не подтверждена: ${detail}`);
-      return false;
-    }
-  }
-
-  // В окне «Ключи источников» только те, что требуют настройки: поле ключа,
-  // код устройства или инструкция. Rutube, VK Видео и HDVB работают сразу.
-  function cinemaKeysCardWanted(row) {
-    if (!row) {
-      return false;
-    }
-    if (row.needsToken || row.hasToken || row.device) {
-      return true;
-    }
-    if (String(row.tokenHint || "").trim() || String(row.helpUrl || "").trim()) {
-      return true;
-    }
-    return Array.isArray(row.guide) && row.guide.length > 0;
-  }
-
-  function cinemaKeysRender() {
-    const wrap = ui.cinemaKeysList;
-    if (!wrap) {
-      return;
-    }
-    wrap.textContent = "";
-    const rows = (state.cinemaKeysSources || []).filter(cinemaKeysCardWanted);
-    // Перерисовка карточек не должна затирать «Запрашиваю код…» / «Проверяю
-    // активацию…»: пока идёт запрос, строку состояния не трогаем.
-    if (ui.cinemaKeysStatus && !state.cinemaKeysBusy) {
-      ui.cinemaKeysStatus.textContent = rows.length
-        ? t("Ключи хранятся на этом компьютере: комната использует их для поиска и потока.")
-        : "";
-    }
-    rows.forEach((row) => {
-      const sourceId = String(row.id || "");
-      const card = document.createElement("div");
-      card.className = "cinema-key-card";
-      card.dataset.source = sourceId;
-      const ready = !row.needsToken || Boolean(row.hasToken);
-      if (ready) {
-        card.classList.add("is-ready");
-      }
-
-      const head = document.createElement("div");
-      head.className = "cinema-key-head";
-      const title = document.createElement("span");
-      title.className = "cinema-key-title";
-      title.textContent = t(String(row.title || sourceId));
-      head.appendChild(title);
-      const badge = document.createElement("span");
-      badge.className = "cinema-key-badge";
-      badge.textContent = row.needsToken
-        ? row.hasToken
-          ? t("Ключ сохранён")
-          : t("Нужен ключ")
-        : t("Работает без ключа");
-      head.appendChild(badge);
-      card.appendChild(head);
-
-      if (row.note) {
-        const note = document.createElement("span");
-        note.className = "cinema-key-note";
-        note.textContent = t(String(row.note));
-        card.appendChild(note);
-      }
-
-      const field = document.createElement("div");
-      field.className = "cinema-key-row";
-      const input = document.createElement("input");
-      input.type = "text";
-      input.className = "input";
-      input.autocomplete = "off";
-      input.spellcheck = false;
-      input.dataset.role = "value";
-      input.placeholder = String(
-        row.hasToken
-          ? t(`Сохранено: ${row.maskedKey || "••••"} — вставьте новый ключ, чтобы заменить`)
-          : row.tokenHint || t("Ключ источника")
-      );
-      input.value = "";
-      field.appendChild(input);
-
-      const save = document.createElement("button");
-      save.type = "button";
-      save.className = "btn primary tiny";
-      save.dataset.role = "save";
-      save.textContent = t("Сохранить");
-      save.addEventListener("click", () => {
-        const value = String(input.value || "").trim();
-        if (!value) {
-          showToast(t("Вставьте ключ источника"));
-          input.focus();
-          return;
-        }
-        cinemaKeysSave(sourceId, value);
-      });
-      field.appendChild(save);
-
-      if (row.needsToken && row.hasToken) {
-        const clear = document.createElement("button");
-        clear.type = "button";
-        clear.className = "btn ghost tiny";
-        clear.dataset.role = "clear";
-        clear.textContent = t("Удалить ключ");
-        clear.addEventListener("click", () => {
-          cinemaKeysSave(sourceId, "");
-        });
-        field.appendChild(clear);
-      }
-
-      if (row.device) {
-        const device = document.createElement("button");
-        device.type = "button";
-        device.className = "btn ghost tiny";
-        device.dataset.role = "device";
-        device.textContent = t("Получить код");
-        device.addEventListener("click", () => {
-          cinemaKeysRequestCode(sourceId);
-        });
-        field.appendChild(device);
-      }
-      card.appendChild(field);
-
-      const pending = state.cinemaKeysPending;
-      if (pending && pending.source === sourceId) {
-        const codeRow = document.createElement("div");
-        codeRow.className = "cinema-key-row cinema-key-code";
-        const text = document.createElement("span");
-        text.textContent =
-          pending.instruction ||
-          t(`Введите код ${pending.userCode} на сайте источника`);
-        codeRow.appendChild(text);
-        // Источники, которые отдают токен вместе с кодом (Filmix), сохраняют
-        // его кнопкой; остальные (KinoPub) ждут подтверждения активации.
-        const pendingToken = String(pending.value || "").trim();
-        const check = document.createElement("button");
-        check.type = "button";
-        check.className = "btn primary tiny";
-        check.dataset.role = pendingToken ? "device-save" : "device-check";
-        check.textContent = pendingToken ? t("Сохранить") : t("Проверить активацию");
-        check.addEventListener("click", () => {
-          if (pendingToken) {
-            cinemaKeysSavePending(sourceId);
-          } else {
-            cinemaKeysCheckCode(sourceId);
-          }
-        });
-        codeRow.appendChild(check);
-        card.appendChild(codeRow);
-      }
-
-      const help = String(row.helpUrl || "").trim();
-      if (help) {
-        const link = document.createElement("a");
-        link.className = "cinema-key-note cinema-key-link";
-        link.href = help;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = help;
-        card.appendChild(link);
-      }
-
-      const guide = Array.isArray(row.guide) ? row.guide : [];
-      if (guide.length) {
-        const list = document.createElement("ul");
-        list.className = "cinema-key-guide";
-        guide.forEach((line) => {
-          const item = document.createElement("li");
-          item.textContent = t(String(line));
-          list.appendChild(item);
-        });
-        card.appendChild(list);
-      }
-
-      wrap.appendChild(card);
-    });
-  }
-
-  // Шапка окна каталога: кнопка «Ключи источников» открывает одноимённое окно.
-  function cinemaKeysWire() {
-    if (ui.cinemaKeysBtn) {
-      ui.cinemaKeysBtn.addEventListener("click", () => {
-        cinemaKeysOpen();
-      });
-    }
-    if (ui.cinemaKeysCloseBtn) {
-      ui.cinemaKeysCloseBtn.addEventListener("click", () => {
-        cinemaKeysClose();
-      });
-    }
-    if (ui.cinemaKeys) {
-      ui.cinemaKeys.addEventListener("click", (event) => {
-        if (event.target === ui.cinemaKeys) {
-          cinemaKeysClose();
-        }
-      });
-    }
   }
 
   async function loadCinemaFromInput() {
@@ -13331,7 +13062,27 @@
         }
       });
     }
-    cinemaKeysWire();
+    // Сортировка выдачи: выбранный порядок запоминается в state и уходит
+    // на сервер, а уже найденное сразу пересортировывается новым запросом.
+    if (ui.cinemaCatalogSort) {
+      ui.cinemaCatalogSort.addEventListener("change", () => {
+        state.cinemaCatalogSort = String(ui.cinemaCatalogSort.value || "fresh");
+        cinemaCatalogSyncControls();
+        if (state.cinemaCatalogQuery) {
+          cinemaCatalogSearch();
+        }
+      });
+    }
+    // Фильтр «Без трейлеров (> 40 мин)»: порог длительности проверяет сервер.
+    if (ui.cinemaCatalogNoTrailers) {
+      ui.cinemaCatalogNoTrailers.addEventListener("click", () => {
+        state.cinemaCatalogNoTrailers = !state.cinemaCatalogNoTrailers;
+        cinemaCatalogSyncControls();
+        if (state.cinemaCatalogQuery) {
+          cinemaCatalogSearch();
+        }
+      });
+    }
     if (ui.cinemaDetailsBack) {
       ui.cinemaDetailsBack.addEventListener("click", () => {
         cinemaDetailsHide();

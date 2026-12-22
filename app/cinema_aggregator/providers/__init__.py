@@ -3,12 +3,13 @@
 Провайдер обязан предоставить:
 
 * ``SOURCE_ID``, ``TITLE``, ``NOTE`` — идентификатор (он же приходит с клиента),
-  название для интерфейса и короткая подпись («фильмы, без сериалов»);
-* ``NEEDS_TOKEN`` — нужен ли личный ключ из ``cinema_catalog.keys``;
-  ``TOKEN_HINT`` / ``HELP_URL`` / ``GUIDE`` — подсказки для окна ключей;
-* ``search(query, limit, options) -> list[dict]`` — список фильмов в общем
-  формате каталога (source, id, title, year, note, poster, duration, link,
-  overview, genre, rating);
+  название для интерфейса и короткая подпись («фильмы и сериалы»);
+* ``search(query, limit, options) -> list[dict]`` — список фильмов и сериалов
+  в общем формате каталога: source, id, title, year, note, poster, duration,
+  link, overview, genre, rating, а также метаданные карточки — ``kind``
+  («movie»/«serial»), ``published_ts`` (unix-время публикации, 0 — неизвестно),
+  ``views`` (просмотры, 0 — неизвестно) и ``voice`` (озвучка: «Дубляж»,
+  «Многоголосый», «Оригинал»… или пусто);
 * ``variants(item_id, options) -> list[dict]`` — варианты просмотра:
   ``{"pick", "voice", "season", "episode", "quality", "kind"}`` (озвучка,
   сезон, серия, качество). Необязательная функция: если её нет, у фильма
@@ -21,7 +22,8 @@
 
 ``options`` — раздел ``cinema_catalog`` из config.json: адреса зеркал и
 токены, которые провайдеры меняют без выпуска новой версии приложения.
-Личные ключи пользователя лежат в ``options["keys"][SOURCE_ID]`` (см.
-:func:`cinema_aggregator.providers.common.key_of`).
+Дополнительно сервер кладёт в ``options`` ключ ``sort`` («fresh», «views»,
+«rating», «title»): площадки, знающие порядок выдачи, используют его в запросе.
+Все источники работают без личных ключей пользователя.
 Ошибки — только :class:`cinema_aggregator.errors.ProviderError`.
 """

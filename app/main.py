@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.4.2"
+APP_VERSION = "4.4.3"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -6572,16 +6572,16 @@ def create_app(
         return remote_stream_response(remote, request.method, prefix)
 
     # -------------------- Кинозал: онлайн-каталог фильмов ------------------ #
-    # Поиск идёт по открытым API площадок (Rutube, VK Видео, HDVB), а не по
-    # сайтам-обёрткам: ссылки на поток приходят прямыми, поэтому фильм играет
-    # у всех участников в одном <video>. Потоки VK и HDVB привязаны к IP
+    # Поиск идёт по открытым API площадок (Rutube, VK Видео, HDVB, Kodik), а не
+    # по сайтам-обёрткам: ссылки на поток приходят прямыми, поэтому фильм играет
+    # у всех участников в одном <video>. Потоки VK, HDVB и Kodik привязаны к IP
     # сервера комнаты, поэтому идут через /api/cinema/proxy.
     cinema_poster_cache: Dict[str, Tuple[float, str, bytes]] = {}
     CINEMA_POSTER_MAX_BYTES = 2 * 1024 * 1024
     CINEMA_POSTER_TTL = 6 * 3600.0
 
     def cinema_catalog_options() -> Dict[str, Any]:
-        """Раздел cinema_catalog из config.json: зеркала и токены источников."""
+        """Раздел cinema_catalog из config.json: адреса и токены источников."""
         raw = load_config().get("cinema_catalog")
         return dict(raw) if isinstance(raw, dict) else {}
 
@@ -6613,9 +6613,18 @@ def create_app(
 
     @app.get("/api/cinema/catalog/search")
     async def api_cinema_catalog_search(
-        q: str = "", source: str = "", limit: int = 0
+        q: str = "",
+        source: str = "",
+        limit: int = 0,
+        sort: str = "",
+        min_duration: int = 0,
     ) -> JSONResponse:
-        """Поиск фильмов по онлайн-каталогу: один запрос — все источники."""
+        """Поиск фильмов и сериалов по онлайн-каталогу: один запрос — все источники.
+
+        ``sort`` — порядок выдачи (fresh/views/rating/title, по умолчанию свежие),
+        ``min_duration`` — порог длительности в секундах: «Без трейлеров
+        (> 40 мин)» передаёт 2400 и отбрасывает короткие ролики.
+        """
         catalog = cinema_catalog_require()
         query = str(q or "").strip()
         if len(query) < 2:
@@ -6627,9 +6636,20 @@ def create_app(
             count = int(limit or catalog.DEFAULT_LIMIT)
         except (TypeError, ValueError):
             count = catalog.DEFAULT_LIMIT
+        # Значения приходят из строки запроса: пропускаем только известные,
+        # иначе каталог всё равно возьмёт порядок по умолчанию.
+        order = str(sort or "").strip().lower()
+        if order not in getattr(catalog, "SORTS", ()):
+            order = getattr(catalog, "DEFAULT_SORT", "fresh")
+        try:
+            floor = max(0, int(min_duration or 0))
+        except (TypeError, ValueError):
+            floor = 0
         options = cinema_catalog_options()
         try:
-            data = await run_blocking(catalog.search, query, name, count, options)
+            data = await run_blocking(
+                catalog.search, query, name, count, options, order, floor
+            )
         except catalog.ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -6707,148 +6727,6 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             log(f"кинозал: каталог {name} упал на вариантах ({item_id}): {exc!r}")
-            raise HTTPException(
-                status_code=502, detail=f"Источник недоступен: {exc}"
-            ) from exc
-        return JSONResponse({"ok": True, **data})
-
-    def cinema_catalog_keys() -> Dict[str, str]:
-        """Личные ключи источников из раздела ``cinema_catalog.keys``."""
-        raw = cinema_catalog_options().get("keys")
-        if not isinstance(raw, dict):
-            return {}
-        clean: Dict[str, str] = {}
-        for name, value in raw.items():
-            if not isinstance(name, str) or not isinstance(value, str):
-                continue
-            source = name.strip().lower()[:24]
-            text = value.strip()[:4096]
-            if source and text:
-                clean[source] = text
-        return clean
-
-    def cinema_catalog_mask(value: str) -> str:
-        """Ключ для интерфейса: видны только начало и конец строки."""
-        text = str(value or "")
-        if not text:
-            return ""
-        if len(text) <= 10:
-            return "•" * len(text)
-        return f"{text[:4]}…{text[-4:]}"
-
-    def cinema_catalog_key_visible(row: Dict[str, Any]) -> bool:
-        """Карточка источника в окне ключей: есть что настраивать (поле или гайд).
-
-        Rutube, VK Видео и HDVB работают сразу: у них нет ни ключа, ни
-        инструкций, поэтому в окне «Ключи источников» они не показываются.
-        """
-        if row.get("needsToken") or row.get("hasToken") or row.get("device"):
-            return True
-        hint = str(row.get("tokenHint") or "").strip()
-        help_url = str(row.get("helpUrl") or "").strip()
-        return bool(hint or help_url or row.get("guide"))
-
-    def cinema_catalog_key_rows(catalog: Any, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Источники с гайдами и масками ключей — для окна «Ключи источников»."""
-        keys = cinema_catalog_keys()
-        rows: List[Dict[str, Any]] = []
-        for row in catalog.sources(cfg):
-            item = dict(row)
-            if not cinema_catalog_key_visible(item):
-                continue
-            item["maskedKey"] = cinema_catalog_mask(keys.get(str(row.get("id")), ""))
-            rows.append(item)
-        return rows
-
-    @app.get("/api/cinema/catalog/keys")
-    async def api_cinema_catalog_keys(request: Request) -> JSONResponse:
-        """Окно «Ключи источников»: гайды и маски уже введённых ключей."""
-        catalog = cinema_catalog_require()
-        if not client_is_local(request):
-            raise HTTPException(
-                status_code=403, detail="Ключи источников видит только хост комнаты"
-            )
-        return JSONResponse(
-            {
-                "ok": True,
-                "sources": cinema_catalog_key_rows(catalog, cinema_catalog_options()),
-            }
-        )
-
-    @app.post("/api/cinema/catalog/keys")
-    async def api_cinema_catalog_keys_save(
-        request: Request, payload: Dict[str, Any]
-    ) -> JSONResponse:
-        """Сохраняет личные ключи источников в ``cinema_catalog.keys``."""
-        catalog = cinema_catalog_require()
-        if not client_is_local(request):
-            raise HTTPException(
-                status_code=403, detail="Ключи источников меняет только хост комнаты"
-            )
-        body = payload if isinstance(payload, dict) else {}
-        allowed = {str(row.get("id")) for row in catalog.sources()}
-        keys = cinema_catalog_keys()
-        incoming: Dict[str, Any] = {}
-        if isinstance(body.get("keys"), dict):
-            incoming.update(body["keys"])
-        if body.get("source"):
-            incoming[str(body.get("source"))] = body.get("value") or ""
-        if not incoming:
-            raise HTTPException(status_code=400, detail="Не передан ключ источника")
-        for name, value in incoming.items():
-            source = str(name or "").strip().lower()[:24]
-            if source not in allowed:
-                raise HTTPException(
-                    status_code=400, detail=f"Неизвестный источник: {source}"
-                )
-            text = str(value or "").strip()[:4096]
-            if text:
-                keys[source] = text
-            else:
-                keys.pop(source, None)
-        cfg = cinema_catalog_options()
-        if keys:
-            cfg["keys"] = keys
-        else:
-            cfg.pop("keys", None)
-        save_config({"cinema_catalog": cfg})
-        # Кэш поиска и потоков помнит ответы, полученные без ключа, — сбрасываем.
-        catalog.reset_caches()
-        log("кинозал: ключи источников обновлены (%d)" % len(keys))
-        return JSONResponse(
-            {"ok": True, "sources": cinema_catalog_key_rows(catalog, cfg)}
-        )
-
-    @app.post("/api/cinema/catalog/device")
-    async def api_cinema_catalog_device(
-        request: Request, payload: Dict[str, Any]
-    ) -> JSONResponse:
-        """Вход по коду устройства: шаг ``code`` выдаёт код, ``token`` — ключ."""
-        catalog = cinema_catalog_require()
-        if not client_is_local(request):
-            raise HTTPException(
-                status_code=403, detail="Код устройства получает только хост комнаты"
-            )
-        body = payload if isinstance(payload, dict) else {}
-        source = str(body.get("source") or "").strip().lower()[:16]
-        step = str(body.get("step") or "code").strip().lower()
-        if not source:
-            raise HTTPException(status_code=400, detail="Не выбран источник")
-        options = cinema_catalog_options()
-        try:
-            if step == "token":
-                data = await run_blocking(
-                    catalog.device_finish,
-                    source,
-                    options,
-                    str(body.get("code") or ""),
-                )
-            else:
-                data = await run_blocking(catalog.device_start, source, options)
-        except catalog.ProviderError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            log(f"кинозал: вход по коду {source} не удался: {exc!r}")
             raise HTTPException(
                 status_code=502, detail=f"Источник недоступен: {exc}"
             ) from exc

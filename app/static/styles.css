@@ -5642,11 +5642,13 @@ button.cvet-card.is-playable:hover {
    строка статуса и сетка выдачи скрыты. */
 .cinema-catalog-window.is-details .cinema-catalog-bar,
 .cinema-catalog-window.is-details .cinema-catalog-chips,
+.cinema-catalog-window.is-details .cinema-catalog-controls,
 .cinema-catalog-window.is-details .cinema-catalog-status,
 .cinema-catalog-window.is-details .cinema-catalog-grid,
 .cinema-catalog-window.is-details .cinema-history,
 .cinema-catalog-window.is-history .cinema-catalog-bar,
 .cinema-catalog-window.is-history .cinema-catalog-chips,
+.cinema-catalog-window.is-history .cinema-catalog-controls,
 .cinema-catalog-window.is-history .cinema-catalog-status,
 .cinema-catalog-window.is-history .cinema-catalog-grid,
 .cinema-catalog-window.is-history .cinema-details {
@@ -5700,6 +5702,46 @@ button.cvet-card.is-playable:hover {
 }
 
 .cinema-chip.is-active {
+  background: rgba(var(--accent-rgb), 0.22);
+  border-color: rgba(var(--accent-rgb), 0.55);
+  color: var(--text);
+}
+
+/* Панель выдачи: порядок сортировки и фильтр «Без трейлеров (> 40 мин)». */
+.cinema-catalog-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cinema-catalog-sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.cinema-catalog-sort-label {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cinema-catalog-sort .input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+/* Активный фильтр «Без трейлеров» подсвечен как выбранный чип источника. */
+.cinema-trailer-chip.is-active {
   background: rgba(var(--accent-rgb), 0.22);
   border-color: rgba(var(--accent-rgb), 0.55);
   color: var(--text);
@@ -5885,9 +5927,38 @@ button.cvet-card.is-playable:hover {
   text-overflow: ellipsis;
 }
 
+/* Нижняя строка карточки: вид («Фильм»/«Сериал») и источник рядом. */
+.cinema-card-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Вид тайтла: компактный бейдж, у сериала — свой акцент. */
+.cinema-card-kind {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(var(--panel-rgb), 0.6);
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.cinema-card-kind.is-serial {
+  border-color: rgba(250, 176, 5, 0.45);
+  background: rgba(250, 176, 5, 0.16);
+  color: #f5c56b;
+}
+
 /* Название источника в карточке: компактный бейдж вместо служебной строки. */
 .cinema-card-badge {
-  align-self: flex-start;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   padding: 1px 7px;
   border-radius: 999px;
@@ -9359,6 +9430,31 @@ body.is-guest-view .upnp-pill {
     white-space: nowrap;
   }
 
+  /* Сортировка и фильтр «Без трейлеров»: компактная строка над выдачей,
+     на телефоне селект тянется по ширине и не выталкивает окно. */
+  .cinema-catalog-controls {
+    flex: 0 0 auto;
+    gap: 6px;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .cinema-catalog-sort {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cinema-catalog-sort-label {
+    font-size: 11px;
+  }
+
+  .cinema-catalog-sort .input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    font-size: 11px;
+  }
+
   .cinema-catalog-status {
     flex: 0 0 auto;
     font-size: 11px;
@@ -10014,7 +10110,7 @@ body.is-cinema-solo .call-main.is-cinema {
   }
 
   .cinema-card {
-    height: 76px;
+    height: 84px;
     gap: 8px;
     padding: 5px;
   }
@@ -11278,7 +11374,6 @@ body.shell-android .home-quick .btn {
 .cinema-details[hidden],
 .cinema-variants[hidden],
 .cinema-tracks[hidden],
-.cinema-keys[hidden],
 .cinema-catalog-grid[hidden] {
   display: none;
 }
@@ -11332,6 +11427,69 @@ body.shell-android .home-quick .btn {
 .cinema-details-meta {
   font-size: 11.5px;
   color: var(--text-dim);
+}
+
+/* Строка «Фильм/Сериал + год · жанр · рейтинг»: бейдж не сжимается,
+   метаданные занимают остаток строки и переносятся. */
+.cinema-details-tags {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cinema-details-tags .cinema-details-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cinema-details-kind {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(var(--panel-rgb), 0.6);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.cinema-details-kind.is-serial {
+  border-color: rgba(250, 176, 5, 0.45);
+  background: rgba(250, 176, 5, 0.16);
+  color: #f5c56b;
+}
+
+.cinema-details-kind[hidden] {
+  display: none;
+}
+
+/* Факты карточки: год, дата, длительность, просмотры, озвучка. */
+.cinema-details-facts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cinema-details-facts[hidden] {
+  display: none;
+}
+
+.cinema-fact {
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(var(--panel-rgb), 0.6);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cinema-details-overview {
@@ -11476,108 +11634,6 @@ body.shell-android .home-quick .btn {
     flex: 1 1 auto;
     white-space: nowrap;
   }
-}
-
-/* Окно «Ключи источников»: карточки с подсказкой, полем ввода и гайдом. */
-.cinema-keys-window {
-  width: min(100%, 760px);
-}
-
-.cinema-keys-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.cinema-key-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--card-flat);
-}
-
-.cinema-key-card.is-ready {
-  border-color: rgba(var(--accent-rgb), 0.5);
-}
-
-.cinema-key-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.cinema-key-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.cinema-key-badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  font-size: 10.5px;
-  color: var(--text-dim);
-}
-
-.cinema-key-card.is-ready .cinema-key-badge {
-  border-color: rgba(var(--accent-rgb), 0.55);
-  color: var(--text);
-}
-
-.cinema-key-note {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.cinema-key-link {
-  color: var(--accent);
-  text-decoration: underline;
-  word-break: break-all;
-}
-
-.cinema-key-link:hover {
-  color: var(--accent-hover);
-}
-
-.cinema-key-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.cinema-key-row .input {
-  flex: 1 1 240px;
-  min-width: 160px;
-  height: 30px;
-  padding: 4px 8px;
-  font-size: 12px;
-}
-
-.cinema-key-guide {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.cinema-key-guide li {
-  margin: 1px 0;
-}
-
-.cinema-key-code {
-  font-size: 12px;
-  color: var(--text);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,6 +5,10 @@
   * что onedir-сборка dist\\GarnyDS (GarnyDS.exe + _internal) новее исходников;
   * что установщик упаковал папку сборки, а не одиночный exe;
   * что tools\\installer.iss не разошёлся с версией приложения;
+  * что запуск программы после установки идёт через shellexec: GarnyDS.exe собран
+    с --uac-admin (манифест requireAdministrator), а записи [Run] с postinstall
+    по умолчанию выполняются без повышения (runasoriginaluser) — CreateProcess
+    возвращал код 740 и галочка «Запустить GarnyDS» не работала;
   * что мастер оформлен в палитре приложения: PNG-картинки мастера нужных
     размеров, фон страниц для светлой и тёмной темы Windows, фирменные цвета
     и стиль мастера (tools\\make_installer_assets.py + styles.css).
@@ -162,6 +166,20 @@ def check_directives(iss: str) -> None:
         report(f"installer.iss: {name} = {value}{suffix}", not missing)
 
 
+def run_entries(iss: str) -> list[str]:
+    """Записи секции [Run] из installer.iss (без пустых строк и комментариев)."""
+    entries: list[str] = []
+    in_run = False
+    for raw in iss.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_run = line.lower() == "[run]"
+            continue
+        if in_run and line and not line.startswith(";"):
+            entries.append(line)
+    return entries
+
+
 def check_assets() -> None:
     """Проверяет наличие, размеры, свежесть и формат PNG-картинок мастера."""
     generator_time = GENERATOR.stat().st_mtime if GENERATOR.is_file() else 0.0
@@ -250,6 +268,22 @@ def main() -> int:
         report("installer.iss: ярлык на рабочем столе", "{autodesktop}" in iss)
         report("installer.iss: права администратора", "PrivilegesRequired=admin" in iss)
         report("installer.iss: нет ссылок на BMP", ".bmp" not in iss.lower())
+        runs = run_entries(iss)
+        report("installer.iss: программа запускается после установки", len(runs) >= 2)
+        # GarnyDS.exe собран с --uac-admin: манифест требует повышения прав.
+        exe_admin = EXE.is_file() and b"requireAdministrator" in EXE.read_bytes()
+        report("сборка GarnyDS.exe требует прав администратора (--uac-admin)", exe_admin)
+        # Записи [Run] с пост-инсталляцией по умолчанию идут с правами исходного
+        # пользователя без повышения (runasoriginaluser), и CreateProcess для
+        # такого exe падал с кодом 740. shellexec запускает программу через
+        # оболочку — она сама показывает запрос UAC по манифесту.
+        no_shell = [entry for entry in runs if "shellexec" not in entry.lower()]
+        report(
+            "installer.iss: запуск после установки через shellexec (без него код 740)",
+            bool(runs) and not no_shell,
+        )
+        for entry in no_shell:
+            report("installer.iss: запись [Run] без shellexec — " + entry, False)
         check_directives(iss)
         # Первая страница мастера описывает программу словами README, а не
         # стандартным текстом установщика.

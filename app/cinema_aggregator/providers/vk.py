@@ -22,16 +22,18 @@ from urllib.parse import urlencode
 
 from ..errors import ProviderError
 from ..net import fetch_json
-from .common import TTLCache, digits, pick_height, quality_label
+from .common import (
+    TTLCache,
+    detect_kind,
+    detect_voice,
+    digits,
+    pick_height,
+    quality_label,
+)
 
 SOURCE_ID = "vk"
 TITLE = "VK Видео"
-NOTE = "фильмы, без сериалов"
-NEEDS_TOKEN = False
-TOKEN_HINT = ""
-HELP_URL = ""
-GUIDE = ()
-FILMS_ONLY = True
+NOTE = "фильмы и сериалы"
 
 TOKEN_URL = "https://login.vk.com/?act=get_anonym_token"
 SEARCH_URL = "https://api.vkvideo.ru/method/catalog.getVideoSearchWeb2"
@@ -57,16 +59,15 @@ QUALITY_KEY_RE = re.compile(r"^(?:mp4_|url|video_)(\d{3,4})$")
 # Ссылки ``video.get`` живут двое суток, но зависят от IP: держим их пять минут,
 # чтобы карточка фильма (варианты) и запуск плеера не запрашивали их дважды.
 _VIDEO_CACHE = TTLCache(ttl=300.0, limit=64)
-MIN_DURATION = 2400
+# Длительность полного фильма/серии — 40 минут: подсказка для интерфейса,
+# фильтр «Без трейлеров (> 40 мин)» включает сам зритель.
+FULL_DURATION = 2400
 SKIP_WORDS = (
     "трейлер",
     "тизер",
     "обзор",
     "реакция",
     "интервью",
-    "сериал",
-    "серия",
-    "серии",
     "сборник",
     "момент",
     "сцена",
@@ -258,8 +259,6 @@ def _video_item(video: Any) -> Optional[Dict[str, Any]]:
         duration = int(video.get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0
-    if duration < MIN_DURATION:
-        return None
     stream, _kind = _stream_from_files(video.get("files"))
     if not stream:
         return None
@@ -272,17 +271,25 @@ def _video_item(video: Any) -> Optional[Dict[str, Any]]:
     if not owner or not vid:
         return None
     description = str(video.get("description") or "")
+    overview = _vk_overview(description)
+    kind = detect_kind(title, description)
     return {
         "source": SOURCE_ID,
         "id": f"{owner}_{vid}",
         "title": title,
         "year": _year(title),
-        "note": "VK Видео · фильм",
+        "note": "VK Видео · " + ("сериал" if kind == "serial" else "фильм"),
         "poster": _poster(video),
         "duration": duration,
         "link": str(video.get("share_url") or f"https://vk.com/video{owner}_{vid}"),
-        "overview": _vk_overview(description),
+        "overview": overview,
         "genre": _vk_genre(description),
+        # Метаданные карточки: вид, дата публикации, просмотры и озвучка.
+        # VK отдаёт дату ролика в `date` (unix-время) и счётчик в `views`.
+        "kind": kind,
+        "published_ts": digits(video.get("date"), 0),
+        "views": digits(video.get("views"), 0),
+        "voice": detect_voice(title + " " + description),
     }
 
 
@@ -294,7 +301,7 @@ def _api_error(data: Any) -> str:
 
 
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Поиск фильмов VK Видео: только длинные видео с готовым потоком."""
+    """Поиск фильмов и сериалов VK Видео: видео с готовым потоком."""
     form = urlencode(
         {
             "q": query,

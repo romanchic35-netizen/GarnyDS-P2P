@@ -673,7 +673,7 @@
                 <span>Завершить просмотр</span>
               </button>
               <button id="cinema-catalog-btn" class="btn ghost" type="button"
-                title="Онлайн-каталог фильмов: Rutube, VK Видео, HDVB">
+                title="Онлайн-каталог фильмов: Rutube, VK Видео, HDVB, Kodik">
                 <svg class="icon"><use href="#i-film"></use></svg>
                 <span>Каталог</span>
               </button>
@@ -912,11 +912,6 @@
                       <svg class="icon"><use href="#i-history"></use></svg>
                       <span>История</span>
                     </button>
-                    <button id="cinema-keys-btn" class="btn ghost tiny" type="button"
-                      title="Ключи источников: свои токены, подсказки и вход по коду">
-                      <svg class="icon"><use href="#i-gear"></use></svg>
-                      <span>Ключи источников</span>
-                    </button>
                     <button id="cinema-catalog-close-btn" class="btn ghost tiny" type="button"
                       title="Закрыть окно и вернуться в кинозал">
                       <svg class="icon"><use href="#i-collapse"></use></svg>
@@ -929,7 +924,7 @@
                     id="cinema-catalog-input"
                     class="input"
                     type="text"
-                    placeholder="Поиск фильма по названию: Rutube, VK Видео, HDVB"
+                    placeholder="Поиск фильма по названию: Rutube, VK Видео, HDVB, Kodik"
                     autocomplete="off"
                     spellcheck="false"
                   />
@@ -955,6 +950,22 @@
                   </div>
                 </div>
                 <div class="cinema-catalog-chips" id="cinema-catalog-chips"></div>
+                <div class="cinema-catalog-controls" id="cinema-catalog-controls">
+                  <label class="cinema-catalog-sort">
+                    <span class="cinema-catalog-sort-label">Сортировка</span>
+                    <select id="cinema-catalog-sort" class="input" title="Порядок фильмов в выдаче">
+                      <option value="fresh">Сначала свежие</option>
+                      <option value="views">Сначала популярные</option>
+                      <option value="rating">Сначала с высоким рейтингом</option>
+                      <option value="title">По названию</option>
+                    </select>
+                  </label>
+                  <button id="cinema-catalog-no-trailers" class="cinema-chip cinema-trailer-chip"
+                    type="button" aria-pressed="false"
+                    title="Скрыть трейлеры и короткие ролики — останутся фильмы и серии длиннее 40 минут">
+                    Без трейлеров (&gt; 40 мин)
+                  </button>
+                </div>
                 <div class="cinema-details" id="cinema-details" hidden>
                   <div class="cinema-details-head">
                     <button id="cinema-details-back" class="btn ghost tiny" type="button"
@@ -967,7 +978,11 @@
                   <div class="cinema-details-card">
                     <img class="cinema-details-poster" id="cinema-details-poster" alt="" hidden />
                     <div class="cinema-details-info">
-                      <div class="cinema-details-meta" id="cinema-details-meta"></div>
+                      <div class="cinema-details-tags">
+                        <span class="cinema-details-kind" id="cinema-details-kind" hidden></span>
+                        <div class="cinema-details-meta" id="cinema-details-meta"></div>
+                      </div>
+                      <div class="cinema-details-facts" id="cinema-details-facts" hidden></div>
                       <p class="cinema-details-overview" id="cinema-details-overview"></p>
                     </div>
                   </div>
@@ -999,21 +1014,6 @@
                 </div>
                 <div class="cinema-catalog-status" id="cinema-catalog-status"></div>
                 <div class="cinema-catalog-grid" id="cinema-catalog-grid"></div>
-              </div>
-            </div>
-            <div class="cinema-catalog cinema-keys" id="cinema-keys" hidden>
-              <div class="cinema-catalog-window cinema-keys-window" role="dialog" aria-modal="true"
-                aria-labelledby="cinema-keys-title">
-                <div class="cinema-catalog-head">
-                  <span class="cinema-catalog-title" id="cinema-keys-title">Ключи источников</span>
-                  <button id="cinema-keys-close-btn" class="btn ghost tiny" type="button"
-                    title="Закрыть окно ключей">
-                    <svg class="icon"><use href="#i-collapse"></use></svg>
-                    <span>Закрыть</span>
-                  </button>
-                </div>
-                <div class="cinema-catalog-status" id="cinema-keys-status"></div>
-                <div class="cinema-keys-list" id="cinema-keys-list"></div>
               </div>
             </div>
     <div id="invite-modal" class="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>
