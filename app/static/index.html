@@ -216,6 +216,9 @@
       <path d="M3.5 4v4h4"></path>
       <path d="M12 8v4.4l3 1.8"></path>
     </symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4-6.5 4v-16a1 1 0 0 1 1-1z"></path>
+    </symbol>
     <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M8 5.2v13.6L19 12z"></path>
     </symbol>
@@ -941,6 +944,16 @@
                     <span>Найти</span>
                   </button>
                 </div>
+                <!-- Вкладка «Избранное»: сохранённые фильмы каталога. -->
+                <div class="cinema-catalog-favbar" id="cinema-catalog-favbar">
+                  <button id="cinema-catalog-favorite-chip" class="cinema-chip cinema-favorite-chip"
+                    type="button" aria-pressed="false"
+                    title="Избранные фильмы: сохраняются в приложении и не пропадают после перезапуска">
+                    <svg class="icon"><use href="#i-bookmark"></use></svg>
+                    <span>Избранное</span>
+                    <span class="cinema-favorite-count" id="cinema-catalog-favorite-count" hidden></span>
+                  </button>
+                </div>
                 <div class="cinema-history" id="cinema-history" hidden>
                   <div class="cinema-history-section">
                     <div class="cinema-history-head">
@@ -963,7 +976,7 @@
                 <div class="cinema-catalog-controls" id="cinema-catalog-controls">
                   <label class="cinema-catalog-sort cinema-catalog-year" id="cinema-catalog-year-wrap" hidden>
                     <span class="cinema-catalog-sort-label">Год</span>
-                    <select id="cinema-catalog-year" class="input" title="Годы выпуска в витрине">
+                    <select id="cinema-catalog-year" class="input" title="Годы выпуска в витрине Rutube">
                       <option value="">Все годы</option>
                       <option value="2020">2020-е</option>
                       <option value="2010">2010-е</option>
@@ -974,7 +987,7 @@
                   </label>
                   <label class="cinema-catalog-sort cinema-catalog-genre" id="cinema-catalog-genre-wrap" hidden>
                     <span class="cinema-catalog-sort-label">Жанр</span>
-                    <select id="cinema-catalog-genre" class="input" title="Жанр в витрине">
+                    <select id="cinema-catalog-genre" class="input" title="Жанр в витрине Rutube">
                       <option value="">Все жанры</option>
                       <option value="боевик">Боевик</option>
                       <option value="комедия">Комедия</option>
@@ -1014,6 +1027,11 @@
                       <span>Назад к поиску</span>
                     </button>
                     <span class="cinema-details-title" id="cinema-details-title"></span>
+                    <button id="cinema-details-fav" class="btn ghost tiny cinema-details-fav"
+                      type="button" aria-pressed="false" aria-label="В избранное"
+                      title="В избранное">
+                      <svg class="icon"><use href="#i-bookmark"></use></svg>
+                    </button>
                   </div>
                   <div class="cinema-details-card">
                     <img class="cinema-details-poster" id="cinema-details-poster" alt="" hidden />
@@ -1058,6 +1076,11 @@
                 </div>
                 <div class="cinema-catalog-status" id="cinema-catalog-status"></div>
                 <div class="cinema-catalog-grid" id="cinema-catalog-grid"></div>
+                <!-- Витрина отдаёт 100 карточек, кнопка добавляет следующую сотню. -->
+                <div class="cinema-catalog-more" id="cinema-catalog-more" hidden>
+                  <button id="cinema-catalog-more-btn" class="btn" type="button">Показать ещё</button>
+                  <span class="cinema-catalog-more-count" id="cinema-catalog-more-count"></span>
+                </div>
               </div>
             </div>
     <div id="invite-modal" class="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title" hidden>

@@ -226,6 +226,9 @@
     cinemaCatalogInput: $("cinema-catalog-input"),
     cinemaCatalogSearchBtn: $("cinema-catalog-search-btn"),
     cinemaCatalogCloseBtn: $("cinema-catalog-close-btn"),
+    cinemaCatalogFavbar: $("cinema-catalog-favbar"),
+    cinemaCatalogFavoriteChip: $("cinema-catalog-favorite-chip"),
+    cinemaCatalogFavoriteCount: $("cinema-catalog-favorite-count"),
     cinemaCatalogChips: $("cinema-catalog-chips"),
     cinemaCatalogModes: $("cinema-catalog-modes"),
     cinemaCatalogKinds: $("cinema-catalog-kinds"),
@@ -239,6 +242,9 @@
     cinemaCatalogNoTrailers: $("cinema-catalog-no-trailers"),
     cinemaCatalogStatus: $("cinema-catalog-status"),
     cinemaCatalogGrid: $("cinema-catalog-grid"),
+    cinemaCatalogMore: $("cinema-catalog-more"),
+    cinemaCatalogMoreBtn: $("cinema-catalog-more-btn"),
+    cinemaCatalogMoreCount: $("cinema-catalog-more-count"),
     cinemaHistoryBtn: $("cinema-history-btn"),
     cinemaResumeBtn: $("cinema-resume-btn"),
     cinemaResumeLabel: $("cinema-resume-label"),
@@ -267,6 +273,7 @@
     cinemaDetailsEpisodesTitle: $("cinema-details-episodes-title"),
     cinemaDetailsEpisodesList: $("cinema-details-episodes-list"),
     cinemaDetailsPlay: $("cinema-details-play"),
+    cinemaDetailsFav: $("cinema-details-fav"),
     cinemaDetailsNotice: $("cinema-details-notice"),
     cinemaVariants: $("cinema-variants"),
     cinemaVariantsTitle: $("cinema-variants-title"),
@@ -577,6 +584,11 @@
     cinemaHistoryOpen: false,
     cinemaSearchHistory: [],
     cinemaWatchHistory: [],
+    // Избранные фильмы каталога: список живёт и в localStorage, и на сервере
+    // (cinema-favorites.json). cinemaFavoritesOpen — открыта ли вкладка
+    // «Избранное»: сетка окна показывает тогда только сохранённые фильмы.
+    cinemaFavorites: [],
+    cinemaFavoritesOpen: false,
     // Момент последней записи места просмотра: timeupdate не чаще раза в 5 с.
     cinemaProgressAt: 0,
     cinemaCatalogSource: "",
@@ -585,7 +597,7 @@
     cinemaCatalogSort: "fresh",
     // Фильтр «Без трейлеров (> 40 мин)»: скрывает трейлеры и короткие ролики.
     cinemaCatalogNoTrailers: false,
-    // Витрина Kodik: показывается при пустом поле поиска. mode — popular
+    // Витрина Rutube: показывается при пустом поле поиска. mode — popular
     // (популярное) или new (новинки), decade — десятилетие («1990»…), genre —
     // жанр строчными («комедия»), kind — вид карточки (movie/serial/…).
     cinemaCatalogFeatured: false,
@@ -593,6 +605,15 @@
     cinemaCatalogDecade: "",
     cinemaCatalogGenre: "",
     cinemaCatalogKind: "",
+    // Витрина по умолчанию держит 100 карточек: featuredLimit — сколько
+    // запрошено сейчас, featuredTotal — сколько всего нашлось по фильтрам
+    // (ответ сервера), по ним кнопка «Показать ещё» решает, есть ли что
+    // догружать. moreLoading — идёт догрузка следующей сотни,
+    // keepScroll — сетку не дёргаем к началу при догрузке.
+    cinemaCatalogFeaturedLimit: 0,
+    cinemaCatalogFeaturedTotal: 0,
+    cinemaCatalogMoreLoading: false,
+    cinemaCatalogKeepScroll: false,
     // Сколько карточек каждого вида нашлось в поиске (ответ сервера):
     // по ним строка чипов показывает только встретившиеся виды.
     cinemaCatalogKindCounts: {},
@@ -1413,6 +1434,8 @@
     "Детектив": "Detective",
     "Мелодрама": "Melodrama",
     "Загружаю витрину…": "Loading the showcase…",
+    "Загружаю…": "Loading…",
+    "Показать ещё": "Show more",
     "Ничего не нашлось: попробуйте другие фильтры.":
       "Nothing was found: try other filters.",
     "Ищу…": "Searching…",
@@ -2131,6 +2154,17 @@
     "Просмотров пока нет": "Nothing watched yet",
     "Каталог открывается у того, кто создал комнату":
       "The catalog opens for the one who created the room",
+    // ---------- кинозал: избранное ----------
+    "Избранное": "Favorites",
+    "Избранные фильмы: сохраняются в приложении и не пропадают после перезапуска":
+      "Favorite movies: kept in the app and survive a restart",
+    "В избранное": "Add to favorites",
+    "В избранном": "In favorites",
+    "Убрать из избранного": "Remove from favorites",
+    "В избранном пока пусто": "No favorites yet",
+    "Здесь появятся избранные фильмы": "Your favorite movies will appear here",
+    "Нажмите на закладку на карточке фильма или в его подробностях — он останется здесь и после перезапуска.":
+      "Press the bookmark on a movie card or in its details — the movie stays here even after a restart.",
   };
 
   // Фразы с подстановками: имя участника, число, название игры.
@@ -2243,7 +2277,9 @@
     [/^Не удалось открыть файл: (.+)$/, "Could not open the file: $1"],
     [/^Не удалось загрузить видео: (.+)$/, "Could not load the video: $1"],
     [/^Найдено фильмов: (\d+)$/, "Movies found: $1"],
-    [/^Витрина Kodik: (\d+)$/, "Kodik showcase: $1"],
+    [/^Витрина Rutube: (\d+) из (\d+)$/, "Rutube showcase: $1 of $2"],
+    [/^Витрина Rutube: (\d+)$/, "Rutube showcase: $1"],
+    [/^Показано (\d+) из (\d+)$/, "Showing $1 of $2"],
     [/^Витрина недоступна: (.+)$/, "The showcase is unavailable: $1"],
     [/^Ищу по всем источникам: (.+)$/, "Searching all sources: $1"],
     [/^Каталог недоступен: (.+)$/, "The catalog is unavailable: $1"],
@@ -2285,6 +2321,10 @@
     [/^(\\d+) карт$/, "$1 cards"],
     // ---------- кинозал: каталог, варианты и ключи ----------
     [/^Продолжить: (.+)$/, "Resume: $1"],
+    // Избранное: счётчик на чипе и тосты добавления/удаления.
+    [/^В избранном: (\d+)$/, "In favorites: $1"],
+    [/^Добавлено в избранное: «(.+)»$/, "Added to favorites: “$1”"],
+    [/^Убрано из избранного: «(.+)»$/, "Removed from favorites: “$1”"],
     [/^Смотрю серию (\d+)$/, "Watching episode $1"],
     [/^Сезон (\\d+)$/, "Season $1"],
     [/^Серия (\\d+)$/, "Episode $1"],
@@ -2552,6 +2592,8 @@
       refreshRulesModal,
       // Тексты кнопки поиска и индикатора в шапке собираются в скрипте.
       () => emailRender(),
+      // Подписи закладок избранного и счётчик на чипе тоже собираются в коде.
+      () => cinemaFavoritesRefresh(),
     ];
     jobs.forEach((job) => {
       try {
@@ -12293,6 +12335,256 @@
     return `/api/cinema/poster?url=${encodeURIComponent(value)}`;
   }
 
+  // --- Избранные фильмы каталога --- //
+  // Список хранится дважды: на сервере (cinema-favorites.json рядом с
+  // настройками — переживает перезапуск и общий для всех вкладок) и в
+  // localStorage (копия на случай, если сервер недоступен). Гость, открывший
+  // ссылку в браузере, держит избранное только у себя: на сервер хоста он
+  // не пишет.
+  const CINEMA_FAVORITES_KEY = "cinema-favorites";
+  const CINEMA_FAVORITES_LIMIT = 200;
+
+  function cinemaFavoriteKey(item) {
+    if (!item || !item.source || !item.id) {
+      return "";
+    }
+    return `${item.source}:${item.id}`;
+  }
+
+  // Карточка избранного: только те поля, что нужны, чтобы показать фильм
+  // снова в сетке каталога и открыть его детали.
+  function cinemaFavoriteRow(item, added) {
+    if (!item || !item.source || !item.id) {
+      return null;
+    }
+    return {
+      source: String(item.source),
+      id: String(item.id),
+      title: String(item.title || ""),
+      year: String(item.year || ""),
+      genre: String(item.genre || ""),
+      rating: String(item.rating || ""),
+      poster: String(item.poster || ""),
+      kind: String(item.kind || ""),
+      link: String(item.link || ""),
+      overview: String(item.overview || ""),
+      voice: String(item.voice || ""),
+      note: String(item.note || ""),
+      duration: Number(item.duration) || 0,
+      published_ts: Number(item.published_ts) || 0,
+      views: Number(item.views) || 0,
+      added: Number(added) || Number(item.added) || Date.now(),
+    };
+  }
+
+  function cinemaFavoriteHas(item) {
+    const key = cinemaFavoriteKey(item);
+    if (!key) {
+      return false;
+    }
+    return (state.cinemaFavorites || []).some(
+      (row) => cinemaFavoriteKey(row) === key
+    );
+  }
+
+  function cinemaFavoritesLoad() {
+    const rows = cinemaHistoryLoad(CINEMA_FAVORITES_KEY, CINEMA_FAVORITES_LIMIT);
+    state.cinemaFavorites = rows.map((row) => cinemaFavoriteRow(row)).filter(Boolean);
+    return state.cinemaFavorites;
+  }
+
+  function cinemaFavoritesSave() {
+    cinemaHistorySave(CINEMA_FAVORITES_KEY, state.cinemaFavorites || []);
+  }
+
+  // Отправка списка на сервер: сервер чистит поля и возвращает то, что реально
+  // сохранил, — им и заменяем локальную копию.
+  async function cinemaFavoritesPush() {
+    if (state.guestView) {
+      return state.cinemaFavorites;
+    }
+    try {
+      const response = await fetch("/api/cinema/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: state.cinemaFavorites || [] }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload && Array.isArray(payload.items)) {
+        state.cinemaFavorites = payload.items
+          .map((row) => cinemaFavoriteRow(row))
+          .filter(Boolean);
+        cinemaFavoritesSave();
+      }
+    } catch (error) {
+      // Сервер недоступен: список остаётся в localStorage.
+    }
+    return state.cinemaFavorites;
+  }
+
+  // Загрузка списка с сервера при открытии окна каталога: серверный список
+  // главнее, а записи, добавленные локально до ответа, докладываются наверх.
+  async function cinemaFavoritesSync() {
+    if (state.guestView) {
+      return state.cinemaFavorites;
+    }
+    try {
+      const response = await fetch("/api/cinema/favorites");
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload || !Array.isArray(payload.items)) {
+        return state.cinemaFavorites;
+      }
+      const rows = payload.items.map((row) => cinemaFavoriteRow(row)).filter(Boolean);
+      const known = {};
+      rows.forEach((row) => {
+        known[cinemaFavoriteKey(row)] = true;
+      });
+      const extra = (state.cinemaFavorites || []).filter(
+        (row) => !known[cinemaFavoriteKey(row)]
+      );
+      state.cinemaFavorites = rows.concat(extra).slice(0, CINEMA_FAVORITES_LIMIT);
+      cinemaFavoritesSave();
+      cinemaFavoritesRefresh();
+      if (state.cinemaFavoritesOpen) {
+        cinemaCatalogRender();
+      }
+      if (extra.length) {
+        cinemaFavoritesPush();
+      }
+    } catch (error) {
+      // Сервер недоступен — остаётся копия из localStorage.
+    }
+    return state.cinemaFavorites;
+  }
+
+  // Перерисовка всех «закладочных» подписей: карточки сетки, детали, чип.
+  function cinemaFavoritesRefresh() {
+    if (ui.cinemaCatalogGrid) {
+      Array.from(ui.cinemaCatalogGrid.querySelectorAll(".cinema-card")).forEach(
+        (card) => {
+          const button = card.querySelector(".cinema-card-fav");
+          if (!button) {
+            return;
+          }
+          const active = cinemaFavoriteHas({
+            source: card.dataset.source,
+            id: card.dataset.id,
+          });
+          button.classList.toggle("is-active", active);
+          button.setAttribute("aria-pressed", active ? "true" : "false");
+          const label = t(active ? "Убрать из избранного" : "В избранное");
+          button.title = label;
+          button.setAttribute("aria-label", label);
+        }
+      );
+    }
+    cinemaFavoritesRender();
+    cinemaDetailsFavRender();
+  }
+
+  // Чип «Избранное» в окне каталога: класс, счётчик и состояние вкладки.
+  function cinemaFavoritesRender() {
+    const bar = ui.cinemaCatalogFavbar;
+    if (bar) {
+      bar.hidden = false;
+    }
+    const chip = ui.cinemaCatalogFavoriteChip;
+    const open = Boolean(state.cinemaFavoritesOpen);
+    if (chip) {
+      chip.classList.toggle("is-active", open);
+      chip.setAttribute("aria-pressed", open ? "true" : "false");
+    }
+    if (ui.cinemaCatalogFavoriteCount) {
+      const total = (state.cinemaFavorites || []).length;
+      ui.cinemaCatalogFavoriteCount.textContent = total ? String(total) : "";
+      ui.cinemaCatalogFavoriteCount.hidden = !total;
+    }
+  }
+
+  // Кнопка-закладка в деталях фильма: подсвечена, если фильм уже в избранном.
+  function cinemaDetailsFavRender() {
+    const button = ui.cinemaDetailsFav;
+    if (!button) {
+      return;
+    }
+    const picked = state.cinemaCatalogPick;
+    const active = Boolean(picked && picked.item) && cinemaFavoriteHas(picked.item);
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+    const label = t(active ? "Убрать из избранного" : "В избранное");
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
+
+  // Клик по закладке: фильм добавляется в избранное или убирается оттуда.
+  function cinemaFavoriteToggle(item) {
+    const row = cinemaFavoriteRow(item);
+    if (!row) {
+      return false;
+    }
+    const key = cinemaFavoriteKey(row);
+    const rows = state.cinemaFavorites || [];
+    const exists = rows.some((entry) => cinemaFavoriteKey(entry) === key);
+    if (exists) {
+      state.cinemaFavorites = rows.filter(
+        (entry) => cinemaFavoriteKey(entry) !== key
+      );
+    } else {
+      state.cinemaFavorites = [row].concat(rows).slice(0, CINEMA_FAVORITES_LIMIT);
+    }
+    cinemaFavoritesSave();
+    const name = cinemaCleanTitle(row.title) || t("Фильм");
+    showToast(
+      exists
+        ? `Убрано из избранного: «${name}»`
+        : `Добавлено в избранное: «${name}»`
+    );
+    cinemaFavoritesRefresh();
+    // Открытая вкладка «Избранное» показывает актуальный список.
+    if (state.cinemaFavoritesOpen) {
+      cinemaCatalogRender();
+    }
+    cinemaFavoritesPush();
+    return !exists;
+  }
+
+  // Вкладка «Избранное» закрывается без перерисовки сетки: вызывающий код
+  // (поиск, витрина, детали) сам обновит окно.
+  function cinemaFavoritesStandDown() {
+    state.cinemaFavoritesOpen = false;
+    if (ui.cinemaCatalogWindow) {
+      ui.cinemaCatalogWindow.classList.remove("is-favorites");
+    }
+    cinemaFavoritesRender();
+  }
+
+  // Показ вкладки «Избранное»: сетка показывает только сохранённые фильмы,
+  // поиск и фильтры уступают ей место (правила в styles.css).
+  function cinemaFavoritesShow(visible) {
+    const next = Boolean(visible);
+    if (!next) {
+      cinemaFavoritesStandDown();
+      cinemaCatalogRender();
+      return false;
+    }
+    if (!state.cinemaFavoritesOpen) {
+      state.cinemaFavoritesOpen = true;
+      if (ui.cinemaCatalogWindow) {
+        ui.cinemaCatalogWindow.classList.add("is-favorites");
+      }
+      // Детали и история место вкладке уступают.
+      cinemaHistoryShow(false);
+      cinemaDetailsHide();
+    }
+    cinemaFavoritesRender();
+    cinemaCatalogRender();
+    return state.cinemaFavoritesOpen;
+  }
+
+  function cinemaFavoritesToggle() {
+    return cinemaFavoritesShow(!state.cinemaFavoritesOpen);
+  }
+
   async function cinemaCatalogLoadSources() {
     try {
       const response = await fetch("/api/cinema/catalog/sources");
@@ -12328,11 +12620,15 @@
     { id: "cartoon", title: "Мультфильмы" },
     { id: "anime", title: "Аниме" },
   ];
-  // Режимы витрины Kodik: популярное по рейтингу и новинки по году.
+  // Режимы витрины Rutube: популярное по просмотрам и новинки по году.
   const CINEMA_MODE_CHIPS = [
     { id: "popular", title: "Популярное" },
     { id: "new", title: "Новинки" },
   ];
+  // Витрина отдаёт 100 карточек за раз: кнопка «Показать ещё» просит следующую
+  // сотню, пока сервер не упрётся в свой потолок (все четыре полки Rutube).
+  const CINEMA_FEATURED_PAGE = 100;
+  const CINEMA_FEATURED_LIMIT_MAX = 400;
 
   function cinemaKindOf(item) {
     const raw = String((item && item.kind) || "").trim().toLowerCase();
@@ -12669,14 +12965,156 @@
     return playlist.concat(single);
   }
 
+  // Карточка фильма в сетке каталога: постер, название, метаданные, факты,
+  // бейджи и кнопка-закладка в углу постера. Разметка — div с role="button":
+  // внутри карточки живёт своя кнопка «В избранное», вложенные <button> в
+  // <button> недопустимы. Геометрия карточки осталась прежней: закладка
+  // лежит поверх постера и раскладку не двигает.
+  function cinemaCatalogCard(item) {
+    if (!item || !item.source || !item.id) {
+      return null;
+    }
+    const card = document.createElement("div");
+    card.className = "cinema-card";
+    card.setAttribute("role", "button");
+    card.tabIndex = 0;
+    card.dataset.source = String(item.source);
+    card.dataset.id = String(item.id);
+    card.title = item.link || item.title || "";
+    const posterUrl = cinemaCatalogPosterUrl(item.poster);
+    if (posterUrl) {
+      const img = document.createElement("img");
+      img.className = "cinema-card-poster";
+      img.loading = "lazy";
+      img.alt = "";
+      img.src = posterUrl;
+      img.addEventListener("error", () => {
+        img.classList.add("is-empty");
+      });
+      card.appendChild(img);
+    } else {
+      const stub = document.createElement("span");
+      stub.className = "cinema-card-poster is-empty";
+      card.appendChild(stub);
+    }
+    const info = document.createElement("span");
+    info.className = "cinema-card-info";
+    const title = document.createElement("span");
+    title.className = "cinema-card-title";
+    title.textContent = cinemaCleanTitle(item.title);
+    info.appendChild(title);
+    // Строка «год · жанр · рейтинг · длительность»: что есть из метаданных,
+    // то и показываем (длительность приходит в секундах).
+    const meta = [
+      item.year,
+      item.genre,
+      item.rating ? `★ ${item.rating}` : "",
+      cinemaHumanDuration(item.duration),
+    ]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean);
+    if (meta.length) {
+      const metaRow = document.createElement("span");
+      metaRow.className = "cinema-card-meta";
+      metaRow.textContent = meta.join(" · ");
+      info.appendChild(metaRow);
+    }
+    // Факты карточки: когда ролик залит на сайт и сколько у него просмотров.
+    // Источники, которые этих полей не отдают (HDVB, Kodik), строку не
+    // показывают — карточка остаётся прежней.
+    const facts = [
+      cinemaHumanUploadDate(item.published_ts),
+      cinemaHumanViewsShort(item.views),
+    ]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean);
+    if (facts.length) {
+      const factsRow = document.createElement("span");
+      factsRow.className = "cinema-card-facts";
+      factsRow.textContent = facts.join(" · ");
+      info.appendChild(factsRow);
+    }
+    // Нижняя строка: «Фильм»/«Сериал», «Плейлист · N серий», озвучка и
+    // название источника — по ним видно, что это за тайтл и откуда он.
+    const tags = document.createElement("span");
+    tags.className = "cinema-card-tags";
+    tags.appendChild(cinemaCardKindBadge(item));
+    const playlistLabel = cinemaPlaylistText(item);
+    if (playlistLabel) {
+      const playlist = document.createElement("span");
+      playlist.className = "cinema-card-playlist";
+      playlist.textContent = playlistLabel;
+      tags.appendChild(playlist);
+    }
+    const voiceBadge = cinemaVoiceBadge(item);
+    if (voiceBadge) {
+      tags.appendChild(voiceBadge);
+    }
+    const badge = document.createElement("span");
+    badge.className = "cinema-card-badge";
+    badge.textContent = cinemaSourceTitle(item.source);
+    tags.appendChild(badge);
+    info.appendChild(tags);
+    // Описание в карточке не показываем: оно раскрывается в панели деталей,
+    // чтобы в выдаче помещалось больше фильмов.
+    card.appendChild(info);
+    // Закладка «В избранное»: уголок постера, клик не открывает карточку.
+    const fav = document.createElement("button");
+    fav.type = "button";
+    fav.className = "cinema-card-fav";
+    const marked = cinemaFavoriteHas(item);
+    fav.classList.toggle("is-active", marked);
+    fav.setAttribute("aria-pressed", marked ? "true" : "false");
+    fav.title = t(marked ? "Убрать из избранного" : "В избранное");
+    fav.setAttribute("aria-label", fav.title);
+    const favIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    favIcon.setAttribute("class", "icon");
+    const favUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    favUse.setAttribute("href", "#i-bookmark");
+    favIcon.appendChild(favUse);
+    fav.appendChild(favIcon);
+    fav.addEventListener("click", (event) => {
+      event.stopPropagation();
+      cinemaFavoriteToggle(item);
+    });
+    card.appendChild(fav);
+    // Карточка витрины открывает поиск по всем источникам: у Kodik в
+    // витрине только афиша, а поток ищется обычным поиском. Карточка
+    // выдачи (и вкладки «Избранное») открывает детали фильма.
+    const open = () => {
+      if (state.cinemaCatalogFeatured && !state.cinemaFavoritesOpen) {
+        cinemaCatalogShowcasePick(item);
+      } else {
+        cinemaCatalogStart(item);
+      }
+    };
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (event) => {
+      if (event.target && event.target !== card) {
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
+    return card;
+  }
+
   function cinemaCatalogRender() {
     const grid = ui.cinemaCatalogGrid;
+    // Догрузка «Показать ещё» перерисовывает сетку целиком: позицию скролла
+    // запоминаем и возвращаем, иначе список прыгает к первой карточке.
+    const keepScroll = Boolean(state.cinemaCatalogKeepScroll);
+    const scrollTop = grid && keepScroll ? grid.scrollTop : 0;
+    // Вкладка «Избранное»: сетка показывает только сохранённые фильмы.
+    const favorites = Boolean(state.cinemaFavoritesOpen);
     if (grid) {
       grid.textContent = "";
     }
     const errors = state.cinemaCatalogErrors || {};
     const failedSources = Object.keys(errors);
-    if (failedSources.length && !state.cinemaCatalogLoading) {
+    if (failedSources.length && !state.cinemaCatalogLoading && !favorites) {
       // Причины сбоев источников пишем в журнал браузера, а не в строку
       // статуса: окно выбора фильма остаётся коротким и спокойным.
       console.warn(
@@ -12686,7 +13124,12 @@
     }
     if (ui.cinemaCatalogStatus) {
       let text = "";
-      if (state.cinemaCatalogLoading) {
+      if (favorites) {
+        const total = (state.cinemaFavorites || []).length;
+        text = total
+          ? t("В избранном") + ": " + total
+          : t("В избранном пока пусто");
+      } else if (state.cinemaCatalogLoading) {
         if (state.cinemaCatalogNotice) {
           text = t(`Ищу по всем источникам: ${state.cinemaCatalogNotice}`);
         } else {
@@ -12698,7 +13141,15 @@
         if (!(state.cinemaCatalogItems || []).length) {
           text = t("Ничего не нашлось: попробуйте другие фильтры.");
         } else {
-          text = t(`Витрина Kodik: ${state.cinemaCatalogItems.length}`);
+          const shown = state.cinemaCatalogItems.length;
+          const total = Number(state.cinemaCatalogFeaturedTotal) || shown;
+          // Когда сервер собрал больше карточек, чем показано, видно, сколько
+          // всего есть: «Витрина Rutube: 100 из 357».
+          text = t(
+            total > shown
+              ? `Витрина Rutube: ${shown} из ${total}`
+              : `Витрина Rutube: ${shown}`
+          );
         }
       } else if (!state.cinemaCatalogQuery) {
         text = t("Введите название фильма — поиск идёт по всем источникам.");
@@ -12710,107 +13161,78 @@
       ui.cinemaCatalogStatus.textContent = text;
     }
     if (!grid) {
+      cinemaCatalogRenderMore();
+      return;
+    }
+    if (favorites) {
+      // Вкладка «Избранное»: карточки сохранённых фильмов в порядке
+      // добавления, а пустой список объясняет, как фильм сюда попадает.
+      const rows = (state.cinemaFavorites || []).slice();
+      if (!rows.length) {
+        const empty = document.createElement("div");
+        empty.className = "cinema-favorites-empty";
+        const title = document.createElement("span");
+        title.className = "cinema-favorites-empty-title";
+        title.textContent = t("Здесь появятся избранные фильмы");
+        empty.appendChild(title);
+        const hint = document.createElement("span");
+        hint.className = "cinema-favorites-empty-hint";
+        hint.textContent = t(
+          "Нажмите на закладку на карточке фильма или в его подробностях — он останется здесь и после перезапуска."
+        );
+        empty.appendChild(hint);
+        grid.appendChild(empty);
+        cinemaCatalogRenderMore();
+        return;
+      }
+      rows.forEach((item) => {
+        grid.appendChild(cinemaCatalogCard(item));
+      });
+      cinemaCatalogRenderMore();
       return;
     }
     cinemaCatalogOrdered(state.cinemaCatalogItems).forEach((item) => {
-      if (!item || !item.source || !item.id) {
-        return;
+      const card = cinemaCatalogCard(item);
+      if (card) {
+        grid.appendChild(card);
       }
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "cinema-card";
-      card.dataset.source = String(item.source);
-      card.dataset.id = String(item.id);
-      card.title = item.link || item.title || "";
-      const posterUrl = cinemaCatalogPosterUrl(item.poster);
-      if (posterUrl) {
-        const img = document.createElement("img");
-        img.className = "cinema-card-poster";
-        img.loading = "lazy";
-        img.alt = "";
-        img.src = posterUrl;
-        img.addEventListener("error", () => {
-          img.classList.add("is-empty");
-        });
-        card.appendChild(img);
-      } else {
-        const stub = document.createElement("span");
-        stub.className = "cinema-card-poster is-empty";
-        card.appendChild(stub);
-      }
-      const info = document.createElement("span");
-      info.className = "cinema-card-info";
-      const title = document.createElement("span");
-      title.className = "cinema-card-title";
-      title.textContent = cinemaCleanTitle(item.title);
-      info.appendChild(title);
-      // Строка «год · жанр · рейтинг · длительность»: что есть из метаданных,
-      // то и показываем (длительность приходит в секундах).
-      const meta = [
-        item.year,
-        item.genre,
-        item.rating ? `★ ${item.rating}` : "",
-        cinemaHumanDuration(item.duration),
-      ]
-        .map((value) => String(value || "").trim())
-        .filter(Boolean);
-      if (meta.length) {
-        const metaRow = document.createElement("span");
-        metaRow.className = "cinema-card-meta";
-        metaRow.textContent = meta.join(" · ");
-        info.appendChild(metaRow);
-      }
-      // Факты карточки: когда ролик залит на сайт и сколько у него просмотров.
-      // Источники, которые этих полей не отдают (HDVB, Kodik), строку не
-      // показывают — карточка остаётся прежней.
-      const facts = [
-        cinemaHumanUploadDate(item.published_ts),
-        cinemaHumanViewsShort(item.views),
-      ]
-        .map((value) => String(value || "").trim())
-        .filter(Boolean);
-      if (facts.length) {
-        const factsRow = document.createElement("span");
-        factsRow.className = "cinema-card-facts";
-        factsRow.textContent = facts.join(" · ");
-        info.appendChild(factsRow);
-      }
-      // Нижняя строка: «Фильм»/«Сериал», «Плейлист · N серий», озвучка и
-      // название источника — по ним видно, что это за тайтл и откуда он.
-      const tags = document.createElement("span");
-      tags.className = "cinema-card-tags";
-      tags.appendChild(cinemaCardKindBadge(item));
-      const playlistLabel = cinemaPlaylistText(item);
-      if (playlistLabel) {
-        const playlist = document.createElement("span");
-        playlist.className = "cinema-card-playlist";
-        playlist.textContent = playlistLabel;
-        tags.appendChild(playlist);
-      }
-      const voiceBadge = cinemaVoiceBadge(item);
-      if (voiceBadge) {
-        tags.appendChild(voiceBadge);
-      }
-      const badge = document.createElement("span");
-      badge.className = "cinema-card-badge";
-      badge.textContent = cinemaSourceTitle(item.source);
-      tags.appendChild(badge);
-      info.appendChild(tags);
-      // Описание в карточке не показываем: оно раскрывается в панели деталей,
-      // чтобы в выдаче помещалось больше фильмов.
-      card.appendChild(info);
-      // Карточка витрины открывает поиск по всем источникам: у Kodik в
-      // витрине только афиша, а поток ищется обычным поиском. Карточка
-      // выдачи открывает детали фильма, как и раньше.
-      card.addEventListener("click", () => {
-        if (state.cinemaCatalogFeatured) {
-          cinemaCatalogShowcasePick(item);
-        } else {
-          cinemaCatalogStart(item);
-        }
-      });
-      grid.appendChild(card);
     });
+    if (keepScroll) {
+      grid.scrollTop = scrollTop;
+    }
+    state.cinemaCatalogKeepScroll = false;
+    cinemaCatalogRenderMore();
+  }
+
+  // Кнопка «Показать ещё»: видна только в витрине, когда сервер собрал больше
+  // карточек, чем уже показано. Пока идёт догрузка следующей сотни — подпись
+  // «Загружаю…» и кнопка заблокирована.
+  function cinemaCatalogRenderMore() {
+    const wrap = ui.cinemaCatalogMore;
+    if (!wrap) {
+      return;
+    }
+    const shown = (state.cinemaCatalogItems || []).length;
+    const total = Number(state.cinemaCatalogFeaturedTotal) || shown;
+    const canMore =
+      Boolean(state.cinemaCatalogFeatured) &&
+      !state.cinemaFavoritesOpen &&
+      !state.cinemaCatalogError &&
+      shown > 0 &&
+      total > shown &&
+      shown < CINEMA_FEATURED_LIMIT_MAX;
+    wrap.hidden = !canMore;
+    if (ui.cinemaCatalogMoreBtn) {
+      ui.cinemaCatalogMoreBtn.disabled = Boolean(state.cinemaCatalogMoreLoading);
+      ui.cinemaCatalogMoreBtn.textContent = t(
+        state.cinemaCatalogMoreLoading ? "Загружаю…" : "Показать ещё"
+      );
+    }
+    if (ui.cinemaCatalogMoreCount) {
+      ui.cinemaCatalogMoreCount.textContent = canMore
+        ? t(`Показано ${shown} из ${total}`)
+        : "";
+    }
   }
 
   async function cinemaCatalogSearch(options) {
@@ -12832,6 +13254,8 @@
     }
     const ticket = (state.cinemaCatalogTicket =
       (state.cinemaCatalogTicket || 0) + 1);
+    // Поиск показывает выдачу: вкладка «Избранное» уступает ему место.
+    cinemaFavoritesStandDown();
     state.cinemaCatalogQuery = query;
     state.cinemaCatalogFeatured = false;
     state.cinemaCatalogLoading = true;
@@ -12892,16 +13316,35 @@
     return state.cinemaCatalogItems;
   }
 
-  // Витрина каталога: популярное и новинки Kodik при пустом поле поиска.
+  // Витрина каталога: популярное и новинки Rutube при пустом поле поиска.
   // Фильтры — режим, десятилетие, жанр и вид; ответ кэширует сервер.
-  async function cinemaCatalogLoadFeatured() {
+  // Витрина держит 100 карточек: options.more (кнопка «Показать ещё») просит
+  // следующую сотню, пока сервер не вернёт все собранные карточки.
+  async function cinemaCatalogLoadFeatured(options) {
+    const opts = options || {};
+    const more = Boolean(opts.more) && Boolean(state.cinemaCatalogFeatured);
+    const previous = Number(state.cinemaCatalogFeaturedLimit) || 0;
+    const limit = more
+      ? Math.min(previous + CINEMA_FEATURED_PAGE, CINEMA_FEATURED_LIMIT_MAX)
+      : CINEMA_FEATURED_PAGE;
     const ticket = (state.cinemaCatalogTicket =
       (state.cinemaCatalogTicket || 0) + 1);
+    // Витрина показывает полки: вкладка «Избранное» уступает ей место.
+    cinemaFavoritesStandDown();
     state.cinemaCatalogQuery = "";
     state.cinemaCatalogFeatured = true;
-    state.cinemaCatalogLoading = true;
     state.cinemaCatalogError = "";
     state.cinemaCatalogNotice = "";
+    state.cinemaCatalogMoreLoading = more;
+    if (more) {
+      // Догрузка следующей сотни: сетка уже на экране, статус не мигает
+      // «Загружаю витрину…», скролл остаётся на месте.
+      state.cinemaCatalogKeepScroll = true;
+    } else {
+      state.cinemaCatalogFeaturedLimit = limit;
+      state.cinemaCatalogFeaturedTotal = 0;
+      state.cinemaCatalogLoading = true;
+    }
     cinemaCatalogSyncControls();
     cinemaCatalogRenderModes();
     cinemaCatalogRenderKinds();
@@ -12912,6 +13355,7 @@
         decade: String(state.cinemaCatalogDecade || ""),
         genre: String(state.cinemaCatalogGenre || ""),
         kind: String(state.cinemaCatalogKind || ""),
+        limit: String(limit),
       });
       const response = await fetch(
         `/api/cinema/catalog/featured?${params.toString()}`
@@ -12924,18 +13368,32 @@
         // Пока грузилась витрина, пользователь уже начал поиск — ответ устарел.
         return state.cinemaCatalogItems;
       }
+      state.cinemaCatalogFeaturedLimit = limit;
       state.cinemaCatalogItems = Array.isArray(payload.items) ? payload.items : [];
+      // total — сколько карточек всего собрано по фильтрам: по нему кнопка
+      // «Показать ещё» понимает, есть ли что догружать.
+      state.cinemaCatalogFeaturedTotal =
+        Number(payload.total) || state.cinemaCatalogItems.length;
       state.cinemaCatalogErrors =
         payload.errors && typeof payload.errors === "object" ? payload.errors : {};
     } catch (error) {
       if (ticket !== state.cinemaCatalogTicket) {
         return state.cinemaCatalogItems;
       }
-      state.cinemaCatalogItems = [];
+      if (!more) {
+        state.cinemaCatalogItems = [];
+        state.cinemaCatalogFeaturedTotal = 0;
+      }
       state.cinemaCatalogErrors = {};
       state.cinemaCatalogError = `Витрина недоступна: ${(error && error.message) || "ошибка"}`;
     }
     state.cinemaCatalogLoading = false;
+    state.cinemaCatalogMoreLoading = false;
+    if (more) {
+      // Сетка перерисуется с добавленными карточками: держим позицию скролла,
+      // чтобы список не прыгал к первой карточке.
+      state.cinemaCatalogKeepScroll = true;
+    }
     cinemaCatalogRender();
     return state.cinemaCatalogItems;
   }
@@ -13290,6 +13748,8 @@
     if (ui.cinemaDetailsNotice) {
       ui.cinemaDetailsNotice.textContent = String(picked.notice || "");
     }
+    // Закладка «В избранное» в шапке деталей: подсвечена у сохранённого фильма.
+    cinemaDetailsFavRender();
   }
 
   // Список серий в деталях: кнопка на серию («Серия 5 · название · 10:14»),
@@ -13391,8 +13851,10 @@
   }
 
   function cinemaDetailsShow(item, variants, notice, wanted) {
-    // Детали занимают окно целиком: панель истории уступает им место.
+    // Детали занимают окно целиком: панель истории и вкладка «Избранное»
+    // уступают им место.
     cinemaHistoryShow(false);
+    cinemaFavoritesStandDown();
     state.cinemaCatalogPick = {
       item: item,
       variants: Array.isArray(variants) ? variants : [],
@@ -13726,6 +14188,7 @@
     cinemaCatalogSync();
     cinemaDetailsHide();
     cinemaHistoryShow(false);
+    cinemaFavoritesStandDown();
     // Окно открывается с начала выдачи: на телефоне старая прокрутка сетки
     // иначе оставляла бы пользователя посреди прошлого списка.
     if (ui.cinemaCatalogGrid) {
@@ -13734,6 +14197,10 @@
     if (!(state.cinemaCatalogSources || []).length) {
       await cinemaCatalogLoadSources();
     }
+    // Избранное: сначала копия из localStorage, затем список с сервера.
+    cinemaFavoritesLoad();
+    cinemaFavoritesRender();
+    cinemaFavoritesSync();
     cinemaCatalogSyncControls();
     cinemaCatalogRenderChips();
     cinemaCatalogRenderModes();
@@ -13758,6 +14225,7 @@
     state.cinemaCatalogOpen = false;
     cinemaDetailsHide();
     cinemaHistoryShow(false);
+    cinemaFavoritesStandDown();
     cinemaCatalogSync();
     return true;
   }
@@ -13879,6 +14347,21 @@
     if (ui.cinemaCatalogCloseBtn) {
       ui.cinemaCatalogCloseBtn.addEventListener("click", cinemaCatalogClose);
     }
+    // Чип «Избранное»: вкладка с сохранёнными фильмами в окне каталога.
+    if (ui.cinemaCatalogFavoriteChip) {
+      ui.cinemaCatalogFavoriteChip.addEventListener("click", () => {
+        cinemaFavoritesToggle();
+      });
+    }
+    // Закладка в шапке деталей фильма.
+    if (ui.cinemaDetailsFav) {
+      ui.cinemaDetailsFav.addEventListener("click", () => {
+        const picked = state.cinemaCatalogPick;
+        if (picked && picked.item) {
+          cinemaFavoriteToggle(picked.item);
+        }
+      });
+    }
     if (ui.cinemaCatalog) {
       // Клик по затемнённому фону тоже закрывает окно выбора фильма.
       ui.cinemaCatalog.addEventListener("click", (event) => {
@@ -13919,6 +14402,15 @@
         if (state.cinemaCatalogFeatured) {
           cinemaCatalogLoadFeatured();
         }
+      });
+    }
+    // «Показать ещё»: следующая сотня витрины (100 → 200 → 300 → все).
+    if (ui.cinemaCatalogMoreBtn) {
+      ui.cinemaCatalogMoreBtn.addEventListener("click", () => {
+        if (state.cinemaCatalogMoreLoading) {
+          return;
+        }
+        cinemaCatalogLoadFeatured({ more: true });
       });
     }
     // Сортировка выдачи: выбранный порядок запоминается в state и уходит
@@ -18386,6 +18878,12 @@
       }
       if (state.cinemaCatalogPick) {
         cinemaDetailsHide();
+        return;
+      }
+      // Вкладка «Избранное» закрывается раньше окна каталога: сначала
+      // возвращаемся к поиску и витрине.
+      if (state.cinemaFavoritesOpen) {
+        cinemaFavoritesShow(false);
         return;
       }
       cinemaCatalogClose();
@@ -24166,6 +24664,11 @@
     cinemaCatalogClose,
     cinemaCatalogSearch,
     cinemaCatalogStart,
+    cinemaFavoritesToggle,
+    cinemaFavoritesShow,
+    cinemaFavoritesSync,
+    cinemaFavoriteToggle,
+    cinemaFavoritesRefresh,
     finishCinemaViewing,
     tryPlayRemote,
     cinemaEnableSound,

@@ -48,6 +48,13 @@
   --peer-scrim: rgba(10, 11, 14, 0.62);
   --peer-ping: #4ade80;
 
+  /* Плитка участника: подложка кадра видео (камера выключена или её нет),
+     подложка демонстрации экрана и рамка карточки. В тёмной теме подложка
+     почти чёрная, в светлой — мягкий серо-голубой тон и тонкая рамка. */
+  --tile-video-bg: #0d0e10;
+  --tile-screen-bg: #08090b;
+  --tile-border: var(--border-soft);
+
   /* Семантика кинозала и игровых столов: в тёмной теме панели тёмные,
      в светлой — светлые. Значения взяты из прежних хардкодов, поэтому
      тёмная тема выглядит как раньше, а светлая остаётся читаемой. */
@@ -137,6 +144,13 @@ html[data-theme="light"] {
   --peer-fg: #081734;
   --peer-scrim: rgba(255, 255, 255, 0.82);
   --peer-ping: #10714a;
+
+  /* Плитки участников в светлой теме: вместо чёрных прямоугольников —
+     мягкий серо-голубой тон поверх светлого фона карточки и тонкая рамка
+     в палитре логотипа. */
+  --tile-video-bg: rgba(8, 23, 52, 0.04);
+  --tile-screen-bg: rgba(8, 23, 52, 0.05);
+  --tile-border: rgba(26, 87, 105, 0.18);
   --shadow: 0 14px 32px rgba(var(--shadow-rgb), 0.16);
 
   /* Кинозал и игровые столы в светлой теме: светлые панели и тёмный текст. */
@@ -1067,7 +1081,7 @@ body {
   border-radius: 18px;
   overflow: hidden;
   background: radial-gradient(520px 300px at 50% 0%, var(--tile-glow) 0%, var(--bg-card) 62%, var(--bg-main) 100%);
-  border: 2px solid var(--border-soft);
+  border: 2px solid var(--tile-border);
   box-shadow: var(--shadow);
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
@@ -1083,7 +1097,7 @@ body {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  background: #0d0e10;
+  background: var(--tile-video-bg);
   transition: opacity 0.22s ease;
 }
 
@@ -2730,7 +2744,7 @@ body {
 .peer-card.is-screen .peer-video {
   object-fit: contain;
   opacity: 1;
-  background: #08090b;
+  background: var(--tile-screen-bg);
   pointer-events: auto;
 }
 
@@ -5647,7 +5661,9 @@ button.cvet-card.is-playable:hover {
 .cinema-catalog-window.is-details .cinema-catalog-controls,
 .cinema-catalog-window.is-details .cinema-catalog-status,
 .cinema-catalog-window.is-details .cinema-catalog-grid,
+.cinema-catalog-window.is-details .cinema-catalog-more,
 .cinema-catalog-window.is-details .cinema-history,
+.cinema-catalog-window.is-details .cinema-catalog-favbar,
 .cinema-catalog-window.is-history .cinema-catalog-bar,
 .cinema-catalog-window.is-history .cinema-catalog-modes,
 .cinema-catalog-window.is-history .cinema-catalog-kinds,
@@ -5655,8 +5671,86 @@ button.cvet-card.is-playable:hover {
 .cinema-catalog-window.is-history .cinema-catalog-controls,
 .cinema-catalog-window.is-history .cinema-catalog-status,
 .cinema-catalog-window.is-history .cinema-catalog-grid,
-.cinema-catalog-window.is-history .cinema-details {
+.cinema-catalog-window.is-history .cinema-catalog-more,
+.cinema-catalog-window.is-history .cinema-catalog-favbar,
+.cinema-catalog-window.is-history .cinema-details,
+/* Вкладка «Избранное»: сетка показывает только сохранённые фильмы, поэтому
+   чипы источников, режимы витрины, виды, сортировка и «Без трейлеров» ей
+   не нужны. Строка поиска и статус остаются. */
+.cinema-catalog-window.is-favorites .cinema-catalog-modes,
+.cinema-catalog-window.is-favorites .cinema-catalog-kinds,
+.cinema-catalog-window.is-favorites .cinema-catalog-chips,
+.cinema-catalog-window.is-favorites .cinema-catalog-controls,
+.cinema-catalog-window.is-favorites .cinema-catalog-more,
+.cinema-catalog-window.is-favorites .cinema-history,
+.cinema-catalog-window.is-favorites .cinema-details {
   display: none;
+}
+
+/* Строка вкладки «Избранное» в окне каталога: один чип со счётчиком. */
+.cinema-catalog-favbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cinema-catalog-favbar[hidden] {
+  display: none;
+}
+
+.cinema-favorite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cinema-favorite-chip .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.cinema-favorite-chip.is-active .icon {
+  fill: currentColor;
+}
+
+.cinema-favorite-count {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.3);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.cinema-favorite-count[hidden] {
+  display: none;
+}
+
+/* Пустое избранное: подсказка, как добавить фильм. */
+.cinema-favorites-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 26px 16px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 12px;
+  text-align: center;
+}
+
+.cinema-favorites-empty-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cinema-favorites-empty-hint {
+  max-width: 420px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 
 /* Пока открыта история поиска и просмотров, окно тоже не тянет пустую сетку. */
@@ -5711,7 +5805,7 @@ button.cvet-card.is-playable:hover {
   color: var(--text);
 }
 
-/* Витрина Kodik: режимы («Популярное»/«Новинки») и виды карточек — такие же
+/* Витрина Rutube: режимы («Популярное»/«Новинки») и виды карточек — такие же
    ленты чипов, как строка источников. В витрине источники скрыты, а
    сортировка и «Без трейлеров» уступают место выбору года и жанра. */
 .cinema-catalog-modes,
@@ -5917,6 +6011,31 @@ button.cvet-card.is-playable:hover {
   overscroll-behavior: contain;
 }
 
+/* «Показать ещё» под сеткой витрины: кнопка и счётчик «Показано 100 из 357».
+   Обёртка скрыта, пока сервер не собрал больше карточек, чем уже показано:
+   у фильтров с выдачей в 50 карточек кнопки не будет вовсе. */
+.cinema-catalog-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
+
+.cinema-catalog-more[hidden] {
+  display: none;
+}
+
+.cinema-catalog-more .btn {
+  min-width: 140px;
+}
+
+.cinema-catalog-more-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 .cinema-card {
   display: flex;
   flex-direction: row;
@@ -5952,6 +6071,52 @@ button.cvet-card.is-playable:hover {
 
 .cinema-card-poster.is-empty {
   visibility: hidden;
+}
+
+/* Закладка «В избранное»: уголок постера поверх карточки. Карточка стала
+   div с role="button", поэтому у неё есть относительное позиционирование,
+   а геометрия (высота, постер 64×96) осталась прежней. */
+.cinema-card {
+  position: relative;
+}
+
+.cinema-card-fav {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  background: rgba(8, 10, 16, 0.62);
+  color: #e5e7eb;
+  cursor: pointer;
+}
+
+.cinema-card-fav .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.cinema-card-fav:hover,
+.cinema-card-fav:focus-visible {
+  border-color: rgba(var(--accent-rgb), 0.7);
+  color: #ffffff;
+}
+
+.cinema-card-fav.is-active {
+  border-color: rgba(250, 204, 21, 0.85);
+  background: rgba(250, 204, 21, 0.92);
+  color: #1f2937;
+}
+
+.cinema-card-fav.is-active .icon {
+  fill: currentColor;
 }
 
 .cinema-card-info {
@@ -9538,6 +9703,7 @@ body.is-guest-view .upnp-pill {
 
   /* Чипы источников, режимов и видов — одна горизонтально прокручиваемая
      строка. Скролл только внутри этой ленты: всё окно по горизонтали не едет. */
+  .cinema-catalog-favbar,
   .cinema-catalog-chips,
   .cinema-catalog-modes,
   .cinema-catalog-kinds {
@@ -10257,6 +10423,19 @@ body.is-cinema-solo .call-main.is-cinema {
   .cinema-card-poster {
     width: 44px;
     height: 60px;
+  }
+
+  /* Закладка на телефоне меньше: постер 44×60, уголок не закрывает афишу. */
+  .cinema-card-fav {
+    top: 6px;
+    left: 6px;
+    width: 20px;
+    height: 20px;
+  }
+
+  .cinema-card-fav .icon {
+    width: 12px;
+    height: 12px;
   }
 
   .cinema-catalog-chips,
@@ -11533,6 +11712,31 @@ body.shell-android .home-quick .btn {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Закладка «В избранное» в шапке деталей: кнопка-иконка рядом с названием. */
+.cinema-details-fav {
+  flex: 0 0 auto;
+  justify-content: center;
+  gap: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.cinema-details-fav .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.cinema-details-fav.is-active {
+  border-color: rgba(250, 204, 21, 0.85);
+  background: rgba(250, 204, 21, 0.92);
+  color: #1f2937;
+}
+
+.cinema-details-fav.is-active .icon {
+  fill: currentColor;
 }
 
 /* Карточка деталей: компактный постер слева, метаданные и синопсис справа. */

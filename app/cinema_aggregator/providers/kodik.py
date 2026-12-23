@@ -69,19 +69,9 @@ CARTOON_TYPES = (
 )
 ANIME_TYPES = ("anime", "anime-serial")
 
-# Витрина: порядок выдачи «Популярное» (рейтинг Кинопоиска) и «Новинки» (год).
-# Проверено на живом API: sort=views открытый токен игнорирует.
-FEATURED_SORTS = ("kinopoisk_rating", "year")
-# Десятилетия витрины: год начала → десять лет через запятую. Kodik принимает
-# список лет в параметре year, а диапазоны вида 1990-1999 отклоняет (400).
-FEATURED_DECADES: Dict[str, Tuple[int, int]] = {
-    "1980": (1980, 1989),
-    "1990": (1990, 1999),
-    "2000": (2000, 2009),
-    "2010": (2010, 2019),
-    "2020": (2020, 2029),
-}
-_FEATURED_CACHE = TTLCache(ttl=900.0, limit=48)
+# Витрину каталога отдаёт Rutube (см. providers/rutube.py): у Kodik её больше
+# нет — открытый API отдавал по одному тайтлу на десяток озвучек и без
+# просмотров, даты и длительности.
 _RESULTS_CACHE = TTLCache(ttl=600.0, limit=64)
 _PLAYER_CACHE = TTLCache(ttl=3600.0, limit=32)
 _SCRIPTS: Dict[str, str] = {}
@@ -231,23 +221,6 @@ def _overview(row: Dict[str, Any]) -> str:
     return " ".join(str(text).split())[:600]
 
 
-def _card_name(row: Dict[str, Any]) -> str:
-    """Название карточки: «Русское / Оригинальное», если отличаются."""
-    title = str(row.get("title") or "").strip()
-    original = str(row.get("title_orig") or "").strip()
-    name = title or original
-    if title and original and original.lower() != title.lower():
-        name = f"{title} / {original}"
-    return name
-
-
-def _rating_number(value: Any) -> float:
-    try:
-        return float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Поиск Kodik по названию (одна карточка на тайтл)."""
     url = (
@@ -304,110 +277,6 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         if len(items) >= limit:
             break
     return items
-
-
-def _featured_years(decade: str) -> str:
-    """Список лет десятилетия для параметра ``year``: «1990» → «1990,…,1999»."""
-    limits = FEATURED_DECADES.get(str(decade or "").strip())
-    if not limits:
-        return ""
-    start, end = limits
-    return ",".join(str(year) for year in range(start, end + 1))
-
-
-def _featured_url(options: Dict[str, Any], sort: str, years: str, genre: str) -> str:
-    url = (
-        f"{_api(options)}/list?token={KODIK_PUBLIC_TOKEN}&limit=100"
-        f"&sort={sort}&with_material_data=true"
-    )
-    if years:
-        url += f"&year={quote(years, safe=',')}"
-    if genre:
-        url += f"&genres={quote(genre)}"
-    return url
-
-
-def _featured_item(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Карточка витрины из строки ``/list`` Kodik (``with_material_data``)."""
-    item_id = str(row.get("id") or "").strip()
-    name = _card_name(row)
-    if not item_id or not name:
-        return None
-    return {
-        "source": SOURCE_ID,
-        "id": item_id,
-        "title": name,
-        "year": year_of(row.get("year"), name),
-        "note": "Kodik",
-        "poster": _poster(row),
-        "duration": 0,
-        "link": f"https://kodikplayer.com/{item_id}",
-        "overview": _overview(row),
-        "genre": _genres(row),
-        "rating": _rating(_meta(row).get("kinopoisk_rating")),
-        "kind": _kind_of(row, name),
-        "published_ts": 0,
-        "views": 0,
-    }
-
-
-def featured(
-    mode: str = "popular",
-    decade: str = "",
-    genre: str = "",
-    limit: int = 100,
-    options: Optional[Dict[str, Any]] = None,
-) -> List[Dict[str, Any]]:
-    """Витрина Kodik: «популярное» или «новинки» с фильтрами по году и жанру.
-
-    ``mode``: ``popular`` — по рейтингу Кинопоиска (``sort=kinopoisk_rating``),
-    ``new`` — по году выпуска (``sort=year``); ``decade``: «1980»/«1990»/
-    «2000»/«2010»/«2020» — десятилетие уходит в параметр ``year`` списком лет;
-    ``genre``: русское название жанра строчными («комедия», «боевик»).
-    Повторы одного тайтла из разных озвучек склеиваются по «название + год»,
-    остаётся карточка с лучшим рейтингом. Ответ кэшируется на 15 минут.
-    """
-    cfg = options if isinstance(options, dict) else {}
-    order = str(mode or "").strip().lower()
-    if order not in ("popular", "new"):
-        order = "popular"
-    sort = "kinopoisk_rating" if order == "popular" else "year"
-    decade_key = str(decade or "").strip()
-    years = _featured_years(decade_key)
-    if not years:
-        decade_key = ""
-    genre_key = " ".join(str(genre or "").split()).lower()[:32]
-    try:
-        cap = max(1, min(int(limit or 100), 100))
-    except (TypeError, ValueError):
-        cap = 100
-    cache_key = f"{_api(cfg)}|{order}|{decade_key}|{genre_key}"
-    cached = _FEATURED_CACHE.get(cache_key)
-    if not isinstance(cached, list):
-        data = get_json(
-            _featured_url(cfg, sort, years, genre_key),
-            headers=_headers(),
-            timeout=20,
-            what="Kodik",
-        )
-        rows: List[Dict[str, Any]] = []
-        index: Dict[str, int] = {}
-        for row in _rows(data):
-            item = _featured_item(row)
-            if not item:
-                continue
-            key = f"{str(item.get('title') or '').lower()}|{item.get('year') or ''}"
-            position = index.get(key)
-            if position is None:
-                index[key] = len(rows)
-                rows.append(item)
-                continue
-            if _rating_number(item.get("rating")) > _rating_number(
-                rows[position].get("rating")
-            ):
-                rows[position] = item
-        cached = _FEATURED_CACHE.put(cache_key, rows)
-    return list(cached)[:cap]
 
 
 def _by_id(item_id: str, options: Dict[str, Any]) -> List[Dict[str, Any]]:

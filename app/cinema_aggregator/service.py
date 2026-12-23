@@ -51,13 +51,18 @@ SEARCH_TTL = 600.0
 PLAY_TTL = 600.0
 VARIANTS_TTL = 600.0
 CACHE_LIMIT = 64
-# Витрина каталога (популярное и новинки Kodik): порядок, срок кэша и сколько
-# карточек просим у Kodik — вид фильтруется уже после ответа, поэтому берём
-# всю страницу на 100 карточек.
+# Витрина каталога (популярное и новинки Rutube): порядок, срок кэша и сколько
+# карточек просим у Rutube. Поиск Rutube отдаёт не больше 100 роликов на полку
+# и не листается (page/offset не работают), поэтому витрина собирает все четыре
+# полки сразу — до 357 карточек. Показываем 100, кнопка «Показать ещё» в
+# интерфейсе добавляет по 100 до потолка 400: остальное уже лежит в кэше
+# выдачи Rutube, сеть повторно не дёргается.
 FEATURED_MODES = ("popular", "new")
 FEATURED_DEFAULT = "popular"
 FEATURED_TTL = 900.0
-FEATURED_FETCH = 100
+FEATURED_LIMIT = 100
+FEATURED_LIMIT_MAX = 400
+FEATURED_FETCH = 400
 # Сколько источников опрашиваем одновременно: 4 площадки по очереди — это
 # десяток секунд ожидания, а параллельно — 3-5 секунд.
 SEARCH_WORKERS = 4
@@ -425,16 +430,19 @@ def featured(
     decade: str = "",
     genre: str = "",
     kind: str = "",
-    limit: int = DEFAULT_LIMIT,
+    limit: int = FEATURED_LIMIT,
     options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Витрина онлайн-каталога: ``{mode, decade, genre, kind, items, errors}``.
+    """Витрина онлайн-каталога: ``{mode, decade, genre, kind, limit, total, items, errors}``.
 
-    Витрину отдаёт Kodik: ``mode`` — «popular» (популярное по рейтингу
-    Кинопоиска) или «new» (новинки по году выпуска), ``decade`` — десятилетие
-    («1980»/«1990»/«2000»/«2010»/«2020»), ``genre`` — жанр строчными
-    («комедия», «боевик»), ``kind`` — вид карточки (``KINDS``). Ответ
-    кэшируется на 15 минут; выключенный в настройках Kodik даёт пустой список
+    Витрину отдаёт Rutube: ``mode`` — «popular» (популярное по просмотрам) или
+    «new» (новинки по году выпуска), ``decade`` — десятилетие («1980»/«1990»/
+    «2000»/«2010»/«2020»), ``genre`` — жанр строчными («комедия», «боевик») из
+    ``movie_meta`` Rutube, ``kind`` — полка каталога (``KINDS``). ``limit`` —
+    сколько карточек вернуть (по умолчанию 100, потолок 400: кнопка «Показать
+    ещё» просит следующую сотню), ``total`` — сколько карточек всего собрано по
+    этим фильтрам, чтобы интерфейс знал, есть ли что добавлять. Ответ
+    кэшируется на 15 минут; выключенный в настройках Rutube даёт пустой список
     и причину в ``errors``, а не ошибку запроса.
     """
     cfg = options or {}
@@ -442,14 +450,14 @@ def featured(
     if order not in FEATURED_MODES:
         order = FEATURED_DEFAULT
     decade_key = str(decade or "").strip()
-    if decade_key not in getattr(kodik, "FEATURED_DECADES", {}):
+    if decade_key not in getattr(rutube, "FEATURED_DECADES", {}):
         decade_key = ""
     genre_key = " ".join(str(genre or "").split()).lower()[:32]
     wanted_kind = normalize_kind(kind)
     try:
-        count = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+        count = max(1, min(int(limit or FEATURED_LIMIT), FEATURED_LIMIT_MAX))
     except (TypeError, ValueError):
-        count = DEFAULT_LIMIT
+        count = FEATURED_LIMIT
     cache_key = f"{order}|{decade_key}|{genre_key}|{wanted_kind}|{count}"
     cached = _cache_get(_FEATURED_CACHE, cache_key, FEATURED_TTL)
     if cached is not None:
@@ -459,19 +467,21 @@ def featured(
         "decade": decade_key,
         "genre": genre_key,
         "kind": wanted_kind,
+        "limit": count,
+        "total": 0,
         "items": [],
         "errors": {},
     }
-    if cfg.get(f"{kodik.SOURCE_ID}_enabled") is False:
-        data["errors"][kodik.SOURCE_ID] = "источник выключен в настройках"
+    if cfg.get(f"{rutube.SOURCE_ID}_enabled") is False:
+        data["errors"][rutube.SOURCE_ID] = "источник выключен в настройках"
         return data
     try:
-        found = kodik.featured(order, decade_key, genre_key, FEATURED_FETCH, cfg)
+        found = rutube.featured(order, decade_key, genre_key, wanted_kind, FEATURED_FETCH, cfg)
     except ProviderError as exc:
-        data["errors"][kodik.SOURCE_ID] = str(exc)
+        data["errors"][rutube.SOURCE_ID] = str(exc)
         return data
     except Exception as exc:  # noqa: BLE001
-        data["errors"][kodik.SOURCE_ID] = f"ошибка источника ({exc.__class__.__name__})"
+        data["errors"][rutube.SOURCE_ID] = f"ошибка источника ({exc.__class__.__name__})"
         return data
     rows = [item for item in (found or []) if isinstance(item, dict)]
     if wanted_kind:
@@ -481,6 +491,7 @@ def featured(
             if (normalize_kind(item.get("kind")) or "movie") == wanted_kind
         ]
     data["items"] = rows[:count]
+    data["total"] = len(rows)
     _cache_put(_FEATURED_CACHE, cache_key, data)
     return data
 

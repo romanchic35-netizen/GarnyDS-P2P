@@ -26,12 +26,14 @@ from .common import (
     episode_number,
     hls_streams,
     kind_note,
+    normalize_kind,
     pick_height,
     playlist_matches,
     playlist_note,
     playlist_season,
     quality_label,
     series_kind,
+    series_key,
     unix_ts,
 )
 
@@ -102,6 +104,50 @@ SKIP_WORDS = (
     "клип",
 )
 STREAM_HEADERS = {"Referer": "https://rutube.ru/", "Origin": "https://rutube.ru"}
+
+# --- Витрина каталога ------------------------------------------------------ #
+# Разделы Rutube (id из ``https://rutube.ru/api/video/category/``): 4 —
+# Фильмы, 5 — Сериалы, 7 — Мультфильмы, 41 — Аниме. Лента раздела (``/api/video/
+# category/<id>/``) отдаёт свежие любительские ролики и шортсы (проверено
+# живьём: на первой странице «Фильмов» полнометражных картин десяток на сотню
+# записей), поэтому витрину собирает поиск по названию раздела: в выдаче —
+# настоящие фильмы и сериалы с ``movie_meta`` (жанры), просмотрами и датой.
+FEATURED_SHELVES: Dict[str, Tuple[int, str]] = {
+    "movie": (4, "фильм"),
+    "serial": (5, "сериал"),
+    "cartoon": (7, "мультфильм"),
+    "anime": (41, "аниме"),
+}
+# Пустой вид карточки в витрине значит «Фильмы»: полка по умолчанию.
+FEATURED_DEFAULT_KIND = "movie"
+# Десятилетия витрины: год начала → (первый год, последний год).
+FEATURED_DECADES: Dict[str, Tuple[int, int]] = {
+    "1980": (1980, 1989),
+    "1990": (1990, 1999),
+    "2000": (2000, 2009),
+    "2010": (2010, 2019),
+    "2020": (2020, 2029),
+}
+# Порог длительности витрины по полкам: полнометражный фильм — 40 минут,
+# серия сериала, мультсериала или аниме — 10 минут. Шортсы и нарезки короче
+# порога в витрину не попадают.
+FEATURED_FLOOR: Dict[str, int] = {
+    "movie": FULL_DURATION,
+    "serial": 600,
+    "cartoon": 600,
+    "anime": 600,
+}
+# Потолок витрины: четыре полки дают до 357 уникальных карточек после склейки
+# серий и плейлистов, поэтому больше 400 не просим — лишнее всё равно не
+# набирается, а поиск Rutube отдаёт по 100 роликов на полку.
+FEATURED_LIMIT_MAX = 400
+# Год выпуска в скобках названия Rutube: «Троя (фильм, 2004)» → 2004. В
+# названии бывает и другое четырёхзначное число («Бегущий по лезвию 2049»),
+# поэтому сначала ищется год именно в скобках.
+FEATURED_YEAR_RE = re.compile(r"\(\s*[^()]{0,40}?\b(19\d{2}|20\d{2})\s*\)")
+# Кэш выдачи поиска раздела: ответ витрины сервис кэширует отдельно, а здесь
+# лежат сырые результаты, чтобы фильтры по жанру и десятилетию не дёргали сеть.
+_FEATURED_CACHE = TTLCache(ttl=900.0, limit=48)
 # Адреса балансера живут несколько часов: держим их пять минут, чтобы
 # открытие карточки (варианты) и запуск плеера не дёргали API дважды.
 _STREAM_CACHE = TTLCache(ttl=300.0, limit=64)
@@ -534,6 +580,220 @@ def search(query: str, limit: int, options: Dict[str, Any]) -> List[Dict[str, An
         if len(items) >= limit:
             break
     return _playlist_items(items)
+
+
+def _card_year(title: str) -> str:
+    """Год выпуска из названия Rutube: «Троя (фильм, 2004)» → «2004»."""
+    match = FEATURED_YEAR_RE.search(str(title or ""))
+    if match:
+        return match.group(1)
+    return _year(title)
+
+
+def _genre_key(value: Any = "") -> str:
+    """Жанр для сравнения: строчными, «ё» → «е», без лишних пробелов."""
+    text = str(value or "").replace("ё", "е").replace("Ё", "Е")
+    return " ".join(text.split()).lower()
+
+
+def _genre_match(genres: Any, wanted: str) -> bool:
+    """Есть ли жанр ``wanted`` среди жанров карточки («Боевик, Комедия»)."""
+    key = _genre_key(wanted)
+    if not key:
+        return True
+    names = [_genre_key(part) for part in str(genres or "").split(",")]
+    return key in [name for name in names if name]
+
+
+def _featured_rows(word: str, category: int) -> List[Dict[str, Any]]:
+    """Сырые результаты поиска раздела Rutube (кэш 15 минут).
+
+    Поиск по названию раздела (``query=фильм&category=4``) — единственный
+    способ получить от Rutube настоящие фильмы и сериалы: лента раздела
+    состоит из любительских роликов, а в выдаче поиска есть ``movie_meta``
+    с жанрами, просмотры и дата публикации.
+    """
+    key = f"{category}|{word}"
+    cached = _FEATURED_CACHE.get(key)
+    if isinstance(cached, list):
+        return cached
+    params = {"content_type": "video", "query": word, "category": category}
+    data = fetch_json(f"{SEARCH_URL}?{urlencode(params)}", what="Rutube")
+    results = data.get("results") if isinstance(data, dict) else None
+    rows = [raw for raw in results or [] if isinstance(raw, dict)]
+    _FEATURED_CACHE.put(key, rows)
+    return rows
+
+
+def _featured_cards(word: str, category: int, kind: str) -> List[Dict[str, Any]]:
+    """Карточки витрины одной полки: без мусора, шортсов и повторов.
+
+    Вид карточки задаёт полка (в поиске по слову «фильм» попадаются и
+    сериалы), рейтинг Кинопоиска в витрину не попадает, а повторы одного
+    фильма у разных каналов склеиваются по «название без года + год».
+    """
+    floor = FEATURED_FLOOR.get(kind, 600)
+    cards: List[Dict[str, Any]] = []
+    seen = set()
+    for raw in _featured_rows(word, category):
+        video_id = str(raw.get("id") or "")
+        if not ID_RE.match(video_id) or video_id in seen:
+            continue
+        if raw.get("is_livestream") or raw.get("is_audio") or raw.get("is_deleted"):
+            continue
+        if raw.get("is_adult"):
+            continue
+        title = str(raw.get("title") or "").strip()
+        lowered = title.lower()
+        if not title or any(skip in lowered for skip in SKIP_WORDS):
+            continue
+        if digits(raw.get("duration"), 0) < floor:
+            continue
+        # На полке фильмов не место сериям и выпускам шоу: «Камеди Клаб,
+        # 11 сезон, 28 выпуск» поиск отдаёт по слову «фильм», но это не фильм.
+        if kind == "movie" and episode_number(title)[1] > 0:
+            continue
+        item = _item(raw)
+        item["kind"] = kind
+        item["note"] = "Rutube · " + kind_note(kind)
+        item["rating"] = ""
+        item["year"] = _card_year(title) or str(item.get("year") or "")
+        key = f"{episode_base_title(title)}|{item.get('year') or ''}"
+        if key.strip("|") and key in seen:
+            continue
+        seen.add(key)
+        seen.add(video_id)
+        cards.append(item)
+    return cards
+
+
+def _featured_fold(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Серии одного сериала из выдачи витрины → одна карточка-плейлист.
+
+    Сетевых запросов здесь нет: в карточку попадают те серии, что уже пришли
+    из поиска, — витрина не должна ждать подборки каналов.
+    """
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for card in cards:
+        title = str(card.get("title") or "")
+        _season, episode = episode_number(title)
+        if episode <= 0:
+            continue
+        # Ключ — название сериала до номера серии: название эпизода в него не
+        # входит («Джентльмены 1 сезон 1 серия «Изысканная агрессия»» и вторая
+        # серия того же сериала дают один ключ «джентльмены»).
+        base = series_key(title)
+        if len(base) < 3:
+            continue
+        groups.setdefault(base, []).append(card)
+    hidden = set()
+    folded: Dict[str, Dict[str, Any]] = {}
+    for base in sorted(groups):
+        rows = groups[base]
+        if len(rows) < PLAYLIST_MIN:
+            continue
+        parts = _playlist_parts(rows)
+        if len(parts) < PLAYLIST_MIN:
+            continue
+        rep = max(rows, key=lambda row: digits(row.get("views"), 0))
+        ident = str(rep.get("id") or "")
+        card = dict(rep)
+        card["kind"] = series_kind(
+            str(rep.get("title") or ""),
+            str(rep.get("overview") or ""),
+            str(rep.get("genre") or ""),
+        )
+        card["playlist"] = True
+        card["episodes"] = len(parts)
+        card["note"] = playlist_note(len(parts))
+        card["parts"] = parts[:EPISODE_LIMIT]
+        folded[ident] = card
+        hidden.update(str(row.get("id") or "") for row in rows)
+    if not folded:
+        return list(cards)
+    result: List[Dict[str, Any]] = []
+    shown = set()
+    for card in cards:
+        ident = str(card.get("id") or "")
+        if ident not in hidden:
+            result.append(card)
+            continue
+        if ident in folded and ident not in shown:
+            shown.add(ident)
+            result.append(folded[ident])
+    return result
+
+
+def featured(
+    mode: str = "popular",
+    decade: str = "",
+    genre: str = "",
+    kind: str = "",
+    limit: int = 100,
+    options: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Витрина Rutube: полки каталога с сортировкой по просмотрам или новизне.
+
+    ``mode``: ``popular`` — по просмотрам (``hits``), ``new`` — по году
+    выпуска; ``decade``: «1980»/«1990»/«2000»/«2010»/«2020» — уходит в запрос
+    поиска («фильм 1990») и фильтром по году карточки; ``genre``: русское
+    название жанра строчными («комедия», «боевик») — тоже слово запроса и
+    уточняется по ``movie_meta.genres``; ``kind``: полка каталога
+    (``movie``/``serial``/``cartoon``/``anime``), пусто — все полки сразу;
+    ``limit``: сколько карточек вернуть (по умолчанию 100, потолок
+    ``FEATURED_LIMIT_MAX`` — все четыре полки после склейки).
+
+    Рейтинг Кинопоиска в карточку витрины не попадает: его площадка отдаёт
+    только в ``movie_meta``, а в каталоге рейтингов нет.
+    """
+    order = str(mode or "").strip().lower()
+    if order not in ("popular", "new"):
+        order = "popular"
+    shelf_kind = normalize_kind(kind)
+    decade_key = str(decade or "").strip()
+    decades = FEATURED_DECADES.get(decade_key)
+    if not decades:
+        decade_key = ""
+    genre_key = _genre_key(genre)[:32]
+    try:
+        cap = max(1, min(int(limit or 100), FEATURED_LIMIT_MAX))
+    except (TypeError, ValueError):
+        cap = 100
+    shelves = [shelf_kind] if shelf_kind else list(FEATURED_SHELVES)
+    cards: List[Dict[str, Any]] = []
+    for name in shelves:
+        category, word = FEATURED_SHELVES[name]
+        # Десятилетие уходит в запрос поиска («фильм 1990»): так Rutube отдаёт
+        # фильмы 1990-х (проверено живьём — 73-89 карточек в декаде на сотню
+        # результатов), а поиск по одному слову «фильм» — лишь 2-3.
+        query_word = genre_key or word
+        if decade_key:
+            query_word = f"{query_word} {decade_key}"
+        cards.extend(_featured_cards(query_word, category, name))
+    if genre_key:
+        cards = [card for card in cards if _genre_match(card.get("genre"), genre_key)]
+    if decades:
+        low, high = decades
+        cards = [card for card in cards if low <= digits(card.get("year"), 0) <= high]
+    cards = _featured_fold(cards)
+    if order == "new":
+        # Новинки: сначала свежие по году выпуска, а внутри года — популярные:
+        # иначе верх витрины занимают свежезалитые серии с десятком просмотров.
+        cards.sort(
+            key=lambda card: (
+                -digits(card.get("year"), 0),
+                -digits(card.get("views"), 0),
+                -digits(card.get("published_ts"), 0),
+            )
+        )
+    else:
+        cards.sort(
+            key=lambda card: (
+                -digits(card.get("views"), 0),
+                -digits(card.get("year"), 0),
+            )
+        )
+    return cards[:cap]
 
 
 def _load_streams(video: str) -> Dict[str, Any]:

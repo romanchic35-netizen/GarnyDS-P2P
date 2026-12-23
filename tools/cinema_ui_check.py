@@ -98,19 +98,30 @@ CATALOG_STUB_JS = """(() => {
     const url = String(input && input.url ? input.url : input);
     if (url.indexOf('/api/cinema/catalog/featured') >= 0) {
       window.__cgLastFeatured = url;
-      return reply({ ok: true, mode: 'popular', decade: '', genre: '',
-        kind: '', errors: {}, items: [
-        { source: 'kodik', id: 'k1', title: 'Матрица', year: '1999',
-          note: 'Kodik', poster: 'https://st.kp.yandex.net/p.jpg',
-          link: 'https://kodikplayer.com/k1',
+      const asked = Number((url.match(/[?&]limit=(\\d+)/) || [])[1] || 0);
+      const items = [
+        { source: 'rutube', id: 'k1', title: 'Матрица (фильм, 1999)', year: '1999',
+          note: 'Rutube · фильм', poster: 'https://rtbcdn.ru/p.jpg',
+          link: 'https://rutube.ru/video/k1/',
           overview: 'Нео узнаёт правду о своём мире.',
-          genre: 'фантастика, боевик', rating: '8.5', kind: 'movie',
-          duration: 0, published_ts: 0, views: 0 },
-        { source: 'kodik', id: 'k2', title: 'Наруто', year: '2002',
-          note: 'Kodik', poster: '', link: 'https://kodikplayer.com/k2',
-          overview: 'Аниме о ниндзя.', genre: 'аниме', rating: '8.2',
-          kind: 'anime', duration: 0, published_ts: 0, views: 0 }
-      ] });
+          genre: 'Фантастика, Боевик', rating: '', kind: 'movie',
+          duration: 8160, published_ts: 1700000000, views: 12500 },
+        { source: 'rutube', id: 'k2', title: 'Наруто (аниме, 2002)', year: '2002',
+          note: 'Rutube · аниме', poster: '', link: 'https://rutube.ru/video/k2/',
+          overview: 'Аниме о ниндзя.', genre: 'Аниме', rating: '',
+          kind: 'anime', duration: 1440, published_ts: 1700000000, views: 900 }
+      ];
+      // Всего сервер собрал три карточки: первые 100 показываются сразу,
+      // «Показать ещё» просит следующую сотню и получает третью.
+      if (asked > 100) {
+        items.push({ source: 'rutube', id: 'k3', title: 'Третий (фильм, 2010)',
+          year: '2010', note: 'Rutube · фильм', poster: '',
+          link: 'https://rutube.ru/video/k3/', overview: 'Третий фильм витрины.',
+          genre: 'Драма', rating: '', kind: 'movie', duration: 6000,
+          published_ts: 1700000000, views: 800 });
+      }
+      return reply({ ok: true, mode: 'popular', decade: '', genre: '',
+        kind: '', limit: asked || 100, total: 3, errors: {}, items: items });
     }
     if (url.indexOf('/api/cinema/catalog/search') >= 0) {
       window.__cgLastSearch = url;
@@ -154,6 +165,18 @@ CATALOG_STUB_JS = """(() => {
         { pick: 'v2|0|0|720p', voice: 'Оригинал', season: 0, episode: 0,
           quality: '720p', kind: 'movie' }
       ] });
+    }
+    if (url.indexOf('/api/cinema/favorites') >= 0) {
+      // Избранное: GET отдаёт сохранённый список, POST заменяет его целиком —
+      // ровно как сервер приложения, но без записи в файл на диске.
+      const body = String((init && init.body) || '');
+      let items = window.__cgFavorites || [];
+      if (body) {
+        try { items = (JSON.parse(body).items || []); } catch (error) { items = []; }
+      }
+      window.__cgFavorites = items;
+      window.__cgLastFavorites = body;
+      return reply({ ok: true, items: items, total: items.length });
     }
     if (url.indexOf('/api/cinema/catalog/play') >= 0) {
       const body = String((init && init.body) || '');
@@ -253,16 +276,84 @@ async def check_catalog(page: Page) -> None:
         and showcase.get("kindsShown") is True
         and showcase.get("yearShown") is True
         and showcase.get("genreShown") is True
-        # В витрине порядок задаёт режим Kodik: сортировка и источники скрыты.
+        # В витрине порядок задаёт режим Rutube: сортировка и источники скрыты.
         and showcase.get("sortShown") is False
         and showcase.get("sourcesShown") is False
-        and showcase.get("titles") == ["Матрица", "Наруто"]
+        and showcase.get("titles")
+        == ["Матрица (фильм, 1999)", "Наруто (аниме, 2002)"]
         and showcase.get("badges") == ["Фильм", "Аниме"]
         and "is-movie" in str((showcase.get("badgeClasses") or [""])[0])
         and "is-anime" in str((showcase.get("badgeClasses") or ["", ""])[1])
         and "mode=popular" in str(showcase.get("url") or "")
         and "kind=" in str(showcase.get("url") or "")
-        and str(showcase.get("status") or "") == "Витрина Kodik: 2",
+        # Витрина просит 100 карточек и знает, сколько всего собрал сервер:
+        # статус показывает «показано из всего», а не только число на экране.
+        and "limit=100" in str(showcase.get("url") or "")
+        and str(showcase.get("status") or "") == "Витрина Rutube: 2 из 3",
+    )
+    # Кнопка «Показать ещё»: показывается, когда сервер собрал больше карточек,
+    # чем уже на экране; клик просит следующую сотню и добирает остаток.
+    more = await page.eval(
+        "(() => {"
+        " const wrap = document.getElementById('cinema-catalog-more');"
+        " const btn = document.getElementById('cinema-catalog-more-btn');"
+        " const count = document.getElementById('cinema-catalog-more-count');"
+        " return {"
+        "   shown: Boolean(wrap && !wrap.hidden"
+        "     && getComputedStyle(wrap).display !== 'none'),"
+        "   label: btn ? btn.textContent : '',"
+        "   count: count ? count.textContent : '',"
+        "   disabled: btn ? Boolean(btn.disabled) : null"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: кнопка «Показать ещё» — видна=%s, подпись=%s, счётчик=%s"
+        % (more.get("shown"), more.get("label"), more.get("count")),
+        more.get("shown") is True
+        and str(more.get("label") or "") == "Показать ещё"
+        and str(more.get("count") or "") == "Показано 2 из 3"
+        and more.get("disabled") is False,
+    )
+    if more.get("shown") is True:
+        await page.eval(
+            "(() => {"
+            " const btn = document.getElementById('cinema-catalog-more-btn');"
+            " if (btn) { btn.click(); }"
+            " return true;"
+            "})()"
+        )
+        await wait_for(
+            page,
+            "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 3",
+            8.0,
+        )
+        await asyncio.sleep(0.3)
+    more_after = await page.eval(
+        "(() => {"
+        " const wrap = document.getElementById('cinema-catalog-more');"
+        " const nodes = document.querySelectorAll('#cinema-catalog-grid .cinema-card');"
+        " return {"
+        "   cards: nodes.length,"
+        "   hidden: Boolean(wrap && wrap.hidden),"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || '',"
+        "   url: String(window.__cgLastFeatured || '')"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: догрузка — карточек=%s, кнопка скрыта=%s, статус=%s, url=%s"
+        % (
+            more_after.get("cards"),
+            more_after.get("hidden"),
+            str(more_after.get("status") or "")[:40],
+            str(more_after.get("url") or "")[-24:],
+        ),
+        more_after.get("cards") == 3
+        and more_after.get("hidden") is True
+        and "limit=200" in str(more_after.get("url") or "")
+        and str(more_after.get("status") or "") == "Витрина Rutube: 3",
     )
     state = await page.eval(
         "(() => {"
@@ -1431,6 +1522,329 @@ async def check_history(page: Page) -> None:
     await asyncio.sleep(0.3)
 
 
+async def check_favorites(page: Page) -> None:
+    """Избранное каталога: закладка на карточке, вкладка и сохранение списка."""
+    await page.eval(CATALOG_STUB_JS)
+    await page.eval(
+        "(() => {"
+        " window.__cgFavorites = [];"
+        " const s = window.GarnyDS.state;"
+        " s.cinemaFavorites = [];"
+        " s.cinemaFavoritesOpen = false;"
+        " try { localStorage.removeItem('cinema-favorites'); } catch (error) {}"
+        " s.peerId = s.peerId || 'host-1';"
+        " s.cinemaLeaderId = s.cinemaLeaderId || s.peerId;"
+        " return true;"
+        "})()"
+    )
+    await page.eval("window.GarnyDS.cinemaCatalogOpen(); true")
+    await asyncio.sleep(0.5)
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-input').value = 'Кино';"
+        " return window.GarnyDS.cinemaCatalogSearch();"
+        "})()"
+    )
+    await wait_for(
+        page,
+        "document.querySelectorAll('#cinema-catalog-grid .cinema-card').length >= 2",
+        8.0,
+    )
+    await asyncio.sleep(0.3)
+    chip = await page.eval(
+        "(() => {"
+        " const chip = document.getElementById('cinema-catalog-favorite-chip');"
+        " const bar = document.getElementById('cinema-catalog-favbar');"
+        " return {"
+        "   exists: Boolean(chip),"
+        "   label: chip ? chip.textContent.replace(/\\s+/g, ' ').trim() : '',"
+        "   shown: Boolean(bar && !bar.hidden"
+        "     && getComputedStyle(bar).display !== 'none'),"
+        "   icons: document.querySelectorAll('#cinema-catalog-grid .cinema-card-fav')"
+        "     .length"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "избранное: чип вкладки=%s («%s»), строка видна=%s, закладок на карточках=%s"
+        % (
+            chip.get("exists"),
+            chip.get("label"),
+            chip.get("shown"),
+            chip.get("icons"),
+        ),
+        chip.get("exists") is True
+        and "Избранное" in str(chip.get("label") or "")
+        and chip.get("shown") is True
+        and chip.get("icons") == 2,
+    )
+    # Закладка на карточке: фильм уходит в избранное, счётчик и запись в
+    # localStorage обновляются, на сервер уходит тот же список.
+    favorited = await page.eval(
+        "(() => {"
+        " const card = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'abc123');"
+        " const fav = card ? card.querySelector('.cinema-card-fav') : null;"
+        " if (!fav) { return { clicked: false }; }"
+        " fav.click();"
+        " return { clicked: true,"
+        "   count: ((document.getElementById('cinema-catalog-favorite-count') || {})"
+        "     .textContent || '').trim(),"
+        "   total: (window.GarnyDS.state.cinemaFavorites || []).length };"
+        "})()"
+    ) or {}
+    await asyncio.sleep(0.4)
+    favorited_after = await page.eval(
+        "(() => {"
+        " const card = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'abc123');"
+        " const fav = card ? card.querySelector('.cinema-card-fav') : null;"
+        " const stored = (() => {"
+        "   try { return localStorage.getItem('cinema-favorites') || ''; }"
+        "   catch (error) { return ''; }"
+        " })();"
+        " return {"
+        "   active: Boolean(fav && fav.classList.contains('is-active')),"
+        "   pressed: fav ? String(fav.getAttribute('aria-pressed') || '') : '',"
+        "   stored: stored,"
+        "   sent: String(window.__cgLastFavorites || ''),"
+        "   open: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        "   pick: window.GarnyDS.state.cinemaCatalogPick"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "закладка на карточке добавляет фильм: всего=%s, счётчик=%s, активна=%s, "
+        "в localStorage=%s, на сервер=%s"
+        % (
+            favorited.get("total"),
+            favorited.get("count"),
+            favorited_after.get("active"),
+            "да" if "abc123" in str(favorited_after.get("stored") or "") else "нет",
+            "да" if "rutube" in str(favorited_after.get("sent") or "") else "нет",
+        ),
+        favorited.get("clicked") is True
+        and favorited.get("total") == 1
+        and favorited.get("count") == "1"
+        and favorited_after.get("active") is True
+        and favorited_after.get("pressed") == "true"
+        and "abc123" in str(favorited_after.get("stored") or "")
+        and "rutube" in str(favorited_after.get("sent") or "")
+        # Клик по закладке не открывает детали фильма.
+        and favorited_after.get("open") is True
+        and favorited_after.get("pick") is None,
+    )
+
+
+    # Вкладка «Избранное»: сетка показывает только сохранённый фильм, чипы
+    # источников и сортировка ей уступают место.
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-favorite-chip').click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.4)
+    tab = await page.eval(
+        "(() => {"
+        " const win = document.getElementById('cinema-catalog-window');"
+        " const chips = document.getElementById('cinema-catalog-chips');"
+        " const controls = document.getElementById('cinema-catalog-controls');"
+        " const more = document.getElementById('cinema-catalog-more');"
+        " const cards = Array.from("
+        "   document.querySelectorAll('#cinema-catalog-grid .cinema-card'));"
+        " const chip = document.getElementById('cinema-catalog-favorite-chip');"
+        " return {"
+        "   isFavorites: Boolean(win && win.classList.contains('is-favorites')),"
+        "   open: Boolean(window.GarnyDS.state.cinemaFavoritesOpen),"
+        "   active: Boolean(chip && chip.classList.contains('is-active')),"
+        "   chips: chips ? getComputedStyle(chips).display : '',"
+        "   controls: controls ? getComputedStyle(controls).display : '',"
+        "   more: more ? getComputedStyle(more).display : '',"
+        "   cards: cards.length,"
+        "   titles: cards.map((node) =>"
+        "     (node.querySelector('.cinema-card-title') || {}).textContent || ''),"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || ''"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "вкладка «Избранное»: окно=%s, чипы=%s, сортировка=%s, карточек=%s (%s), "
+        "статус=%s"
+        % (
+            tab.get("isFavorites"),
+            tab.get("chips"),
+            tab.get("controls"),
+            tab.get("cards"),
+            ",".join(tab.get("titles") or []),
+            tab.get("status"),
+        ),
+        tab.get("open") is True
+        and tab.get("isFavorites") is True
+        and tab.get("active") is True
+        and tab.get("chips") == "none"
+        and tab.get("controls") == "none"
+        and tab.get("more") == "none"
+        and tab.get("cards") == 1
+        and tab.get("titles") == ["Кинотест"]
+        and tab.get("status") == "В избранном: 1",
+    )
+    # Карточка вкладки открывает детали, а закладка в шапке деталей убирает
+    # фильм из избранного.
+    await page.eval(
+        "(() => {"
+        " const card = document.querySelector('#cinema-catalog-grid .cinema-card');"
+        " if (card) { card.click(); }"
+        " return Boolean(card);"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    details = await page.eval(
+        "(() => {"
+        " const fav = document.getElementById('cinema-details-fav');"
+        " return {"
+        "   exists: Boolean(fav),"
+        "   active: Boolean(fav && fav.classList.contains('is-active')),"
+        "   pressed: fav ? String(fav.getAttribute('aria-pressed') || '') : '',"
+        "   title: fav ? String(fav.getAttribute('title') || '') : '',"
+        "   tabOpen: Boolean(window.GarnyDS.state.cinemaFavoritesOpen)"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "закладка в деталях фильма: есть=%s, активна=%s/%s, подсказка=%s, "
+        "вкладка закрыта=%s"
+        % (
+            details.get("exists"),
+            details.get("active"),
+            details.get("pressed"),
+            details.get("title"),
+            details.get("tabOpen") is False,
+        ),
+        details.get("exists") is True
+        and details.get("active") is True
+        and details.get("pressed") == "true"
+        and details.get("title") == "Убрать из избранного"
+        and details.get("tabOpen") is False,
+    )
+    await page.eval("document.getElementById('cinema-details-fav').click(); true")
+    await asyncio.sleep(0.4)
+    removed = await page.eval(
+        "(() => {"
+        " const fav = document.getElementById('cinema-details-fav');"
+        " const stored = (() => {"
+        "   try { return localStorage.getItem('cinema-favorites') || ''; }"
+        "   catch (error) { return ''; }"
+        " })();"
+        " const toast = (document.getElementById('toast') || {}).textContent || '';"
+        " return {"
+        "   active: Boolean(fav && fav.classList.contains('is-active')),"
+        "   pressed: fav ? String(fav.getAttribute('aria-pressed') || '') : '',"
+        "   title: fav ? String(fav.getAttribute('title') || '') : '',"
+        "   total: (window.GarnyDS.state.cinemaFavorites || []).length,"
+        "   count: ((document.getElementById('cinema-catalog-favorite-count') || {})"
+        "     .textContent || '').trim(),"
+        "   stored: stored,"
+        "   toast: toast"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "закладка в деталях убирает фильм: всего=%s, счётчик=«%s», активна=%s, "
+        "подсказка=%s, тост=%s"
+        % (
+            removed.get("total"),
+            removed.get("count"),
+            removed.get("active"),
+            removed.get("title"),
+            str(removed.get("toast") or "")[:40],
+        ),
+        removed.get("active") is False
+        and removed.get("pressed") == "false"
+        and removed.get("title") == "В избранное"
+        and removed.get("total") == 0
+        and removed.get("count") == ""
+        and str(removed.get("stored") or "") == "[]"
+        and "Убрано из избранного" in str(removed.get("toast") or ""),
+    )
+
+
+    # Пустая вкладка «Избранное» объясняет, как добавить фильм.
+    await page.eval("document.getElementById('cinema-details-back').click(); true")
+    await asyncio.sleep(0.3)
+    await page.eval(
+        "(() => {"
+        " document.getElementById('cinema-catalog-favorite-chip').click();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.4)
+    empty = await page.eval(
+        "(() => {"
+        " const box = document.querySelector("
+        "   '#cinema-catalog-grid .cinema-favorites-empty');"
+        " return {"
+        "   open: Boolean(window.GarnyDS.state.cinemaFavoritesOpen),"
+        "   empty: Boolean(box),"
+        "   title: box"
+        "     ? ((box.querySelector('.cinema-favorites-empty-title') || {})"
+        "       .textContent || '')"
+        "     : '',"
+        "   cards: document.querySelectorAll('#cinema-catalog-grid .cinema-card')"
+        "     .length,"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || ''"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "пустое избранное: вкладка=%s, подсказка=«%s», карточек=%s, статус=%s"
+        % (
+            empty.get("open"),
+            empty.get("title"),
+            empty.get("cards"),
+            empty.get("status"),
+        ),
+        empty.get("open") is True
+        and empty.get("empty") is True
+        and empty.get("title") == "Здесь появятся избранные фильмы"
+        and empty.get("cards") == 0
+        and empty.get("status") == "В избранном пока пусто",
+    )
+    # Esc закрывает только вкладку «Избранное», окно каталога остаётся.
+    await page.eval(
+        "document.dispatchEvent("
+        " new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true"
+    )
+    await asyncio.sleep(0.3)
+    escaped = await page.eval(
+        "(() => ({"
+        " tab: Boolean(window.GarnyDS.state.cinemaFavoritesOpen),"
+        " catalog: Boolean(window.GarnyDS.state.cinemaCatalogOpen),"
+        " isFavorites: document.getElementById('cinema-catalog-window')"
+        "   .classList.contains('is-favorites')"
+        "}))()"
+    ) or {}
+    report(
+        "Esc закрывает вкладку «Избранное»: вкладка=%s, каталог=%s, окно=%s"
+        % (escaped.get("tab"), escaped.get("catalog"), escaped.get("isFavorites")),
+        escaped.get("tab") is False
+        and escaped.get("catalog") is True
+        and escaped.get("isFavorites") is False,
+    )
+
+    await page.eval(
+        "(() => {"
+        " if (window.__cgRealFetch) { window.fetch = window.__cgRealFetch; }"
+        " window.GarnyDS.cinemaCatalogClose();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
+
+
 async def check_ui(page: Page) -> None:
     await page.eval(
         "window.GarnyDS.state.inCall = true;"
@@ -1696,6 +2110,8 @@ async def check_ui(page: Page) -> None:
     await check_catalog(page)
 
     await check_history(page)
+
+    await check_favorites(page)
 
     await check_tracks(page)
 

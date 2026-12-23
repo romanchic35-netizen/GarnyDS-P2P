@@ -334,6 +334,27 @@ def episode_base_title(title: Any = "") -> str:
     return text
 
 
+def series_key(title: Any = "") -> str:
+    """Ключ сериала: часть названия до номера сезона или серии.
+
+    «Джентльмены 1 сезон 1 серия «Изысканная агрессия» (сериал, 2024)» →
+    «джентльмены», и у второй серии «Джентльмены 1 сезон 2 серия «Всё по
+    плану»» ключ тот же: название эпизода после номера серии в ключ не входит.
+    Пометки после номера серии («сезон 1 — серия 2») тоже отсекаются: ключ
+    берётся по самому раннему совпадению маркера сезона или серии.
+    """
+    text = str(title or "")
+    if not text.strip():
+        return ""
+    offsets: List[int] = []
+    for pattern in (EPISODE_SE_RE, SEASON_WORD_RE) + EPISODE_PATTERNS:
+        found = pattern.search(text)
+        if found:
+            offsets.append(found.start())
+    head = text[: min(offsets)] if offsets else text
+    return episode_base_title(head)
+
+
 # --- Подборки и альбомы площадок (Rutube, VK Видео) ----------------------- #
 
 # Тип и год в названии подборки: «Паук-Нуар (цветная версия) (сериал, 2026)» →

@@ -14,10 +14,12 @@
   подборку Rutube (``rutube.ru/plst/<id>/``) и плейлист VK
   (``vkvideo.ru/playlist/<owner>_<album>``), сборка сериала из подборки или
   альбома владельца, лимиты выдачи (30 карточек на источник, 60 максимум);
-* без интернета — витрина Kodik (популярное/новинки, десятилетие, жанр и вид),
-  склейка повторов по «название + год», фильтр ``kind`` и счётчики видов
-  ``kinds`` в поиске, кэш ответа и выключенный источник (Kodik подменяется
-  заглушкой);
+* без интернета — витрина Rutube (полки разделов: фильмы, сериалы,
+  мультфильмы, аниме; популярное по просмотрам и новинки по году, десятилетие,
+  жанр по ``movie_meta.genres`` и полка ``kind``), склейка повторов по
+  «название без года + год», сворачивание серий в карточку-плейлист, фильтр
+  ``kind`` и счётчики видов ``kinds`` в поиске, кэш ответа и выключенный
+  источник (сеть Rutube подменяется заглушкой);
 * вживую — поиск по открытым источникам (Rutube, VK Видео, HDVB, Kodik),
   варианты и выдача потока, его открытие: HLS начинается с ``#EXTM3U``,
   mp4 отдаёт видео, а ссылка на подборку — одна карточка сериала. Если
@@ -34,6 +36,7 @@ import inspect
 import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -59,6 +62,7 @@ from cinema_aggregator import net as catalog_net  # noqa: E402
 from cinema_aggregator import service as catalog_service  # noqa: E402
 from cinema_aggregator.providers import common as provider_common  # noqa: E402
 from cinema_aggregator.providers import kodik as kodik_module  # noqa: E402
+from cinema_aggregator.providers import rutube as rutube_module  # noqa: E402
 
 REPORT = ROOT / "tools" / "cinema_aggregator_report.txt"
 QUERY = "матрица"
@@ -1234,6 +1238,21 @@ def sorts_checks() -> None:
         DEFAULT_LIMIT == 30 and catalog_service.MAX_LIMIT == 60,
         "%s / %s" % (DEFAULT_LIMIT, catalog_service.MAX_LIMIT),
     )
+    # Витрина живёт по своим лимитам: 100 карточек по умолчанию, «Показать ещё»
+    # просит следующую сотню до потолка 400 (четыре полки Rutube дают 357).
+    check(
+        "service: лимиты витрины — 100 по умолчанию, 400 максимум",
+        catalog_service.FEATURED_LIMIT == 100
+        and catalog_service.FEATURED_LIMIT_MAX == 400
+        and catalog_service.FEATURED_FETCH == catalog_service.FEATURED_LIMIT_MAX
+        and rutube_module.FEATURED_LIMIT_MAX == catalog_service.FEATURED_LIMIT_MAX,
+        "%s / %s / %s"
+        % (
+            catalog_service.FEATURED_LIMIT,
+            catalog_service.FEATURED_LIMIT_MAX,
+            catalog_service.FEATURED_FETCH,
+        ),
+    )
     asked_limits: List[int] = []
 
     class _ManySearch:
@@ -1389,8 +1408,8 @@ def sorts_checks() -> None:
 
 
 def featured_checks() -> None:
-    """Витрина Kodik и виды карточек: 4 вида, фильтр ``kind`` и кэш (без сети)."""
-    report("--- витрина Kodik и виды карточек (без сети) ---")
+    """Витрина Rutube и виды карточек: 4 вида, фильтр ``kind`` и кэш (без сети)."""
+    report("--- витрина Rutube и виды карточек (без сети) ---")
     check(
         "вид тайтла: 4 вида — фильм, сериал, мультфильм, аниме",
         provider_common.KINDS == ("movie", "serial", "cartoon", "anime")
@@ -1423,96 +1442,205 @@ def featured_checks() -> None:
         and kodik._kind_of({"type": "foreign-movie"}) == "movie",
     )
     check(
-        "Kodik: десятилетия витрины и список лет для year",
-        kodik.FEATURED_SORTS == ("kinopoisk_rating", "year")
-        and kodik.FEATURED_DECADES.get("1990") == (1990, 1999)
-        and kodik._featured_years("1990").split(",")[0] == "1990"
-        and kodik._featured_years("1990").split(",")[-1] == "1999"
-        and len(kodik._featured_years("2020").split(",")) == 10
-        and kodik._featured_years("") == ""
-        and kodik._featured_years("мусор") == "",
+        "Rutube: полки витрины, десятилетия и порог длительности",
+        rutube_module.FEATURED_SHELVES.get("movie") == (4, "фильм")
+        and rutube_module.FEATURED_SHELVES.get("serial") == (5, "сериал")
+        and rutube_module.FEATURED_SHELVES.get("cartoon") == (7, "мультфильм")
+        and rutube_module.FEATURED_SHELVES.get("anime") == (41, "аниме")
+        and rutube_module.FEATURED_DECADES.get("1990") == (1990, 1999)
+        and len(rutube_module.FEATURED_DECADES) == 5
+        and rutube_module.FEATURED_FLOOR.get("movie") == rutube_module.FULL_DURATION
+        and rutube_module.FEATURED_DEFAULT_KIND == "movie",
     )
-    url_popular = kodik._featured_url({}, "kinopoisk_rating", "1990,1991", "комедия")
-    url_new = kodik._featured_url({}, "year", "", "")
     check(
-        "Kodik: адрес витрины — sort, список лет и жанр",
-        "sort=kinopoisk_rating" in url_popular
-        and "year=1990,1991" in url_popular
-        and "genres=" in url_popular
-        and "with_material_data=true" in url_popular
-        and "&year=" not in url_new
-        and "&genres=" not in url_new
-        and "sort=year" in url_new,
-        url_popular,
+        "Rutube: год карточки из скобок названия и сравнение жанров",
+        rutube_module._card_year("Троя (фильм, 2004)") == "2004"
+        and rutube_module._card_year("Бегущий по лезвию 2049 (фильм, 2017)") == "2017"
+        and rutube_module._card_year("Матрица 1999") == "1999"
+        and rutube_module._card_year("Без года") == ""
+        and rutube_module._genre_key(" Комедия Ёж ") == "комедия еж"
+        and rutube_module._genre_match("Боевик, Комедия", "комедия") is True
+        and rutube_module._genre_match("Фэнтези", "фэнтези") is True
+        and rutube_module._genre_match("Драма", "комедия") is False
+        and rutube_module._genre_match("", "") is True,
+    )
+    check(
+        "Rutube: ключ сериала — до номера серии, название эпизода не мешает",
+        provider_common.series_key(
+            "Джентльмены 1 сезон 1 серия «Изысканная агрессия» (сериал, 2024)"
+        )
+        == "джентльмены"
+        and provider_common.series_key(
+            "Джентльмены 1 сезон 2 серия «Всё по плану» (сериал, 2024)"
+        )
+        == "джентльмены"
+        and provider_common.series_key("Тьма 1 сезон 1 серия «Секреты»") == "тьма"
+        and provider_common.series_key("Троя (фильм, 2004)").startswith("троя")
+        and provider_common.series_key("") == "",
     )
 
-    rows_stub = {
-        "results": [
-            {
-                "id": "a1",
-                "type": "foreign-movie",
-                "title": "Матрица",
-                "year": 1999,
-                "material_data": {
-                    "kinopoisk_rating": 8.5,
-                    "genres": ["фантастика", "боевик"],
-                    "description": "Нео узнаёт правду о своём мире.",
-                    "poster_url": "https://st.kp.yandex.net/p.jpg",
-                },
-            },
-            {
-                # Та же «Матрица» в другой озвучке и с рейтингом ниже —
-                # склеивается с первой, остаётся карточка с лучшим рейтингом.
-                "id": "a2",
-                "type": "foreign-movie",
-                "title": "Матрица",
-                "year": 1999,
-                "material_data": {
-                    "kinopoisk_rating": 6.1,
-                    "genres": ["фантастика"],
-                },
-            },
-            {
-                "id": "b1",
-                "type": "cartoon-serial",
-                "title": "Ну, погоди!",
-                "year": 1969,
-                "material_data": {
-                    "kinopoisk_rating": 8.8,
-                    "genres": ["мультфильм"],
-                },
-            },
-            {
-                "id": "c1",
-                "type": "anime-serial",
-                "title": "Наруто",
-                "year": 2002,
-                "material_data": {"kinopoisk_rating": 8.2, "genres": ["аниме"]},
-            },
-            {
-                "id": "d1",
-                "type": "foreign-serial",
-                "title": "Игра престолов",
-                "year": 2011,
-                "material_data": {"kinopoisk_rating": 9.0, "genres": ["фэнтези"]},
-            },
-        ]
+    def raw_row(video_id: str, title: str, **extra: Any) -> Dict[str, Any]:
+        """Строка выдачи поиска Rutube — так её отдаёт площадка."""
+        row: Dict[str, Any] = {
+            "id": video_id,
+            "title": title,
+            "duration": 6000,
+            "hits": 0,
+            "publication_ts": "2024-01-01T10:00:00",
+            "thumbnail_url": "https://rtbcdn.ru/p.jpg",
+            "video_url": f"https://rutube.ru/video/{video_id}/",
+            "description": "Описание фильма.",
+            "movie_meta": {"genres": [], "kinopoisk_rating": 8.5},
+            "author": {"id": 12345},
+            "category": {"id": 4},
+        }
+        row.update(extra)
+        return row
+
+    # Выдача поиска по разделам Rutube: «фильм» — полка фильмов, «сериал» —
+    # сериалов, «мультфильм» — мультфильмов, «аниме» — аниме. Жанр («комедия»)
+    # приходит отдельной выдачей и уточняется по movie_meta.genres.
+    shelves = {
+        "4|фильм": [
+            raw_row(
+                "a" * 32,
+                "Троя (фильм, 2004)",
+                duration=9768,
+                hits=2818545,
+                movie_meta={"genres": ["Боевик", "История"], "kinopoisk_rating": 8.1},
+            ),
+            # Тот же фильм у другого канала — склеивается с первой карточкой.
+            raw_row("b" * 32, "Троя (фильм, 2004)", duration=9700, hits=1200),
+            # Шортс: короче 40 минут — в витрину не попадает.
+            raw_row("c" * 32, "Троя — смешные моменты (фильм, 2004)", duration=30, hits=900000),
+            # Мусор в названии, взрослый ролик и трансляция отсекаются.
+            raw_row("d" * 32, "Трейлер Трои (фильм, 2004)", duration=9000, hits=999999),
+            raw_row("e" * 32, "Троя (фильм, 2004)", duration=9000, hits=999, is_adult=True),
+            raw_row("f" * 32, "Троя (фильм, 2004)", duration=9000, hits=999, is_livestream=True),
+            # Выпуск шоу с номером серии на полке фильмов — не фильм.
+            raw_row("ab" * 16, "Камеди Клаб, 11 сезон, 28 выпуск", duration=6000, hits=999999),
+            raw_row(
+                "1" * 32,
+                "Дюна (фильм, 2021)",
+                duration=9000,
+                hits=500000,
+                movie_meta={"genres": ["Фантастика"], "kinopoisk_rating": 8.0},
+            ),
+            raw_row(
+                "2" * 32,
+                "Криминальное чтиво (фильм, 1994)",
+                duration=9200,
+                hits=900000,
+                movie_meta={"genres": ["Криминал", "Драма"], "kinopoisk_rating": 8.6},
+            ),
+            raw_row(
+                "3" * 32,
+                "Одиссея (фильм, 2026)",
+                duration=10358,
+                hits=2467771,
+                movie_meta={"genres": ["Фэнтези", "Боевик"], "kinopoisk_rating": 8.0},
+            ),
+        ],
+        "5|сериал": [
+            raw_row(
+                "4" * 32,
+                "Джентльмены 1 сезон 1 серия «Изысканная агрессия» (сериал, 2024)",
+                duration=4028,
+                hits=1202336,
+                movie_meta={"genres": ["Боевик", "Комедия"]},
+            ),
+            raw_row(
+                "5" * 32,
+                "Джентльмены 1 сезон 2 серия «Всё по плану» (сериал, 2024)",
+                duration=4000,
+                hits=900000,
+                movie_meta={"genres": ["Боевик", "Комедия"]},
+            ),
+            raw_row(
+                "6" * 32,
+                "Тьма 1 сезон 1 серия «Секреты» (сериал, 2017)",
+                duration=3090,
+                hits=905504,
+                movie_meta={"genres": ["Триллер", "Фантастика"]},
+            ),
+        ],
+        "7|мультфильм": [
+            raw_row(
+                "7" * 32,
+                "Зверополис (мультфильм, 2016)",
+                duration=6524,
+                hits=6581521,
+                movie_meta={"genres": ["Мультфильм", "Комедия"], "kinopoisk_rating": 8.3},
+            ),
+            raw_row(
+                "8" * 32,
+                "Шрек (мультфильм, 2001)",
+                duration=5408,
+                hits=3650224,
+                movie_meta={"genres": ["Мультфильм", "Фэнтези"], "kinopoisk_rating": 8.2},
+            ),
+        ],
+        "41|аниме": [
+            raw_row(
+                "9" * 32,
+                "Твоё имя (аниме, 2016)",
+                duration=6397,
+                hits=711766,
+                movie_meta={"genres": ["Аниме", "Мультфильм"], "kinopoisk_rating": 8.4},
+            ),
+            raw_row(
+                "0" * 32,
+                "Форма голоса (аниме, 2016)",
+                duration=7804,
+                hits=538373,
+                movie_meta={"genres": ["Аниме", "Мультфильм"], "kinopoisk_rating": 8.2},
+            ),
+        ],
+        # Жанр — отдельная выдача поиска: у первой карточки жанр совпадает,
+        # у второй — нет, и в витрину она не попадает.
+        "4|комедия": [
+            raw_row(
+                "1a" * 16,
+                "Мальчишник в Вегасе (фильм, 2009)",
+                duration=6000,
+                hits=400000,
+                movie_meta={"genres": ["Комедия"]},
+            ),
+            raw_row(
+                "2a" * 16,
+                "Драма про всё (фильм, 2010)",
+                duration=7000,
+                hits=500000,
+                movie_meta={"genres": ["Драма"]},
+            ),
+        ],
     }
+    # Десятилетие уходит в запрос поиска («фильм 2000»): выдача та же полка.
+    shelves["4|фильм 2000"] = shelves["4|фильм"]
     asked: List[str] = []
 
-    def fake_get_json(url, **kwargs):
+    def fake_fetch_json(url, **kwargs):
         asked.append(str(url))
-        return rows_stub
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(url)).query)
+        key = "%s|%s" % (
+            (query.get("category") or [""])[0],
+            (query.get("query") or [""])[0],
+        )
+        if key not in shelves:
+            raise ProviderError("Rutube ответил кодом 404")
+        return {"results": shelves[key], "has_next": False, "page": 1}
 
-    real_get_json = kodik.get_json
-    kodik.get_json = fake_get_json
-    kodik._FEATURED_CACHE.clear()
+    real_fetch_json = rutube_module.fetch_json
+    rutube_module.fetch_json = fake_fetch_json
+    rutube_module._FEATURED_CACHE.clear()
     original_providers = catalog_service.PROVIDERS
     reset_caches()
     try:
         showcase = featured("popular", "", "", "", DEFAULT_LIMIT, {})
-        showcase_new = featured("new", "1990", "комедия", "", DEFAULT_LIMIT, {})
+        showcase_new = featured("new", "", "", "", DEFAULT_LIMIT, {})
         showcase_kind = featured("popular", "", "", "cartoon", DEFAULT_LIMIT, {})
+        showcase_old = featured("new", "2000", "", "movie", DEFAULT_LIMIT, {})
+        showcase_genre = featured("popular", "", "комедия", "movie", DEFAULT_LIMIT, {})
         showcase_cached = featured("popular", "", "", "", DEFAULT_LIMIT, {})
         off = featured(
             "no-such-mode",
@@ -1520,63 +1648,216 @@ def featured_checks() -> None:
             "",
             "мусор",
             20,
-            {"kodik_enabled": False},
+            {"rutube_enabled": False},
         )
     finally:
-        kodik.get_json = real_get_json
-        kodik._FEATURED_CACHE.clear()
+        rutube_module.fetch_json = real_fetch_json
+        rutube_module._FEATURED_CACHE.clear()
         catalog_service.PROVIDERS = original_providers
         reset_caches()
     items = showcase.get("items") or []
+    titles = [str(item.get("title")) for item in items]
+    troy = next((item for item in items if item.get("id") == "a" * 32), {})
+    checked = showcase.get("errors") == {} and showcase.get("mode") == "popular"
     check(
-        "service: витрина — 4 вида, повторы склеены по названию и году",
-        showcase.get("mode") == "popular"
-        and showcase.get("errors") == {}
-        and [str(item.get("title")) for item in items]
-        == ["Матрица", "Ну, погоди!", "Наруто", "Игра престолов"]
-        and items[0].get("id") == "a1"
-        and items[0].get("rating") == "8.5"
-        and items[0].get("genre") == "фантастика, боевик"
-        and items[0].get("poster") == "https://st.kp.yandex.net/p.jpg"
-        and items[0].get("kind") == "movie"
-        and items[1].get("kind") == "cartoon"
-        and items[2].get("kind") == "anime"
-        and items[3].get("kind") == "serial",
+        "service: витрина — 4 полки, 4 вида и сортировка «популярное» по просмотрам",
+        checked
+        and len(items) == 10
+        and titles[0] == "Зверополис (мультфильм, 2016)"
+        and all(
+            items[index].get("views", 0) >= items[index + 1].get("views", 0)
+            for index in range(len(items) - 1)
+        )
+        and {str(item.get("kind")) for item in items}
+        == {"movie", "serial", "cartoon", "anime"},
         " · ".join(
             "%s (%s)" % (item.get("title"), item.get("kind")) for item in items
         ),
     )
     check(
-        "service: витрина — новинки, десятилетие и жанр уходят в Kodik",
+        "service: витрина — повторы склеены, шортсы, мусор и взрослые ролики отсечены",
+        sum(1 for title in titles if title.startswith("Троя")) == 1
+        and not any("Трейлер" in title for title in titles)
+        and not any("Камеди" in title for title in titles)
+        and troy.get("year") == "2004"
+        and troy.get("kind") == "movie"
+        and troy.get("genre") == "Боевик, История"
+        # Рейтинг Кинопоиска в витрину не попадает.
+        and troy.get("rating") == ""
+        and troy.get("poster") == "https://rtbcdn.ru/p.jpg"
+        and all(item.get("rating") == "" for item in items),
+        str(troy.get("genre")),
+    )
+    premier = next(
+        (item for item in items if str(item.get("title")).startswith("Джентльмены")), {}
+    )
+    check(
+        "service: витрина — серии сериала свернуты в карточку-плейлист",
+        premier.get("playlist") is True
+        and premier.get("episodes") == 2
+        and len(premier.get("parts") or []) == 2
+        and premier.get("kind") == "serial"
+        and str(premier.get("note") or "").startswith("Плейлист"),
+        str(premier.get("note") or ""),
+    )
+    years = [int(item.get("year") or 0) for item in showcase_new.get("items") or []]
+    check(
+        "service: витрина — новинки отсортированы по году выпуска",
         showcase_new.get("mode") == "new"
-        and showcase_new.get("decade") == "1990"
-        and showcase_new.get("genre") == "комедия"
-        and len(asked) >= 2
-        and "sort=year" in asked[1]
-        and "year=1990," in asked[1]
-        and "genres=" in asked[1],
-        asked[1] if len(asked) > 1 else "",
+        and years
+        and years == sorted(years, reverse=True)
+        and str((showcase_new.get("items") or [{}])[0].get("title") or "")
+        == "Одиссея (фильм, 2026)",
+        str(years),
     )
     check(
-        "service: витрина — фильтр по виду и кэш ответа",
-        [str(item.get("title")) for item in showcase_kind.get("items") or []]
-        == ["Ну, погоди!"]
+        "service: витрина — декада и полка «мультфильмы»",
+        [
+            str(item.get("title"))
+            for item in showcase_kind.get("items") or []
+        ]
+        == ["Зверополис (мультфильм, 2016)", "Шрек (мультфильм, 2001)"]
         and showcase_kind.get("kind") == "cartoon"
-        and showcase_cached.get("items") == items
-        # Фильтр по виду режется уже после ответа Kodik, поэтому список
-        # «популярного» берётся из кэша площадки: запросов всего два —
-        # «популярное» и «новинки 1990-х с комедиями».
-        and len(asked) == 2,
-        "%s запросов к Kodik" % len(asked),
+        and showcase_old.get("decade") == "2000"
+        and [
+            str(item.get("title"))
+            for item in showcase_old.get("items") or []
+        ]
+        == ["Троя (фильм, 2004)"],
+        " · ".join(
+            str(item.get("title")) for item in showcase_kind.get("items") or []
+        ),
     )
     check(
-        "service: выключенный Kodik — пустая витрина с причиной в errors",
+        "service: витрина — жанр уточняется по movie_meta.genres",
+        [
+            str(item.get("title"))
+            for item in showcase_genre.get("items") or []
+        ]
+        == ["Мальчишник в Вегасе (фильм, 2009)"]
+        and showcase_genre.get("genre") == "комедия"
+        and any("query=%D0%BA%D0%BE%D0%BC%D0%B5%D0%B4%D0%B8%D1%8F" in url for url in asked),
+        " · ".join(asked),
+    )
+    check(
+        "service: витрина — кэш ответа и выдача поиска Rutube",
+        showcase_cached.get("items") == items
+        # Полки «фильм», «сериал», «мультфильм», «аниме» — четыре запроса
+        # поиска Rutube, «фильм 2000» (десятилетие) и жанр «комедия» — ещё два;
+        # остальные ответы из кэша.
+        and len(asked) == 6
+        and all("rutube.ru/api/search/video/" in url for url in asked)
+        and all("category=" in url and "query=" in url for url in asked)
+        and any("query=%D1%84%D0%B8%D0%BB%D1%8C%D0%BC+2000" in url for url in asked),
+        "%s запросов к Rutube" % len(asked),
+    )
+    check(
+        "service: выключенный Rutube — пустая витрина с причиной в errors",
         off.get("items") == []
         and off.get("mode") == "popular"
         and off.get("decade") == ""
         and off.get("kind") == ""
-        and "kodik" in (off.get("errors") or {})
-        and len(asked) == 2,
+        and "rutube" in (off.get("errors") or {})
+        and len(asked) == 6,
+    )
+
+    def failing_fetch_json(url, **kwargs):
+        raise ProviderError("Rutube ответил кодом 503")
+
+    rutube_module.fetch_json = failing_fetch_json
+    rutube_module._FEATURED_CACHE.clear()
+    reset_caches()
+    try:
+        broken = featured("popular", "", "", "movie", DEFAULT_LIMIT, {})
+    finally:
+        rutube_module.fetch_json = real_fetch_json
+        rutube_module._FEATURED_CACHE.clear()
+        reset_caches()
+    check(
+        "service: сбой Rutube — витрина пустая, причина в errors",
+        broken.get("items") == []
+        and broken.get("errors", {}).get("rutube") == "Rutube ответил кодом 503",
+        str(broken.get("errors")),
+    )
+
+    # «Показать ещё»: полки Rutube не листаются (page/offset не работают),
+    # поэтому витрина собирает полки целиком и отдаёт срез с общим числом
+    # найденного в total. По умолчанию — 100 карточек, следующая сотня берётся
+    # тем же запросом с большим limit, а фильтр с 50 карточками отдаёт все 50
+    # и total=50 — кнопке нечего догружать.
+    # Названия различаются словами, а не цифрами: ключ дубля в витрине —
+    # «название без цифр + год», и «Фильм номер 001» склеился бы с «002».
+    shelf_letters = [
+        chr(0x430 + left) + chr(0x430 + right)
+        for left in range(12)
+        for right in range(10)
+    ]
+    many_shelf = {
+        "4|фильм": [
+            raw_row(
+                "%032x" % (0x1000 + number),
+                "Фильм %s (фильм, 2001)" % shelf_letters[number],
+                duration=6000,
+                hits=100000 - number,
+            )
+            for number in range(120)
+        ],
+    }
+    half_shelf = {"4|фильм": many_shelf["4|фильм"][:50]}
+    active_shelf: Dict[str, List[Dict[str, Any]]] = {}
+
+    def shelf_fetch_json(url, **kwargs):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(url)).query)
+        key = "%s|%s" % (
+            (query.get("category") or [""])[0],
+            (query.get("query") or [""])[0],
+        )
+        return {"results": active_shelf.get(key, []), "has_next": False, "page": 1}
+
+    rutube_module.fetch_json = shelf_fetch_json
+    rutube_module._FEATURED_CACHE.clear()
+    reset_caches()
+    try:
+        active_shelf = many_shelf
+        shelf_default = featured("popular", "", "", "movie", 0, {})
+        shelf_second = featured("popular", "", "", "movie", 200, {})
+        shelf_over = featured("popular", "", "", "movie", 999, {})
+        rutube_module._FEATURED_CACHE.clear()
+        reset_caches()
+        active_shelf = half_shelf
+        shelf_half = featured("popular", "", "", "movie", 0, {})
+    finally:
+        rutube_module.fetch_json = real_fetch_json
+        rutube_module._FEATURED_CACHE.clear()
+        reset_caches()
+    check(
+        "service: витрина — 100 карточек по умолчанию и total для «Показать ещё»",
+        len(shelf_default.get("items") or []) == 100
+        and shelf_default.get("total") == 120
+        and shelf_default.get("limit") == 100
+        and len(shelf_second.get("items") or []) == 120
+        and shelf_second.get("total") == 120
+        and shelf_second.get("limit") == 200
+        and len(shelf_over.get("items") or []) == 120
+        and shelf_over.get("limit") == catalog_service.FEATURED_LIMIT_MAX,
+        "%s / %s / %s / %s"
+        % (
+            len(shelf_default.get("items") or []),
+            shelf_default.get("total"),
+            shelf_second.get("limit"),
+            shelf_over.get("limit"),
+        ),
+    )
+    check(
+        "service: витрина с выдачей в 50 карточек — все 50, total=50",
+        len(shelf_half.get("items") or []) == 50
+        and shelf_half.get("total") == 50
+        and shelf_half.get("limit") == catalog_service.FEATURED_LIMIT,
+        "%s / %s"
+        % (
+            len(shelf_half.get("items") or []),
+            shelf_half.get("total"),
+        ),
     )
 
     class _KindsSearch:

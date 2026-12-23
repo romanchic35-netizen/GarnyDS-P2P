@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.1"
+APP_VERSION = "4.5.2"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -1501,6 +1501,110 @@ def save_config(updates: Dict[str, Any]) -> Dict[str, Any]:
     except OSError as exc:
         log(f"Не удалось сохранить конфигурацию: {exc}")
     return config
+
+
+# --------------------------------------------------------------------------- #
+#  Избранное онлайн-каталога «Кинозал»
+# --------------------------------------------------------------------------- #
+# Список сохранённых фильмов лежит рядом с настройками (config.json) и
+# переживает перезапуск приложения. Поля карточки проверяются по белому
+# списку: клиент присылает только то, что нужно, чтобы показать фильм снова.
+CINEMA_FAVORITES_FILE = data_dir() / "cinema-favorites.json"
+CINEMA_FAVORITES_LIMIT = 200
+_CINEMA_FAVORITE_TEXT_FIELDS = (
+    ("title", 200),
+    ("year", 16),
+    ("genre", 120),
+    ("rating", 16),
+    ("poster", 400),
+    ("kind", 16),
+    ("link", 400),
+    ("overview", 600),
+    ("voice", 80),
+    ("note", 120),
+)
+_cinema_favorites_lock = threading.Lock()
+
+
+def _clean_cinema_favorite(item: Any) -> Optional[Dict[str, Any]]:
+    """Карточка избранного: источник и id обязательны, остальное — подписи."""
+    if not isinstance(item, dict):
+        return None
+    source = str(item.get("source") or "").strip().lower()[:16]
+    item_id = str(item.get("id") or "").strip()[:200]
+    if not source or not item_id:
+        return None
+    row: Dict[str, Any] = {"source": source, "id": item_id}
+    for field, limit in _CINEMA_FAVORITE_TEXT_FIELDS:
+        value = item.get(field)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            row[field] = text[:limit]
+    for field in ("duration", "published_ts", "views"):
+        try:
+            number = int(item.get(field) or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number > 0:
+            row[field] = number
+    try:
+        added = int(item.get("added") or 0)
+    except (TypeError, ValueError):
+        added = 0
+    row["added"] = added if added > 0 else int(time.time() * 1000)
+    return row
+
+
+def load_cinema_favorites() -> List[Dict[str, Any]]:
+    """Избранные фильмы с диска: битый файл читается как пустой список."""
+    try:
+        with _cinema_favorites_lock:
+            raw = CINEMA_FAVORITES_FILE.read_text(encoding="utf-8")
+        saved = json.loads(raw)
+    except (OSError, ValueError):
+        return []
+    rows = saved.get("items") if isinstance(saved, dict) else saved
+    out: List[Dict[str, Any]] = []
+    for item in rows if isinstance(rows, list) else []:
+        row = _clean_cinema_favorite(item)
+        if row is None:
+            continue
+        if any(
+            other["source"] == row["source"] and other["id"] == row["id"]
+            for other in out
+        ):
+            continue
+        out.append(row)
+        if len(out) >= CINEMA_FAVORITES_LIMIT:
+            break
+    return out
+
+
+def save_cinema_favorites(rows: Any) -> List[Dict[str, Any]]:
+    """Сохранение избранного: чистка полей, без дублей, не длиннее лимита."""
+    clean: List[Dict[str, Any]] = []
+    for item in rows if isinstance(rows, list) else []:
+        row = _clean_cinema_favorite(item)
+        if row is None:
+            continue
+        if any(
+            other["source"] == row["source"] and other["id"] == row["id"]
+            for other in clean
+        ):
+            continue
+        clean.append(row)
+        if len(clean) >= CINEMA_FAVORITES_LIMIT:
+            break
+    try:
+        with _cinema_favorites_lock:
+            CINEMA_FAVORITES_FILE.write_text(
+                json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+    except OSError as exc:
+        log(f"Не удалось сохранить избранное кинозала: {exc}")
+    return clean
 
 
 # --------------------------------------------------------------------------- #
@@ -4775,6 +4879,26 @@ def create_app(
             clean["avatar_index"] = number if 0 <= number < AVATAR_COUNT else -1
         return JSONResponse(save_config(clean))
 
+    @app.get("/api/cinema/favorites")
+    async def api_cinema_favorites_get() -> JSONResponse:
+        """Избранные фильмы каталога: список с диска, общий для всех вкладок."""
+        items = load_cinema_favorites()
+        return JSONResponse({"ok": True, "items": items, "total": len(items)})
+
+    @app.post("/api/cinema/favorites")
+    async def api_cinema_favorites_post(
+        payload: Dict[str, Any], request: Request
+    ) -> JSONResponse:
+        """Заменяет список избранного целиком: писать может только сам хост."""
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Избранное можно менять только на компьютере хоста",
+            )
+        body = payload if isinstance(payload, dict) else {}
+        items = save_cinema_favorites(body.get("items"))
+        return JSONResponse({"ok": True, "items": items, "total": len(items)})
+
     def client_is_local(request: Request) -> bool:
         """Пароль комнаты задаёт только сам хост (127.0.0.1 или его сетевой IP)."""
         client = getattr(request, "client", None)
@@ -6674,20 +6798,23 @@ def create_app(
         decade: str = "",
         genre: str = "",
         kind: str = "",
+        limit: int = 0,
     ) -> JSONResponse:
         """Витрина онлайн-каталога: популярное и новинки с фильтрами.
 
-        ``mode`` — popular (популярное по рейтингу) или new (новинки по году),
+        ``mode`` — popular (популярное по просмотрам) или new (новинки по году),
         ``decade`` — десятилетие (1980/1990/2000/2010/2020), ``genre`` — жанр
         строчными («комедия»), ``kind`` — вид карточки (movie/serial/cartoon/
-        anime). Витрину отдаёт Kodik; выключенный источник — пустой список и
-        причина в ``errors`` (окно каталога остаётся рабочим).
+        anime), ``limit`` — сколько карточек вернуть: 0 — по умолчанию 100,
+        потолок 400 (кнопка «Показать ещё» просит следующую сотню). Витрину
+        отдаёт Rutube; выключенный источник — пустой список и причина в
+        ``errors`` (окно каталога остаётся рабочим).
         """
         catalog = cinema_catalog_require()
         options = cinema_catalog_options()
         try:
             data = await run_blocking(
-                catalog.featured, mode, decade, genre, kind, 0, options
+                catalog.featured, mode, decade, genre, kind, limit, options
             )
         except catalog.ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
