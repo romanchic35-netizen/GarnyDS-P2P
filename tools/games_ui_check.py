@@ -142,6 +142,129 @@ async def drop_table(page: Page) -> None:
     await wait_for(page, "!window.GarnyDS.state.gameTable", timeout=8)
 
 
+MINI_STATE = """(() => {
+  const screen = document.getElementById('games-screen');
+  const mini = document.getElementById('game-mini');
+  if (!screen || !mini) { return null; }
+  const cs = getComputedStyle(mini);
+  return {
+    minimized: screen.classList.contains('is-minimized'),
+    display: getComputedStyle(screen).display,
+    ariaHidden: screen.getAttribute('aria-hidden'),
+    miniShown: !mini.hidden && cs.display !== 'none' && cs.visibility !== 'hidden',
+    title: (document.getElementById('game-mini-title').textContent || '').trim(),
+    status: (document.getElementById('game-mini-status').textContent || '').trim(),
+    stateMin: !!window.GarnyDS.state.gamesMinimized,
+  };
+})()"""
+
+
+async def check_mini_window(page: Page) -> bool:
+    """Кнопка «Свернуть» прячет зал, мини-окно возвращает его по кнопке и клику."""
+    try:
+        clicked = await page.eval(
+            "(() => { const btn = document.getElementById('games-min-btn');"
+            " if (!btn) { return 'нет кнопки'; }"
+            " if (btn.disabled) { return 'disabled'; }"
+            " btn.click(); return 'ok'; })()"
+        )
+        await asyncio.sleep(0.5)
+        hidden = await page.eval(MINI_STATE) or {}
+        report(
+            "мини-окно: клик «Свернуть»=%s, зал скрыт=%s (display=%s), мини-окно видно=%s,"
+            " «%s» — %s"
+            % (
+                clicked,
+                hidden.get("minimized"),
+                hidden.get("display"),
+                hidden.get("miniShown"),
+                hidden.get("title"),
+                hidden.get("status"),
+            )
+        )
+        good = (
+            clicked == "ok"
+            and hidden.get("minimized") is True
+            and hidden.get("display") == "none"
+            and hidden.get("miniShown") is True
+            and bool(hidden.get("title"))
+            and bool(hidden.get("status"))
+            and hidden.get("stateMin") is True
+        )
+
+        await click(page, "#game-mini-expand")
+        await asyncio.sleep(0.5)
+        back = await page.eval(MINI_STATE) or {}
+        report(
+            "мини-окно: «Развернуть» -> зал открыт=%s (display=%s), мини-окно видно=%s"
+            % (not back.get("minimized"), back.get("display"), back.get("miniShown"))
+        )
+        good = (
+            good
+            and back.get("minimized") is False
+            and back.get("display") == "block"
+            and back.get("miniShown") is False
+            and back.get("ariaHidden") == "false"
+            and back.get("stateMin") is False
+        )
+
+        # Повторное сворачивание и возврат кликом по самому мини-окну.
+        await click(page, "#games-min-btn")
+        await asyncio.sleep(0.5)
+        again = await page.eval(MINI_STATE) or {}
+        await click(page, "#game-mini-status")
+        await asyncio.sleep(0.5)
+        by_body = await page.eval(MINI_STATE) or {}
+        report(
+            "мини-окно: повторное сворачивание=%s, клик по мини-окну -> зал открыт=%s"
+            % (again.get("minimized"), not by_body.get("minimized"))
+        )
+        good = (
+            good
+            and again.get("minimized") is True
+            and by_body.get("minimized") is False
+            and by_body.get("miniShown") is False
+        )
+
+        # Стол закрылся, пока зал свёрнут: зал обязан вернуться сам, иначе игрок
+        # остался бы без зала и без мини-окна.
+        await click(page, "#games-min-btn")
+        await asyncio.sleep(0.5)
+        has_delete = await page.eval(
+            "!!document.querySelector('#games-table-view [data-act=\\\"delete\\\"]')"
+        )
+        if has_delete:
+            await click(page, "#games-table-view [data-act=\"delete\"]")
+            gone = await wait_for(
+                page, "!window.GarnyDS.state.gameTable", timeout=10
+            )
+            await asyncio.sleep(0.6)
+            after = await page.eval(MINI_STATE) or {}
+            report(
+                "мини-окно: стол закрыли в свёрнутом виде -> стол убран=%s,"
+                " зал открыт=%s (display=%s), мини-окно видно=%s"
+                % (
+                    gone,
+                    not after.get("minimized"),
+                    after.get("display"),
+                    after.get("miniShown"),
+                )
+            )
+            good = (
+                good
+                and bool(gone)
+                and after.get("minimized") is False
+                and after.get("display") == "block"
+                and after.get("miniShown") is False
+            )
+        else:
+            report("мини-окно: кнопки «Закрыть стол» нет — шаг про закрытие пропущен")
+        return good
+    except Exception as exc:  # noqa: BLE001
+        report("мини-окно: ошибка — %s: %s" % (type(exc).__name__, exc))
+        return False
+
+
 async def check_games(page: Page) -> bool:
     ok = True
     await page.eval("document.getElementById('games-toggle-btn').click(); true")
@@ -405,6 +528,8 @@ async def check_games(page: Page) -> bool:
     else:
         report("скриншот не получен")
         ok = False
+
+    ok = ok and await check_mini_window(page)
     await drop_table(page)
     return ok
 

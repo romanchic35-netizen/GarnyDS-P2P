@@ -13,10 +13,9 @@
     входящих аудиотреков;
   * ``measureScreenAudioLevel()`` даёт ненулевой RMS на синтетическом тоне и
     около нуля на тишине — детектор «звук не передаётся» работает;
-  * очиститель звука (``garnyds-screen-mix``) в ``OfflineAudioContext``:
-    «голос» громче 0.8 с задержкой 40 мс вычитается из захваченного звука не
-    меньше чем на 20 дБ, музыка 1500 Гц остаётся целой, а без голоса в захвате
-    звук проходит без изменений.
+  * вычитатель голосов (``garnyds-screen-mix``) в трансляцию не подключён:
+    участникам уходит исходная захваченная дорожка, а сам Worklet (код
+    оставлен для диагностики) по-прежнему проверяется в ``OfflineAudioContext``.
 
 Системный звук в headless-режиме зависит от устройства вывода, поэтому его
 наличие фиксируется как INFO: провалом считается только отсутствие дорожки
@@ -120,12 +119,12 @@ def static_checks() -> None:
         or "suppressLocalAudioPlayback: true" not in js_text,
     )
     report(
-        "app.js: очиститель звука экрана подключён к отправке",
+        "app.js: звук экрана отправляется без вычитателя голосов",
         "function startScreenAudioCleaner(" in js_text
         and "function stopScreenAudioCleaner(" in js_text
-        and "function screenCleanerSyncRefs(" in js_text
-        and "SCREEN_CLEAN_WORKLET_URL" in js_text
-        and "state.screenAudioSendTrack = cleaned || systemAudio" in js_text,
+        and "state.screenAudioSendTrack = systemAudio || null" in js_text
+        and "startScreenAudioCleaner(systemAudio)" not in js_text
+        and "await startScreenAudioCleaner(" not in js_text,
     )
     report(
         "app.js: очиститель выключен в stopScreenShare и endCall",
@@ -400,17 +399,20 @@ async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
                 % (started.get("audioLevel"),)
             )
             clean_info = started.get("cleaner") or {}
+            out_id = clean_info.get("outTrackId") or ""
             report(
-                "очиститель звука экрана: active=%s, worklet=%s, cleaned=%s, ссылок=%s"
+                "звук экрана уходит как есть: вычитатель выключен (active=%s), "
+                "cleaned=%s, отправляемая дорожка совпадает с захваченной: %s"
                 % (
                     clean_info.get("active"),
-                    clean_info.get("worklet"),
                     clean_info.get("cleaned"),
-                    clean_info.get("reference"),
+                    bool(out_id) and out_id == (track.get("id") or ""),
                 ),
-                bool(clean_info.get("active"))
-                and bool(clean_info.get("cleaned"))
-                and bool(clean_info.get("worklet")),
+                not clean_info.get("active")
+                and not clean_info.get("cleaned")
+                and bool(clean_info.get("outTrackLive"))
+                and bool(out_id)
+                and out_id == (track.get("id") or ""),
             )
         else:
             report(

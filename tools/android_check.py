@@ -39,8 +39,8 @@ STRINGS = ANDROID / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 BUILD_SCRIPT = ROOT / "tools" / "build_android.ps1"
 SETUP_SCRIPT = ROOT / "tools" / "android_setup.ps1"
 
-EXPECTED_VERSION = "4.5.4"
-EXPECTED_CODE = 4504
+EXPECTED_VERSION = "4.5.5"
+EXPECTED_CODE = 4505
 DIST_APK = ROOT / "dist" / f"GarnyDS-{EXPECTED_VERSION}-android.apk"
 
 # Слова, которых не должно быть в объяснении для обычного пользователя.
@@ -438,8 +438,9 @@ def check_project() -> None:
         and "VISIBILITY_VISIBLE_NOTIFY_COMPLETED" in activity,
     )
     report(
-        "MainActivity: мост принимает только локальные /api/files/",
+        "MainActivity: мост принимает только локальные /api/files/ и /api/chat/images/",
         'startsWith("/api/files/")' in activity
+        and 'startsWith("/api/chat/images/")' in activity
         and '"127.0.0.1"' in activity
         and "private fun isLocalFileUrl" in activity,
     )

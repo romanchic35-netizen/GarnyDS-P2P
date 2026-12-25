@@ -865,8 +865,9 @@ class MainActivity : Activity() {
      * Ставит файл в системный менеджер загрузок (папка «Загрузки»).
      *
      * Принимаются только адреса локального сервера приложения: страница
-     * объявляет файлы ссылками `/api/files/<id>/content`, поэтому чужие адреса
-     * и `file://` сюда попасть не могут.
+     * объявляет файлы ссылками `/api/files/<id>/content`, а картинки чата —
+     * ссылками `/api/chat/images/<id>`, поэтому чужие адреса и `file://` сюда
+     * попасть не могут.
      */
     private fun enqueueLocalDownload(
         target: Uri,
@@ -919,7 +920,8 @@ class MainActivity : Activity() {
         if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
             return false
         }
-        return (target.path ?: "").startsWith("/api/files/")
+        return (target.path ?: "").startsWith("/api/files/") ||
+            (target.path ?: "").startsWith("/api/chat/images/")
     }
 
     /** Имя файла для «Загрузок»: без путей, кавычек и двоеточий. */

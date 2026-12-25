@@ -6169,6 +6169,39 @@ button.cvet-card.is-playable:hover {
   fill: currentColor;
 }
 
+/* Лупа витрины: второй уголок карточки. Клик отправляет название фильма
+   в поиск по всем источникам и не открывает детали. Кнопка повторяет
+   закладку по размеру и виду, только стоит в правом верхнем углу. */
+.cinema-card-search {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  background: rgba(8, 10, 16, 0.62);
+  color: #e5e7eb;
+  cursor: pointer;
+}
+
+.cinema-card-search .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.cinema-card-search:hover,
+.cinema-card-search:focus-visible {
+  border-color: rgba(var(--accent-rgb), 0.7);
+  color: #ffffff;
+}
+
 .cinema-card-info {
   display: flex;
   flex-direction: column;
@@ -6489,6 +6522,11 @@ body.is-guest-view .cinema-now {
   min-width: 90px;
   accent-color: var(--blurple);
   cursor: pointer;
+}
+
+/* У зрителя полоса только для чтения: перемотка остаётся у ведущего. */
+.cinema-seek-range:disabled {
+  cursor: default;
 }
 
 .cinema-seek-time {
@@ -9911,6 +9949,22 @@ body.is-guest-view .upnp-pill {
     display: none;
   }
 
+  /* Исключение — зритель: своих контролов плеера у него нет, а полоса
+     прогресса показывает, где идёт фильм. Остальные элементы строки скрыты. */
+  #call-screen .call-main.is-cinema .cinema-panel.is-viewer .cinema-foot {
+    display: flex;
+    padding: 0 6px;
+    gap: 6px;
+  }
+
+  #call-screen .call-main.is-cinema .cinema-panel.is-viewer .cinema-foot > :not(.cinema-seek) {
+    display: none;
+  }
+
+  #call-screen .call-main.is-cinema .cinema-panel.is-viewer .cinema-seek[hidden] {
+    display: none;
+  }
+
   /* Полноэкранный кинозал не сжимается мобильными правилами. */
   #call-screen .call-main.is-cinema .cinema-panel.is-fullscreen {
     padding: 6px;
@@ -10525,6 +10579,20 @@ body.is-cinema-solo .call-main.is-cinema {
   }
 
   .cinema-card-fav .icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* Лупа витрины на телефоне — тот же маленький уголок, что и закладка. */
+  .cinema-card-search {
+    top: 6px;
+    right: 6px;
+    left: auto;
+    width: 20px;
+    height: 20px;
+  }
+
+  .cinema-card-search .icon {
     width: 12px;
     height: 12px;
   }
@@ -12551,9 +12619,11 @@ html.perf-throttle .cinema-panel {
 }
 
 /* ------------------ Партия в отдельном окне (?mini=1) --------------------- */
-/* Окно партии поверх всех окон (настольное приложение): на странице остаётся
-   только стол — главное меню, чат, кинозал и зал игр в этом окне не
-   открываются, поэтому скрыты. Правила игры и всплывающие подсказки видны. */
+/* Окно партии поверх всех окон (настольное приложение): системной рамки и
+   заголовка Windows у него нет — их заменяет своя шапка (#game-mini-bar) с
+   перетаскиванием, кнопками «Свернуть» и «Закрыть». На странице остаётся
+   только игровой зал: главное меню, чат и кинозал в этом окне не открываются,
+   поэтому скрыты. Правила игры и всплывающие подсказки видны. */
 body.is-game-mini {
   overflow: hidden;
   background: var(--bg);
@@ -12590,7 +12660,119 @@ body.is-game-mini .games-window {
   box-shadow: none;
 }
 
-/* Шапка зала и список игр в окне партии не нужны: окно и есть один стол. */
+/* Своя шапка окна и ручка размера: в обычном окне программы их нет. */
+.game-mini-bar,
+.mini-win-resize {
+  display: none;
+}
+
+body.is-game-mini .game-mini-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 3px 5px 3px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Полоса перетаскивания: pywebview сам тащит окно за элемент с этим классом. */
+.game-mini-drag {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: move;
+}
+
+.game-mini-drag .icon {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--text-dim);
+}
+
+.game-mini-bar-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Пока стол открыт, в заголовке окна — его название. */
+body.is-game-mini.is-mini-table .game-mini-bar-title {
+  color: var(--text);
+}
+
+.game-mini-win-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.game-mini-win-btn:hover {
+  background: rgba(var(--glass-rgb), 0.12);
+  color: var(--text);
+}
+
+.game-mini-win-btn.is-close:hover {
+  background: rgba(214, 68, 68, 0.85);
+  color: #fff;
+}
+
+.game-mini-win-btn .icon {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+}
+
+/* Ручка размера в правом нижнем углу: системной рамки, за которую тянут, нет. */
+body.is-game-mini .mini-win-resize {
+  display: block;
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 520;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+body.is-game-mini .mini-win-resize::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--border);
+  border-bottom: 2px solid var(--border);
+  border-radius: 0 0 3px 0;
+  opacity: 0.7;
+}
+
+/* Шапка зала и список игр нужны, только пока стол не открыт: окно без стола —
+   это игровой зал целиком (выбор игры, создание стола, список столов), а с
+   открытым столом окно и есть один стол. */
 body.is-game-mini .games-head,
 body.is-game-mini .games-lobby {
   display: none;
@@ -12599,7 +12781,9 @@ body.is-game-mini .games-lobby {
 body.is-game-mini .games-body {
   display: flex;
   flex-direction: column;
+  gap: 0;
   min-height: 0;
+  padding: 0;
   overflow: hidden;
 }
 
@@ -12611,10 +12795,62 @@ body.is-game-mini .games-board-area {
   overscroll-behavior: contain;
 }
 
+body.is-game-mini:not(.is-mini-table) .games-head {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+body.is-game-mini:not(.is-mini-table) .games-head-title .icon {
+  width: 20px;
+  height: 20px;
+}
+
+body.is-game-mini:not(.is-mini-table) .games-head-title h2 {
+  font-size: 15px;
+}
+
+body.is-game-mini:not(.is-mini-table) .games-lobby {
+  display: flex;
+}
+
+/* В окне зала прокручивается тело целиком: лента игр, форма создания, столы. */
+body.is-game-mini:not(.is-mini-table) .games-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.is-game-mini:not(.is-mini-table) .games-board-area {
+  display: none;
+}
+
+/* В окне партии кнопка «В окно» и подсказка «(Esc)» не нужны. */
+body.is-game-mini .games-min-btn,
+body.is-game-mini .games-esc {
+  display: none;
+}
+
+/* Доски в окне партии занимают всю ширину стола: мобильное ограничение в
+   340px оставляло бы в окне пустые поля по краям. Масштаб стола подбирает JS
+   (gameMiniFitTable), чтобы стол целиком влезал в окно без прокрутки. */
+body.is-game-mini .ttt-board,
+body.is-game-mini .ttt-board.ttt-size-4,
+body.is-game-mini .ttt-board.ttt-size-5,
+body.is-game-mini .chess-board,
+body.is-game-mini .checkers-board,
+body.is-game-mini .bs-grid {
+  width: 100%;
+  max-width: none;
+}
+
+body.is-game-mini .bs-grid-wrap {
+  width: 100%;
+}
+
 /* Заглушку «Стол закрыт» на узком окне мобильное правило скрывает, а в окне
    партии она нужна: без неё окно осталось бы пустым. Атрибут hidden при этом
    уважаем — пока стол открыт, заглушки быть не должно. */
-body.is-game-mini .games-board-area > .games-placeholder:not([hidden]) {
+body.is-game-mini.is-mini-table .games-board-area > .games-placeholder:not([hidden]) {
   display: block;
   margin: auto;
   padding: 12px;
@@ -12623,4 +12859,233 @@ body.is-game-mini .games-board-area > .games-placeholder:not([hidden]) {
 
 body.is-game-mini #toast {
   z-index: 400;
+}
+
+/* ------------------- Картинки в чате (скриншоты, Ctrl+V) ------------------ */
+/* Превью живёт только в памяти: картинка приходит из памяти сервера комнаты
+   как blob и показывается по objectURL — на диск ничего не пишется. */
+.chat-image-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.chat-image {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-width: 120px;
+  min-height: 64px;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: rgba(var(--glass-rgb), 0.05);
+  overflow: hidden;
+  cursor: zoom-in;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.chat-line.is-own .chat-image {
+  border-color: rgba(var(--accent-rgb), 0.32);
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.chat-image:hover {
+  border-color: rgba(var(--accent-rgb), 0.5);
+}
+
+.chat-image:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.7);
+  outline-offset: 2px;
+}
+
+.chat-image-preview {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(280px, 100%);
+  max-height: 230px;
+  object-fit: contain;
+}
+
+.chat-image-hint {
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.chat-image.is-unavailable {
+  cursor: default;
+  border-style: dashed;
+}
+
+.chat-image.is-unavailable:hover {
+  border-color: var(--border-soft);
+}
+
+/* Кнопка скачивания поверх превью: маленькая, в правом нижнем углу. */
+.chat-image-save {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: rgba(8, 12, 20, 0.62);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.chat-image-save .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.chat-image-wrap:hover .chat-image-save,
+.chat-image-save:hover,
+.chat-image-save:focus-visible {
+  opacity: 1;
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: rgba(8, 12, 20, 0.86);
+}
+
+.chat-image-save:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.7);
+  outline-offset: 2px;
+}
+
+.chat-image-save[hidden] {
+  display: none !important;
+}
+
+/* ------------------------ Просмотр картинки ------------------------------- */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: rgba(4, 6, 12, 0.94);
+  backdrop-filter: blur(6px);
+}
+
+.image-viewer[hidden] {
+  display: none;
+}
+
+.image-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+
+.image-viewer-caption {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-viewer-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* Полноэкранный просмотр: «На весь экран» прячется, вместо неё слева сверху
+   появляется «Свернуть». Атрибут hidden сильнее display у .btn. */
+.image-viewer-restore[hidden],
+.image-viewer-actions .btn[hidden] {
+  display: none !important;
+}
+
+.image-viewer.is-fullscreen .image-viewer-note {
+  display: none;
+}
+
+.image-viewer-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: zoom-out;
+}
+
+.image-viewer-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #0b0f18;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  cursor: zoom-in;
+}
+
+.image-viewer.is-zoomed .image-viewer-stage {
+  align-items: flex-start;
+  justify-content: flex-start;
+  overflow: auto;
+  cursor: zoom-out;
+}
+
+.image-viewer.is-zoomed .image-viewer-img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.image-viewer-note {
+  margin: 0;
+  flex: 0 0 auto;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .image-viewer {
+    padding: 10px;
+  }
+
+  .image-viewer-caption {
+    font-size: 11.5px;
+  }
+
+  .chat-image-preview {
+    max-width: 100%;
+    max-height: 190px;
+  }
+
+  .chat-image-save {
+    opacity: 1;
+  }
+
+  #image-viewer-save span {
+    display: none;
+  }
 }

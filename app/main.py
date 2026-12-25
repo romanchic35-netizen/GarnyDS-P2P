@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.4"
+APP_VERSION = "4.5.5"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -174,6 +174,11 @@ MINI_WINDOW_MARGIN = 24
 # Заголовок окна партии. Слова APP_NAME в нём нет намеренно: по заголовку
 # activate_existing_window() ищет главное окно программы.
 MINI_WINDOW_TITLE = "Окно партии"
+# Окно, открытое без стола: тот же игровой зал целиком (выбор игры, создание
+# стола, список столов). Ключ окна в списке открытых окон и его заголовок.
+# Ключ проходит MINI_TABLE_RE, поэтому живёт в одном списке с окнами столов.
+MINI_LOBBY_KEY = "lobby"
+MINI_LOBBY_TITLE = "Окно игр"
 # Номер стола с сервера — короткий hex (uuid4().hex[:8]); всё остальное в
 # адресе окна отвергаем, чтобы ?table= нельзя было подменить чем угодно.
 MINI_TABLE_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
@@ -373,6 +378,18 @@ UPLOAD_FREE_RESERVE = 64 * 1024 * 1024
 # помещается на диск хоста. В окне программы перетащенные файлы регистрируются
 # по исходному пути на диске (/api/files/register) и лимита не имеют.
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+# Картинки из буфера обмена и скриншоты (Ctrl+V в чате): живут только в
+# оперативной памяти сервера комнаты и на диск не пишутся вообще. В чате
+# держатся только последние CHAT_IMAGE_LIMIT картинок — ровно столько же
+# хранит лента участников, всё более старое вытесняется сразу.
+CHAT_IMAGE_LIMIT = 5
+CHAT_IMAGE_MAX_BYTES = 6 * 1024 * 1024
+CHAT_IMAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+CHAT_IMAGE_TOO_BIG = "Картинка больше 6 МБ — пришлите картинку поменьше"
+# Исходник с диска для превращения в превью чата (перетаскивание из проводника
+# в окне программы): файл только читается в память вкладки, на диск ничего не
+# пишется. Лимит выше 6 МБ, потому что сжимает картинку уже сама вкладка.
+CHAT_IMAGE_LOCAL_MAX_BYTES = 64 * 1024 * 1024
 # Сколько ждём ответа от компьютера участника при проксировании его файла.
 # Адреса проверяются параллельно, поэтому таймаут — общий на весь перебор:
 # недоступный адрес не должен задерживать файл и подвешивать кинозал.
@@ -3566,6 +3583,108 @@ class RoomFileIndex:
             return len(self._files)
 
 
+def detect_chat_image_mime(data: bytes) -> str:
+    """Тип картинки по сигнатуре: содержимое важнее заголовка, который прислал клиент."""
+    if not data:
+        return ""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    return ""
+
+
+class ChatImageStore:
+    """Картинки чата (скриншоты, вставка из буфера): только память, без диска.
+
+    Сервер комнаты держит последние ``CHAT_IMAGE_LIMIT`` картинок в
+    оперативной памяти: при добавлении новой самая старая сразу забывается,
+    а лента участников удаляет её же строку. Ни во временных папках, ни в
+    ``uploads`` никаких копий не появляется — получатели забирают байты
+    запросом ``/api/chat/images/<id>`` с ``Cache-Control: no-store``.
+    """
+
+    def __init__(self, limit: int = CHAT_IMAGE_LIMIT) -> None:
+        self._lock = threading.Lock()
+        self._limit = max(1, int(limit))
+        self._items: Dict[str, Dict[str, Any]] = {}
+
+    def add(
+        self,
+        data: bytes,
+        peer_id: str,
+        width: Any = 0,
+        height: Any = 0,
+    ) -> Optional[Dict[str, Any]]:
+        """Кладёт картинку в память; ``None`` — не картинка, пусто или слишком много."""
+        raw = bytes(data or b"")
+        mime = detect_chat_image_mime(raw)
+        if not mime or len(raw) > CHAT_IMAGE_MAX_BYTES:
+            return None
+        owner = str(peer_id or "").strip()
+        if not owner:
+            return None
+        try:
+            width_value = max(0, min(20000, int(width or 0)))
+        except (TypeError, ValueError):
+            width_value = 0
+        try:
+            height_value = max(0, min(20000, int(height or 0)))
+        except (TypeError, ValueError):
+            height_value = 0
+        entry = {
+            "id": uuid.uuid4().hex,
+            "peerId": owner,
+            "mime": mime,
+            "size": len(raw),
+            "width": width_value,
+            "height": height_value,
+            "data": raw,
+            "added": time.time(),
+        }
+        with self._lock:
+            self._items[entry["id"]] = entry
+            while len(self._items) > self._limit:
+                oldest = next(iter(self._items))
+                self._items.pop(oldest, None)
+        log(
+            "комната: картинка %s (%s) от участника %s"
+            % (entry["id"][:8], human_size(entry["size"]), owner)
+        )
+        return dict(entry)
+
+    def get(self, image_id: str) -> Optional[Dict[str, Any]]:
+        key = str(image_id or "").strip()
+        if not CHAT_IMAGE_ID_RE.match(key):
+            return None
+        with self._lock:
+            entry = self._items.get(key)
+            return dict(entry) if entry else None
+
+    def drop_peer(self, peer_id: str) -> List[str]:
+        """Участник вышел — его картинки из памяти больше не нужны."""
+        owner = str(peer_id or "")
+        removed: List[str] = []
+        if not owner:
+            return removed
+        with self._lock:
+            for key, entry in list(self._items.items()):
+                if entry.get("peerId") == owner:
+                    self._items.pop(key, None)
+                    removed.append(key)
+        return removed
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
 class FileTunnelHub:
     """Передачи файлов потоком через WebSocket комнаты (без копий на диске).
 
@@ -4303,6 +4422,9 @@ def create_app(
     files = registry if registry is not None else FileRegistry()
     # Метаданные файлов участников: пути и байты живут только у отправителей.
     room_files = RoomFileIndex()
+    # Картинки чата (скриншоты и вставка из буфера): только оперативная
+    # память сервера комнаты, на диск не попадают.
+    chat_images = ChatImageStore()
     # Резервный путь: поток файла через WS комнаты (без копий на диске).
     file_tunnels = FileTunnelHub()
     # Кинозал: процессы ffmpeg по sid зрителя. Без ffmpeg.exe кинозал
@@ -5712,6 +5834,150 @@ def create_app(
         result["roomPort"] = int(host_port or 0)
         return JSONResponse(result)
 
+    async def chat_image_owner(request: Request) -> str:
+        """Владелец картинки по IP запроса: участник комнаты или сам хост."""
+        client = getattr(request, "client", None)
+        host = str(getattr(client, "host", "") or "").strip()
+        if host.startswith("::ffff:"):
+            host = host[len("::ffff:") :]
+        if host:
+            for pid in (await room.everyone()).keys():
+                peer_ip = str(room.ip_of(pid) or "").strip()
+                if peer_ip.startswith("::ffff:"):
+                    peer_ip = peer_ip[len("::ffff:") :]
+                if peer_ip and peer_ip == host:
+                    return pid
+        if client_is_local(request):
+            # Приложение хоста: свой запрос приходит с loopback, даже если
+            # участник ещё не успел занять место в списке комнаты.
+            return "local"
+        return ""
+
+    @app.post("/api/chat/images")
+    async def api_chat_images_add(request: Request) -> JSONResponse:
+        """Принимает скриншот/картинку из буфера в память сервера комнаты.
+
+        На диск ничего не пишется: байты живут в оперативной памяти, пока
+        картинка входит в последние CHAT_IMAGE_LIMIT. Тип определяется по
+        сигнатуре содержимого, размер ограничен CHAT_IMAGE_MAX_BYTES.
+        """
+        owner = await chat_image_owner(request)
+        if not owner:
+            raise HTTPException(
+                status_code=403,
+                detail="Картинки может отправлять только участник комнаты",
+            )
+        try:
+            expected = max(0, int(request.headers.get("content-length") or 0))
+        except (TypeError, ValueError):
+            expected = 0
+        if expected > CHAT_IMAGE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail=CHAT_IMAGE_TOO_BIG)
+        buffer = bytearray()
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            buffer.extend(chunk)
+            if len(buffer) > CHAT_IMAGE_MAX_BYTES:
+                raise HTTPException(status_code=413, detail=CHAT_IMAGE_TOO_BIG)
+        if not buffer:
+            raise HTTPException(status_code=400, detail="Получена пустая картинка")
+        entry = chat_images.add(
+            bytes(buffer),
+            owner,
+            request.query_params.get("w"),
+            request.query_params.get("h"),
+        )
+        if entry is None:
+            raise HTTPException(
+                status_code=415,
+                detail="Поддерживаются только PNG, JPEG, WebP, GIF и BMP",
+            )
+        return JSONResponse(
+            {
+                "imageId": entry["id"],
+                "mime": entry["mime"],
+                "size": entry["size"],
+                "width": entry["width"],
+                "height": entry["height"],
+            }
+        )
+
+    @app.post("/api/chat/images/from-path")
+    async def api_chat_images_from_path(
+        payload: Dict[str, Any], request: Request
+    ) -> Response:
+        """Читает картинку с диска этого компьютера в память вкладки.
+
+        Нужно окну программы: при перетаскивании файла из проводника браузер
+        не отдаёт его байты. Запрос принимается только от самого компьютера
+        (loopback или его сетевой IP), файл лишь читается: на диск ничего не
+        пишется, в хранилище картинок ничего не добавляется.
+        """
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Картинку с диска можно взять только на этом компьютере",
+            )
+        raw = payload.get("path") if isinstance(payload, dict) else None
+        path_text = str(raw or "").strip()
+        if not path_text:
+            raise HTTPException(status_code=400, detail="Не указан путь к картинке")
+        try:
+            target = Path(path_text).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="Файл недоступен")
+        if not target.is_file():
+            raise HTTPException(status_code=400, detail="Это не файл")
+        try:
+            size = target.stat().st_size
+        except OSError:
+            raise HTTPException(status_code=404, detail="Файл недоступен")
+        if size > CHAT_IMAGE_LOCAL_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Файл больше 64 МБ — пришлите его как файл",
+            )
+        try:
+            data = target.read_bytes()
+        except OSError:
+            raise HTTPException(status_code=404, detail="Файл недоступен")
+        mime = detect_chat_image_mime(data)
+        if not mime:
+            raise HTTPException(
+                status_code=415,
+                detail="Файл не является картинкой (PNG, JPEG, WebP, GIF, BMP)",
+            )
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/api/chat/images/{image_id}")
+    @app.head("/api/chat/images/{image_id}")
+    async def api_chat_images_get(image_id: str, request: Request) -> Response:
+        """Отдаёт картинку из памяти: без кэша на диске и без «скачать файл»."""
+        entry = chat_images.get(image_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Картинка уже недоступна")
+        headers = {
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if request.method == "HEAD":
+            headers["Content-Length"] = str(entry["size"])
+            return Response(
+                status_code=200, media_type=entry["mime"], headers=headers
+            )
+        return Response(
+            content=entry["data"], media_type=entry["mime"], headers=headers
+        )
+
     async def open_any_url(
         targets: List[str],
         forward: Dict[str, str],
@@ -6533,6 +6799,7 @@ def create_app(
         stream = ""
         protocol = ""
         title = ""
+        duration = 0.0
         headers: Any = {}
         if cinema_looks_direct(target):
             stream = target
@@ -6580,6 +6847,12 @@ def create_app(
                 protocol = str(info.get("protocol") or "")
                 title = str(info.get("title") or "")[:120]
                 headers = info.get("http_headers")
+                # Длительность нужна зрителю для полосы прогресса: сам поток
+                # по ссылке отдаёт её не всегда (HLS с рекламой, CDN без Range).
+                try:
+                    duration = max(0.0, float(info.get("duration") or 0))
+                except (TypeError, ValueError):
+                    duration = 0.0
         if not stream.startswith(("http://", "https://")):
             raise HTTPException(status_code=422, detail="Площадка не отдала прямой поток")
         ctx = cinema_new_ctx()
@@ -6592,6 +6865,7 @@ def create_app(
             "title": (title or "Видео по ссылке")[:120],
             "source": target,
             "ctx": ctx,
+            "duration": round(duration, 3),
         }
         now = time.time()
         for key in [
@@ -7835,6 +8109,29 @@ def create_app(
                     # путь сервера, а не про содержимое объявления.
                     message.pop("tunnel", None)
 
+                if message_type == "image":
+                    # Картинка из буфера/скриншот: байты уже лежат в памяти
+                    # сервера (/api/chat/images), тут только объявление о ней.
+                    # Чужой imageId подставить нельзя: владелец проверяется.
+                    payload_id = str(message.get("imageId") or "").strip()[:64]
+                    entry = chat_images.get(payload_id)
+                    owner_id = str(entry.get("peerId") or "") if entry else ""
+                    allowed = bool(entry) and (
+                        owner_id == peer_id
+                        or (owner_id == "local" and is_host)
+                    )
+                    if not allowed:
+                        log(
+                            "peer %s: картинка %s отклонена"
+                            % (peer_id, payload_id[:8] or "-")
+                        )
+                        continue
+                    message["imageId"] = entry["id"]
+                    message["mime"] = entry["mime"]
+                    message["size"] = entry["size"]
+                    message["width"] = entry["width"]
+                    message["height"] = entry["height"]
+
                 target = message.get("to")
                 if message_type in {"description", "ice"} and target:
                     target_ws = await room.get(str(target))
@@ -7902,6 +8199,9 @@ def create_app(
             host_left = room.clear_host(peer_id)
             # Участник вышел — его файлы и фильм из кинозала больше недоступны.
             room_files.drop_peer(peer_id)
+            # Картинки из буфера вышедшего участника тоже забываем: память
+            # сервера не должна держать чужие скриншоты.
+            chat_images.drop_peer(peer_id)
             # Открытые передачи через WS закрываем: получатель не должен
             # ждать кусков от участника, которого уже нет в комнате.
             if file_tunnels.close_peer(peer_id):
@@ -9344,17 +9644,20 @@ class DesktopApi:
         return True
 
     def open_game_mini(
-        self, table_id: str, title: str = "", peer_id: str = "", name: str = ""
+        self, table_id: str = "", title: str = "", peer_id: str = "", name: str = ""
     ) -> bool:
         """Открывает партию в отдельном компактном окне поверх всех окон.
 
         Вызывается из JS через ``window.pywebview.api.open_game_mini(...)``.
         Если окно этого стола уже открыто — поднимаем его, второе не создаём.
+        Пустой ``table_id`` открывает окно игрового зала: в нём можно выбрать
+        игру и создать стол, не открывая главное окно.
         Возвращает ``True``, когда окно партии есть на экране.
         """
         import webview
 
-        ident = str(table_id or "").strip()
+        raw = str(table_id or "").strip()
+        ident = raw or MINI_LOBBY_KEY
         if not MINI_TABLE_RE.match(ident):
             log(f"open_game_mini: недопустимый номер стола {ident!r}")
             return False
@@ -9372,15 +9675,21 @@ class DesktopApi:
             log("open_game_mini: адрес локального сервера ещё не известен")
             return False
         label = str(title or "").strip()
-        window_title = (MINI_WINDOW_TITLE + " · " + label) if label else MINI_WINDOW_TITLE
-        query = urlencode(
-            {
-                "mini": "1",
-                "table": ident,
-                "peer": str(peer_id or "").strip(),
-                "name": str(name or "").strip(),
-            }
-        )
+        if raw:
+            window_title = (MINI_WINDOW_TITLE + " · " + label) if label else MINI_WINDOW_TITLE
+        else:
+            window_title = MINI_LOBBY_TITLE
+        params = {
+            "mini": "1",
+            "peer": str(peer_id or "").strip(),
+            "name": str(name or "").strip(),
+        }
+        if raw:
+            params["table"] = ident
+        else:
+            # Окно без стола: страница показывает зал целиком (?mini=1&lobby=1).
+            params["lobby"] = "1"
+        query = urlencode(params)
         width, height = MINI_WINDOW_SIZE
         x, y = self._mini_geometry()
         try:
@@ -9399,6 +9708,13 @@ class DesktopApi:
                     on_top=True,
                     background_color="#1e1f22",
                     text_select=True,
+                    # Системной рамки и заголовка Windows у окна нет: их заменяет
+                    # своя шапка внутри страницы (#game-mini-bar). Она же служит
+                    # ручкой перетаскивания — pywebview сам вешает перетаскивание
+                    # на элементы с классом .pywebview-drag-region, поэтому
+                    # easy_drag не нужен (он тащил бы окно с любого места).
+                    frameless=True,
+                    shadow=True,
                     easy_drag=False,
                     confirm_close=False,
                     js_api=self,
@@ -9454,6 +9770,63 @@ class DesktopApi:
         if closed:
             log(f"Мини-окна партии закрыты: {closed}")
         return closed
+
+    def mini_minimize(self, table_id: str = "") -> bool:
+        """Сворачивает окно партии (кнопка «Свернуть» в его шапке).
+
+        У безрамочного окна нет системной кнопки сворачивания, поэтому её
+        заменяет своя кнопка внутри страницы.
+        """
+        ident = str(table_id or "").strip() or MINI_LOBBY_KEY
+        window = self._mini_window(ident)
+        if window is None:
+            return False
+        try:
+            window.minimize()
+        except Exception as exc:  # noqa: BLE001
+            log(f"mini_minimize {ident}: окно не свёрнуто ({exc})")
+            return False
+        return True
+
+    def _screen_size(self) -> Tuple[int, int]:
+        """Размер основного экрана — предел для ручки размера окна партии."""
+        import webview
+
+        try:
+            screens = list(webview.screens or [])
+        except Exception as exc:  # noqa: BLE001
+            log(f"Мини-окно: экраны недоступны ({exc})")
+            screens = []
+        if not screens:
+            return MINI_WINDOW_SIZE[0] * 4, MINI_WINDOW_SIZE[1] * 4
+        screen = screens[0]
+        return int(screen.width), int(screen.height)
+
+    def mini_resize(self, table_id: str = "", width: Any = 0, height: Any = 0) -> bool:
+        """Меняет размер безрамочного окна партии (ручка в правом нижнем углу).
+
+        Размер приходит из JS в логических пикселях и ограничивается снизу
+        MINI_WINDOW_MIN_SIZE, а сверху — размером экрана.
+        """
+        ident = str(table_id or "").strip() or MINI_LOBBY_KEY
+        window = self._mini_window(ident)
+        if window is None:
+            return False
+        try:
+            want_w = int(round(float(width)))
+            want_h = int(round(float(height)))
+        except (TypeError, ValueError):
+            return False
+        min_w, min_h = MINI_WINDOW_MIN_SIZE
+        max_w, max_h = self._screen_size()
+        want_w = max(min_w, min(want_w, max_w))
+        want_h = max(min_h, min(want_h, max_h))
+        try:
+            window.resize(want_w, want_h)
+        except Exception as exc:  # noqa: BLE001
+            log(f"mini_resize {ident}: размер не изменён ({exc})")
+            return False
+        return True
 
     def mini_to_main(self, table_id: str) -> bool:
         """Закрывает окно партии и поднимает главное окно на передний план."""

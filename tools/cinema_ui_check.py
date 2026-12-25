@@ -141,6 +141,12 @@ CATALOG_STUB_JS = """(() => {
       ] });
     }
     if (url.indexOf('/api/cinema/catalog/variants') >= 0) {
+      window.__cgLastVariants = url;
+      // Источник без вариантов (как Kodik в витрине): проверяем фолбэк на
+      // поиск по названию.
+      if (window.__cgVariantsEmpty) {
+        return reply({ ok: true, source: 'rutube', notice: '', variants: [] });
+      }
       if (url.indexOf('source=hdvb') >= 0) {
         return reply({ ok: true, source: 'hdvb', notice: '', variants: [
           { pick: 's1e1|1|1|720p', voice: 'Дубляж', season: 1, episode: 1,
@@ -354,6 +360,285 @@ async def check_catalog(page: Page) -> None:
         and more_after.get("hidden") is True
         and "limit=200" in str(more_after.get("url") or "")
         and str(more_after.get("status") or "") == "Витрина Rutube: 3",
+    )
+    # Карточка витрины: клик открывает сам фильм по источнику и id (детали с
+    # вариантами), а лупа в уголке отправляет название в поиск.
+    lupa = await page.eval(
+        "(() => {"
+        " const nodes = Array.from("
+        "   document.querySelectorAll('#cinema-catalog-grid .cinema-card'));"
+        " const card = nodes.find((node) => node.dataset.id === 'k1');"
+        " const lupas = Array.from("
+        "   document.querySelectorAll('#cinema-catalog-grid .cinema-card-search'));"
+        " const fav = card ? card.querySelector('.cinema-card-fav') : null;"
+        " const button = card ? card.querySelector('.cinema-card-search') : null;"
+        " const use = button ? button.querySelector('use') : null;"
+        " const box = card ? card.getBoundingClientRect() : null;"
+        " const lbox = button ? button.getBoundingClientRect() : null;"
+        " const fbox = fav ? fav.getBoundingClientRect() : null;"
+        " return {"
+        "   cards: nodes.length,"
+        "   lupas: lupas.length,"
+        "   title: button ? String(button.getAttribute('title') || '') : '',"
+        "   label: button ? String(button.getAttribute('aria-label') || '') : '',"
+        "   href: use ? String(use.getAttribute('href') || '') : '',"
+        "   icon: button ? button.querySelectorAll('svg.icon').length : 0,"
+        "   size: lbox ? Math.round(lbox.width) + 'x' + Math.round(lbox.height) : '',"
+        "   inside: Boolean(box && lbox && lbox.left >= box.left"
+        "     && lbox.right <= box.right && lbox.top >= box.top"
+        "     && lbox.bottom <= box.bottom),"
+        "   gapLeft: box && fbox ? Math.round(fbox.left - box.left) : -1,"
+        "   gapRight: box && lbox ? Math.round(box.right - lbox.right) : -1,"
+        "   gapTop: box && lbox ? Math.round(lbox.top - box.top) : -1,"
+        "   favGapTop: box && fbox ? Math.round(fbox.top - box.top) : -1"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: лупа на карточке — кнопок=%s из %s, подсказка=«%s», иконка=%s, "
+        "размер=%s, внутри=%s, отступы слева/справа=%s/%s, сверху=%s/%s"
+        % (
+            lupa.get("lupas"),
+            lupa.get("cards"),
+            lupa.get("title"),
+            lupa.get("href"),
+            lupa.get("size"),
+            lupa.get("inside"),
+            lupa.get("gapLeft"),
+            lupa.get("gapRight"),
+            lupa.get("gapTop"),
+            lupa.get("favGapTop"),
+        ),
+        lupa.get("cards") == 3
+        and lupa.get("lupas") == 3
+        and str(lupa.get("title") or "") == "Искать по названию"
+        and str(lupa.get("label") or "") == "Искать по названию"
+        and str(lupa.get("href") or "") == "#i-search"
+        and lupa.get("icon") == 1
+        and str(lupa.get("size") or "") == "22x22"
+        and lupa.get("inside") is True
+        # Лупа стоит в правом верхнем углу — зеркально закладке слева.
+        and abs(int(lupa.get("gapLeft") or 0) - int(lupa.get("gapRight") or 0)) <= 2
+        and int(lupa.get("gapTop") or 0) == int(lupa.get("favGapTop") or 0),
+    )
+    # Клик по карточке витрины открывает детали фильма по источнику и id:
+    # сервер отдаёт варианты, поток включается кнопкой «Включить для всех».
+    await page.eval(
+        "(() => {"
+        " const card = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'k1');"
+        " if (card) { card.click(); }"
+        " return Boolean(card);"
+        "})()"
+    )
+    await wait_for(page, "window.GarnyDS.state.cinemaCatalogPick !== null", 8.0)
+    await asyncio.sleep(0.3)
+    showcase_details = await page.eval(
+        "(() => {"
+        " const pick = window.GarnyDS.state.cinemaCatalogPick || {};"
+        " const details = document.getElementById('cinema-details');"
+        " const play = document.getElementById('cinema-details-play');"
+        " const url = String(window.__cgLastVariants || '');"
+        " return {"
+        "   hidden: details ? details.hidden : null,"
+        "   gridHidden: document.getElementById('cinema-catalog-grid').hidden,"
+        "   id: String((pick.item || {}).id || ''),"
+        "   source: String((pick.item || {}).source || ''),"
+        "   variants: (pick.variants || []).length,"
+        "   showcase: Boolean(pick.showcase),"
+        "   url: url.split('?').slice(-1)[0],"
+        "   play: play ? play.textContent.replace(/\\s+/g, ' ').trim() : '',"
+        "   status: (document.getElementById('cinema-catalog-status') || {})"
+        "     .textContent || ''"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: клик по карточке — детали=%s, сетка скрыта=%s, фильм=%s/%s, "
+        "вариантов=%s, флаг витрины=%s, запрос=%s, кнопка=«%s»"
+        % (
+            showcase_details.get("hidden"),
+            showcase_details.get("gridHidden"),
+            showcase_details.get("source"),
+            showcase_details.get("id"),
+            showcase_details.get("variants"),
+            showcase_details.get("showcase"),
+            str(showcase_details.get("url") or "")[:60],
+            str(showcase_details.get("play") or "")[:40],
+        ),
+        showcase_details.get("hidden") is False
+        and showcase_details.get("gridHidden") is True
+        and str(showcase_details.get("source") or "") == "rutube"
+        and str(showcase_details.get("id") or "") == "k1"
+        and showcase_details.get("variants") == 3
+        and showcase_details.get("showcase") is True
+        and str(showcase_details.get("url") or "") == "source=rutube&id=k1"
+        and "Включить для всех" in str(showcase_details.get("play") or ""),
+    )
+    # «Назад к поиску» возвращает сетку витрины с теми же карточками.
+    await page.eval(
+        "(() => {"
+        " const back = document.getElementById('cinema-details-back');"
+        " if (back) { back.click(); }"
+        " return Boolean(back);"
+        "})()"
+    )
+    await asyncio.sleep(0.4)
+    back_state = await page.eval(
+        "(() => {"
+        " const details = document.getElementById('cinema-details');"
+        " return {"
+        "   hidden: details ? details.hidden : null,"
+        "   gridHidden: document.getElementById('cinema-catalog-grid').hidden,"
+        "   pick: window.GarnyDS.state.cinemaCatalogPick === null,"
+        "   featured: Boolean(window.GarnyDS.state.cinemaCatalogFeatured),"
+        "   cards: document.querySelectorAll('#cinema-catalog-grid .cinema-card')"
+        "     .length"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: возврат из деталей — детали скрыты=%s, сетка=%s, карточек=%s, "
+        "витрина=%s"
+        % (
+            back_state.get("hidden"),
+            back_state.get("gridHidden"),
+            back_state.get("cards"),
+            back_state.get("featured"),
+        ),
+        back_state.get("hidden") is True
+        and back_state.get("gridHidden") is False
+        and back_state.get("pick") is True
+        and back_state.get("featured") is True
+        and back_state.get("cards") == 3,
+    )
+    # Лупа: название уходит в поиск по всем источникам, детали не открываются.
+    await page.eval(
+        "(() => {"
+        " const card = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'k1');"
+        " const button = card ? card.querySelector('.cinema-card-search') : null;"
+        " if (button) { button.click(); }"
+        " return Boolean(button);"
+        "})()"
+    )
+    await asyncio.sleep(0.5)
+    lupa_search = await page.eval(
+        "(() => {"
+        " const pick = window.GarnyDS.state.cinemaCatalogPick;"
+        " const input = document.getElementById('cinema-catalog-input');"
+        " return {"
+        "   pick: pick === null,"
+        "   featured: Boolean(window.GarnyDS.state.cinemaCatalogFeatured),"
+        "   query: String(window.GarnyDS.state.cinemaCatalogQuery || ''),"
+        "   input: input ? String(input.value || '') : '',"
+        "   url: String(window.__cgLastSearch || '').split('?').slice(-1)[0],"
+        "   titles: Array.from("
+        "     document.querySelectorAll('#cinema-catalog-grid .cinema-card'))"
+        "     .map((node) =>"
+        "       ((node.querySelector('.cinema-card-title') || {}).textContent"
+        "         || ''))"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: лупа отправляет название в поиск — детали=%s, витрина=%s, "
+        "поле=«%s», запрос=%s, карточек=%s (%s)"
+        % (
+            lupa_search.get("pick"),
+            lupa_search.get("featured"),
+            lupa_search.get("input"),
+            str(lupa_search.get("url") or "")[:60],
+            len(lupa_search.get("titles") or []),
+            ", ".join(lupa_search.get("titles") or []),
+        ),
+        lupa_search.get("pick") is True
+        and lupa_search.get("featured") is False
+        and str(lupa_search.get("input") or "") == "Матрица (фильм, 1999)"
+        and str(lupa_search.get("query") or "") == "Матрица (фильм, 1999)"
+        and "q=" in str(lupa_search.get("url") or "")
+        and len(lupa_search.get("titles") or []) == 2,
+    )
+    # Источник не отдал варианты (как Kodik в витрине): карточка витрины не
+    # открывает пустые детали, а ищет то же название по всем источникам.
+    await page.eval(
+        "(() => {"
+        " window.__cgVariantsEmpty = true;"
+        " window.__cgLastVariants = '';"
+        " window.__cgLastSearch = '';"
+        " const input = document.getElementById('cinema-catalog-input');"
+        " if (!input) { return false; }"
+        " input.value = '';"
+        " input.dispatchEvent(new Event('input', { bubbles: true }));"
+        " return true;"
+        "})()"
+    )
+    await wait_for(
+        page,
+        "window.GarnyDS.state.cinemaCatalogFeatured === true"
+        " && document.querySelectorAll('#cinema-catalog-grid .cinema-card')"
+        "   .length >= 2",
+        8.0,
+    )
+    await asyncio.sleep(0.3)
+    await page.eval(
+        "(() => {"
+        " const card = Array.from(document.querySelectorAll('.cinema-card'))"
+        "   .find((node) => node.dataset.id === 'k1');"
+        " if (card) { card.click(); }"
+        " return Boolean(card);"
+        "})()"
+    )
+    await asyncio.sleep(0.5)
+    fallback = await page.eval(
+        "(() => {"
+        " const pick = window.GarnyDS.state.cinemaCatalogPick;"
+        " const details = document.getElementById('cinema-details');"
+        " const input = document.getElementById('cinema-catalog-input');"
+        " const toast = document.getElementById('toast');"
+        " return {"
+        "   variantsUrl: String(window.__cgLastVariants || '')"
+        "     .split('?').slice(-1)[0],"
+        "   details: details ? details.hidden : null,"
+        "   pick: pick === null,"
+        "   featured: Boolean(window.GarnyDS.state.cinemaCatalogFeatured),"
+        "   input: input ? String(input.value || '') : '',"
+        "   url: String(window.__cgLastSearch || '').split('?').slice(-1)[0],"
+        "   titles: Array.from("
+        "     document.querySelectorAll('#cinema-catalog-grid .cinema-card'))"
+        "     .map((node) =>"
+        "       ((node.querySelector('.cinema-card-title') || {}).textContent"
+        "         || '')),"
+        "   toast: toast ? String(toast.textContent || '') : ''"
+        " };"
+        "})()"
+    ) or {}
+    report(
+        "витрина: источник без вариантов — детали скрыты=%s, деталей нет=%s, "
+        "поле=«%s», запрос=%s, карточек=%s, тост=«%s»"
+        % (
+            fallback.get("details"),
+            fallback.get("pick"),
+            fallback.get("input"),
+            str(fallback.get("url") or "")[:60],
+            len(fallback.get("titles") or []),
+            str(fallback.get("toast") or "")[:60],
+        ),
+        str(fallback.get("variantsUrl") or "") == "source=rutube&id=k1"
+        and fallback.get("details") is True
+        and fallback.get("pick") is True
+        and fallback.get("featured") is False
+        and str(fallback.get("input") or "") == "Матрица (фильм, 1999)"
+        and "q=" in str(fallback.get("url") or "")
+        and len(fallback.get("titles") or []) == 2
+        and "ищу по названию" in str(fallback.get("toast") or ""),
+    )
+    # Снимаем фолбэк-флаг: дальше идут обычные проверки поиска и выдачи.
+    await page.eval(
+        "(() => {"
+        " window.__cgVariantsEmpty = false;"
+        " return true;"
+        "})()"
     )
     state = await page.eval(
         "(() => {"
@@ -1118,6 +1403,20 @@ async def check_catalog(page: Page) -> None:
         " try {"
         "   localStorage.setItem('cinema-watch-history',"
         "     JSON.stringify(s.cinemaWatchHistory));"
+        " } catch (error) {}"
+        " return true;"
+        "})()"
+    )
+    # История поиска: проверка ниже ждёт ровно один запрос «Кино» — убираем
+    # название, которое отправила в поиск лупа карточки витрины.
+    await page.eval(
+        "(() => {"
+        " const s = window.GarnyDS.state;"
+        " s.cinemaSearchHistory = (s.cinemaSearchHistory || []).filter("
+        "   (row) => String(row || '') === 'Кино');"
+        " try {"
+        "   localStorage.setItem('cinema-search-history',"
+        "     JSON.stringify(s.cinemaSearchHistory));"
         " } catch (error) {}"
         " return true;"
         "})()"
@@ -2297,6 +2596,190 @@ async def check_tracks(page: Page) -> None:
     )
 
 
+VIEWER_LOCAL_JS = """(() => {
+  const ds = window.GarnyDS;
+  const s = ds.state;
+  // Гость комнаты: roomHost() === false, автономного кинозала нет.
+  s.guestView = true;
+  s.cinemaSolo = false;
+  s.inCall = true;
+  s.cinemaOpen = true;
+  s.peerId = 'guest-1';
+  s.cinemaLeaderId = 'host-1';
+  s.cinemaTranscode = { active: false, sid: '', offset: 0, duration: 0 };
+  s.cinemaSource = {
+    kind: 'video', provider: 'room', fileId: 'abcdef1234567890',
+    url: 'http://127.0.0.1:9/api/files/abcdef1234567890/stream',
+    link: '', localUrl: '', ctx: '', title: 'Фильм с диска',
+    transcode: false, duration: 3600, audio: 0,
+    audioTracks: [], subtitleTracks: []
+  };
+  const video = ds.ui.cinemaVideo;
+  window.__barPos = 900;
+  Object.defineProperty(video, 'currentTime', {
+    configurable: true,
+    get: () => window.__barPos,
+    set: (value) => { window.__barPos = Number(value) || 0; }
+  });
+  ds.updateCinemaRoleUi();
+  ds.updateCinemaSeekUi();
+  return true;
+})()"""
+
+BAR_READ_JS = """(() => {
+  const wrap = document.getElementById('cinema-seek-wrap');
+  const seek = document.getElementById('cinema-seek');
+  const time = document.getElementById('cinema-time');
+  const video = document.getElementById('cinema-video');
+  return {
+    hidden: wrap.hidden,
+    display: getComputedStyle(wrap).display,
+    disabled: seek.disabled,
+    value: seek.value,
+    max: seek.max,
+    text: time.textContent,
+    controls: video.controls
+  };
+})()"""
+
+
+async def check_viewer_bar(page: Page) -> None:
+    """Зритель видит полосу прогресса, но перемотка остаётся у ведущего."""
+    await page.eval(VIEWER_LOCAL_JS)
+    await asyncio.sleep(0.3)
+    guest = await page.eval(BAR_READ_JS) or {}
+    report(
+        "гость (файл с диска) видит полосу: скрыта=%s, display=%s, "
+        "выключена=%s, value=%s, max=%s, время=%s, контролы=%s"
+        % (
+            guest.get("hidden"),
+            guest.get("display"),
+            guest.get("disabled"),
+            guest.get("value"),
+            guest.get("max"),
+            guest.get("text"),
+            guest.get("controls"),
+        ),
+        guest.get("hidden") is False
+        and guest.get("display") != "none"
+        and guest.get("disabled") is True
+        and guest.get("value") == "900"
+        and guest.get("max") == "3600"
+        and guest.get("text") == "15:00 / 1:00:00"
+        and guest.get("controls") is False,
+    )
+
+    # Часы полосы идут сами: позиция выросла — значение ползунка догнало её.
+    await page.eval("window.__barPos = 1200; true")
+    await asyncio.sleep(0.8)
+    moved = await page.eval(BAR_READ_JS) or {}
+    report(
+        "часы полосы у гостя идут: value=%s, время=%s"
+        % (moved.get("value"), moved.get("text")),
+        moved.get("value") == "1200" and moved.get("text") == "20:00 / 1:00:00",
+    )
+
+    # Ссылка на видео: длительность приходит с сервера (resolve/duration).
+    await page.eval(
+        "(() => {"
+        " const ds = window.GarnyDS;"
+        " ds.state.cinemaSource = { kind: 'video', provider: 'internet',"
+        "   fileId: '', url: 'http://127.0.0.1:9/api/cinema/proxy?url=x',"
+        "   link: 'https://example.com/film', localUrl: '', ctx: '',"
+        "   title: 'Видео по ссылке', transcode: false, duration: 5400,"
+        "   audio: 0, audioTracks: [], subtitleTracks: [] };"
+        " window.__barPos = 60;"
+        " ds.updateCinemaRoleUi(); ds.updateCinemaSeekUi();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
+    link = await page.eval(BAR_READ_JS) or {}
+    report(
+        "гость (ссылка) видит полосу: скрыта=%s, выключена=%s, max=%s, время=%s"
+        % (
+            link.get("hidden"),
+            link.get("disabled"),
+            link.get("max"),
+            link.get("text"),
+        ),
+        link.get("hidden") is False
+        and link.get("disabled") is True
+        and link.get("max") == "5400"
+        and link.get("text") == "1:00 / 1:30:00",
+    )
+
+    # Ведущий комнаты: свои контролы плеера, без транскода полоса не нужна.
+    host = await page.eval(
+        "(() => {"
+        " const ds = window.GarnyDS;"
+        " ds.state.guestView = false;"
+        " ds.state.isHost = true;"
+        " ds.state.peerId = 'host-1';"
+        " ds.state.cinemaLeaderId = 'host-1';"
+        " ds.state.cinemaSource = { kind: 'video', provider: 'room',"
+        "   fileId: 'abcdef1234567890',"
+        "   url: 'http://127.0.0.1:9/api/files/abcdef1234567890/stream',"
+        "   link: '', localUrl: '', ctx: '', title: 'Фильм с диска',"
+        "   transcode: false, duration: 3600, audio: 0,"
+        "   audioTracks: [], subtitleTracks: [] };"
+        " ds.updateCinemaRoleUi(); ds.updateCinemaSeekUi();"
+        " return true;"
+        "})()"
+    )
+    host_direct = await page.eval(BAR_READ_JS) or {}
+    report(
+        "ведущий без транскода полосу не видит: скрыта=%s, контролы=%s"
+        % (host_direct.get("hidden"), host_direct.get("controls")),
+        bool(host)
+        and host_direct.get("hidden") is True
+        and host_direct.get("controls") is True,
+    )
+
+    # Ведущий при перекодировании: полоса по-прежнему рабочая (не выключена).
+    await page.eval(
+        "(() => {"
+        " const ds = window.GarnyDS;"
+        " ds.state.cinemaTranscode = { active: true, sid: 'sid-1',"
+        "   offset: 300, duration: 3600 };"
+        " ds.state.cinemaSource.transcode = true;"
+        " window.__barPos = 100;"
+        " ds.updateCinemaRoleUi(); ds.updateCinemaSeekUi();"
+        " return true;"
+        "})()"
+    )
+    await asyncio.sleep(0.3)
+    host_tc = await page.eval(BAR_READ_JS) or {}
+    report(
+        "ведущий при транскоде: скрыта=%s, выключена=%s, value=%s, время=%s"
+        % (
+            host_tc.get("hidden"),
+            host_tc.get("disabled"),
+            host_tc.get("value"),
+            host_tc.get("text"),
+        ),
+        host_tc.get("hidden") is False
+        and host_tc.get("disabled") is False
+        and host_tc.get("value") == "400"
+        and host_tc.get("text") == "6:40 / 1:00:00",
+    )
+
+    # Возвращаем страницу в исходное состояние: тест больше не смотрит фильм.
+    await page.eval(
+        "(() => {"
+        " const ds = window.GarnyDS;"
+        " ds.state.cinemaTranscode = { active: false, sid: '', offset: 0, duration: 0 };"
+        " ds.state.cinemaSource = { kind: '', provider: '', fileId: '', url: '',"
+        "   link: '', ctx: '', title: '', transcode: false, duration: 0,"
+        "   audio: 0, audioTracks: [], subtitleTracks: [] };"
+        " ds.state.guestView = false;"
+        " try { delete ds.ui.cinemaVideo.currentTime; } catch (error) {}"
+        " ds.updateCinemaRoleUi(); ds.updateCinemaSeekUi();"
+        " return true;"
+        "})()"
+    )
+
+
 async def main_async(debug_port: int, port: int) -> bool:
     from websockets.asyncio.client import connect
 
@@ -2315,6 +2798,7 @@ async def main_async(debug_port: int, port: int) -> bool:
         if hook != "object":
             return False
         await check_ui(page)
+        await check_viewer_bar(page)
     finally:
         await page.close()
     return failed == 0

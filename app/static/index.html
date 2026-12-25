@@ -219,6 +219,10 @@
     <symbol id="i-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4-6.5 4v-16a1 1 0 0 1 1-1z"></path>
     </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10.5" cy="10.5" r="6.5"></circle>
+      <path d="m15.4 15.4 4.6 4.6"></path>
+    </symbol>
     <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M8 5.2v13.6L19 12z"></path>
     </symbol>
@@ -1450,8 +1454,46 @@
       </div>
     </div>
 
+    <div id="image-viewer" class="image-viewer" role="dialog" aria-modal="true"
+      aria-label="Просмотр картинки" hidden>
+      <div class="image-viewer-bar">
+        <button id="image-viewer-restore" class="btn ghost tiny image-viewer-restore" type="button"
+          title="Свернуть (Esc)" aria-label="Свернуть" hidden>
+          <svg class="icon"><use href="#i-collapse"></use></svg>
+          <span>Свернуть</span>
+        </button>
+        <span class="image-viewer-caption" id="image-viewer-caption"></span>
+        <div class="image-viewer-actions">
+          <button id="image-viewer-save" class="btn ghost tiny" type="button"
+            title="Скачать картинку">
+            <svg class="icon"><use href="#i-download"></use></svg>
+            <span>Скачать</span>
+          </button>
+          <button id="image-viewer-full" class="btn ghost tiny" type="button"
+            title="На весь экран">На весь экран</button>
+          <button id="image-viewer-close" class="btn ghost tiny" type="button"
+            title="Закрыть (Esc)">Закрыть</button>
+        </div>
+      </div>
+      <div class="image-viewer-stage" id="image-viewer-stage">
+        <img id="image-viewer-img" class="image-viewer-img" alt="Картинка из чата"
+          decoding="async" />
+      </div>
+      <p class="image-viewer-note">Картинка хранится только в памяти — на диск ничего не сохраняется.</p>
+    </div>
+
     <div id="games-screen" class="games-screen" aria-hidden="true">
       <div id="games-window" class="games-window" role="dialog" aria-label="Игровой зал">
+        <div id="game-mini-bar" class="game-mini-bar" hidden>
+          <div id="game-mini-drag" class="game-mini-drag pywebview-drag-region" title="Потяните, чтобы переместить окно">
+            <svg class="icon" aria-hidden="true"><use href="#i-game"></use></svg>
+            <span id="game-mini-bar-title" class="game-mini-bar-title">Окно партии</span>
+          </div>
+          <button id="mini-win-min" class="game-mini-win-btn" type="button" title="Свернуть окно" aria-label="Свернуть окно">
+            <svg class="icon" aria-hidden="true"><use href="#i-collapse"></use></svg>
+          </button>
+          <button id="mini-win-close" class="game-mini-win-btn is-close" type="button" title="Закрыть окно" aria-label="Закрыть окно">×</button>
+        </div>
         <header class="games-head">
           <div class="games-head-title">
             <svg class="icon"><use href="#i-game"></use></svg>
@@ -1486,7 +1528,7 @@
             <h3 class="games-section-title">Столы</h3>
             <div id="games-tables" class="games-tables"></div>
           </section>
-          <section class="games-board-area" aria-label="Стол">
+          <section class="games-board-area" id="games-board-area" aria-label="Стол">
             <p class="games-placeholder" id="games-placeholder">
               Выберите игру и создайте стол — свободные места займут боты.
             </p>
@@ -1512,6 +1554,7 @@
           </section>
         </div>
       </div>
+      <div id="mini-win-resize" class="mini-win-resize" title="Потяните за угол, чтобы изменить размер окна" hidden></div>
     </div>
 
     <div id="game-mini" class="game-mini" role="region" aria-label="Мини-окно игры" hidden>

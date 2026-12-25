@@ -33,6 +33,32 @@
   const PERF_STORAGE_KEY = "garnyds.perf.v1";
   const PERF_POLL_INTERVAL = 10000;
   const PERF_CHAT_LIMIT = 300;
+  // Картинки чата (скриншоты и вставка из буфера): на диск ничего не пишется.
+  // Сервер комнаты держит в памяти только последние CHAT_IMAGE_LIMIT картинок,
+  // столько же строк-превью хранит лента — старые вытесняются.
+  const CHAT_IMAGE_LIMIT = 5;
+  const CHAT_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+  const CHAT_IMAGE_MAX_SIDE = 2560;
+  const CHAT_IMAGE_HINT = "Картинка больше 6 МБ — пришлите картинку поменьше";
+  const CHAT_IMAGE_TYPES = [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+  ];
+  // Расширения картинок: по ним файл с диска (перетаскивание из проводника в
+  // окне программы, скрепка) узнаётся картинкой, даже если MIME-типа нет.
+  const CHAT_IMAGE_EXT = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    jpe: "image/jpeg",
+    jfif: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    bmp: "image/bmp",
+  };
   const PERF_VIDEO_BITRATE = 150000;
   const PERF_VIDEO_FPS = 5;
   const PERF_VIDEO_SCALE = 4;
@@ -190,6 +216,15 @@
     gamesCloseBtn: $("games-close-btn"),
     gamesMinBtn: $("games-min-btn"),
     gamesRefreshBtn: $("games-refresh-btn"),
+    // Своя шапка безрамочного окна партии (?mini=1): перетаскивание, свернуть,
+    // закрыть и ручка размера в правом нижнем углу.
+    gameMiniBar: $("game-mini-bar"),
+    gameMiniDrag: $("game-mini-drag"),
+    gameMiniBarTitle: $("game-mini-bar-title"),
+    miniWinMin: $("mini-win-min"),
+    miniWinClose: $("mini-win-close"),
+    miniWinResize: $("mini-win-resize"),
+    gamesBoardArea: $("games-board-area"),
     gameMini: $("game-mini"),
     gameMiniTitle: $("game-mini-title"),
     gameMiniTable: $("game-mini-table"),
@@ -410,6 +445,15 @@
     homeCinemaBtn: $("home-cinema-btn"),
     homeGamesHint: $("home-games-hint"),
     homeQuick: document.querySelector(".home-quick"),
+    // Картинки чата: превью открываются во встроенном просмотрщике.
+    imageViewer: $("image-viewer"),
+    imageViewerStage: $("image-viewer-stage"),
+    imageViewerImg: $("image-viewer-img"),
+    imageViewerCaption: $("image-viewer-caption"),
+    imageViewerFull: $("image-viewer-full"),
+    imageViewerRestore: $("image-viewer-restore"),
+    imageViewerSave: $("image-viewer-save"),
+    imageViewerClose: $("image-viewer-close"),
   };
   // -------------------------------- Состояние ------------------------------- //
   const state = {
@@ -439,6 +483,12 @@
     name: DEFAULT_NAME,
     ws: null,
     peers: new Map(),
+    // Картинки чата (скриншоты, вставка из буфера): imageId -> {line, url}.
+    // Байты живут в памяти сервера комнаты и как objectURL вкладки — на диск
+    // ничего не пишется. Держим только последние CHAT_IMAGE_LIMIT штук.
+    chatImages: new Map(),
+    chatImageOrder: [],
+    viewerImage: "",
     localStream: null,
     micOn: true,
     // Камера по умолчанию выключена: видеотрек запрашивается только тогда,
@@ -564,9 +614,13 @@
     // (знает главное окно), gameMiniSig — снимок стола для опроса окна партии.
     gameMiniWindow: false,
     gameMiniTable: "",
+    // Ключ окна в главном окне: номер стола или "lobby" (окно игрового зала).
+    gameMiniKey: "",
     gamesMiniNative: "",
+    // В главном окне: открыто ли отдельное окно игрового зала (без стола).
+    gamesMiniLobby: false,
     gameMiniSig: "",
-    gamesMiniPoll: { timer: 0, errors: 0 },
+    gamesMiniPoll: { timer: 0, errors: 0, lobbyTimer: 0 },
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
@@ -1146,6 +1200,14 @@
     "Открыть партию в отдельном окне поверх всех окон":
       "Open the game in a separate always-on-top window",
     "Партия открыта в отдельном окне": "The game is open in a separate window",
+    "Открыть игровой зал в отдельном окне поверх всех окон":
+      "Open the game hall in a separate always-on-top window",
+    "Игровой зал открыт в отдельном окне": "The game hall is open in a separate window",
+    "Окно партии": "Game window",
+    "Потяните, чтобы переместить окно": "Drag to move the window",
+    "Свернуть окно": "Minimize window",
+    "Закрыть окно": "Close window",
+    "Потяните за угол, чтобы изменить размер окна": "Drag the corner to resize the window",
     "В зал": "To the hall",
     "Стол закрыт — закройте окно": "The table is closed — close the window",
     "Мини-окно игры": "Game mini window",
@@ -1487,6 +1549,11 @@
     "Введите название фильма (минимум 2 буквы)":
       "Enter a movie title (at least 2 letters)",
     "Источник не отдал ссылку на поток": "The source did not return a stream link",
+    "Искать по названию": "Search by title",
+    "Источник не отдал этот фильм — ищу по названию":
+      "The source did not return this movie — searching by title",
+    "Источник не отдал поток — ищу по названию":
+      "The source did not return a stream — searching by title",
     "Фильм": "Movie",
     "Сериал": "Series",
     "фильмы, без сериалов": "movies, no series",
@@ -2210,6 +2277,35 @@
     "Здесь появятся избранные фильмы": "Your favorite movies will appear here",
     "Нажмите на закладку на карточке фильма или в его подробностях — он останется здесь и после перезапуска.":
       "Press the bookmark on a movie card or in its details — the movie stays here even after a restart.",
+    // ---------- картинки чата (скриншоты, Ctrl+V) ----------
+    "Открыть картинку": "Open image",
+    "Просмотр картинки": "Image viewer",
+    "Картинка из чата": "Image from chat",
+    "Загрузка картинки…": "Loading image…",
+    "Картинка недоступна": "Image is no longer available",
+    "Картинка уже недоступна": "The image is no longer available",
+    "Картинка отправлена в чат": "Image sent to chat",
+    "Картинка пустая — нечего отправлять": "The image is empty — nothing to send",
+    "В буфере не картинка": "The clipboard does not contain an image",
+    "Формат картинки не поддерживается": "This image format is not supported",
+    "GIF больше 6 МБ — уменьшите его или пришлите скриншот":
+      "The GIF is larger than 6 MB — shrink it or send a screenshot",
+    "Не удалось подготовить картинку": "Could not prepare the image",
+    "Картинка больше 6 МБ — пришлите картинку поменьше":
+      "The image is larger than 6 MB — send a smaller one",
+    "Картинками можно делиться внутри звонка":
+      "Images can be shared during a call",
+    "Нет связи с комнатой — картинка не отправлена":
+      "No connection to the room — the image was not sent",
+    "Отправляю картинку…": "Sending the image…",
+    "Сервер комнаты не принял картинку": "The room server rejected the image",
+    "Картинка принята, но связь с комнатой отсутствует":
+      "The image was accepted, but the room connection is gone",
+    "Картинка хранится только в памяти — на диск ничего не сохраняется.":
+      "The image is kept in memory only — nothing is written to disk.",
+    "Скачать картинку": "Download the image",
+    "Не удалось сохранить картинку на телефон":
+      "Could not save the image to the phone",
   };
 
   // Фразы с подстановками: имя участника, число, название игры.
@@ -2352,6 +2448,9 @@
     [/^Сохранено: (.+)$/, "Saved: $1"],
     [/^Не удалось скачать: (.+)$/, "Could not download: $1"],
     [/^Не удалось отправить файл: (.+)$/, "Could not send the file: $1"],
+    [/^Не удалось отправить картинку: (.+)$/, "Could not send the image: $1"],
+    [/^Не удалось сохранить картинку: (.+)$/, "Could not save the image: $1"],
+    [/^Картинка от (.+)$/, "Image from $1"],
     [/^Не удалось поделиться файлом: (.+)$/, "Could not share the file: $1"],
     [/^Не удалось загрузить файл: (.+)$/, "Could not upload the file: $1"],
     [/^Не удалось отдать файл через сервер: (.+)$/, "Could not serve the file through the server: $1"],
@@ -8274,6 +8373,11 @@
       case "file":
         onFileMessage(message);
         break;
+      case "image":
+        // Картинка из буфера/скриншот: байты лежат в памяти сервера комнаты,
+        // здесь приходит только объявление с imageId.
+        onImageMessage(message);
+        break;
       case "file_need":
         // Сервер просит файл: порты этого компьютера закрыты снаружи, и
         // файл пойдёт потоком через сокет комнаты (см. serveFileTunnel).
@@ -10277,6 +10381,12 @@
     return cinemaIsInternetSource(state.cinemaSource) && !cinemaIsLeader();
   }
 
+  // Зритель кинозала: либо смотрит чужой интернет-поток, либо гость комнаты,
+  // открывший кинозал в браузере. В автономном кинозале зрителя нет вовсе.
+  function cinemaViewerMode() {
+    return cinemaIsLockedViewer() || (!roomHost() && !state.cinemaSolo);
+  }
+
   // Защита от эха: удалённое действие не должно рассылаться обратно как своё.
   function cinemaMarkRemoteApply(windowMs) {
     state.cinemaApplyUntil = Date.now() + (Number(windowMs) || CINEMA_APPLY_WINDOW);
@@ -10302,7 +10412,7 @@
     // Гость, открывший комнату в браузере, фильмом не управляет: у него остаются
     // только просмотр, «На весь экран» и сворачивание кинозала. В автономном
     // кинозале комнаты нет вовсе, поэтому управление остаётся у пользователя.
-    const guestViewer = !roomHost() && !state.cinemaSolo;
+    const guestViewer = cinemaViewerMode();
     const canPickFile = cinemaCanPickFile();
     if (ui.cinemaSourceWrap) {
       ui.cinemaSourceWrap.hidden = guestViewer;
@@ -10332,6 +10442,11 @@
     if (ui.cinemaSeek) {
       // Ползунок транскода — тоже управление просмотром.
       ui.cinemaSeek.disabled = locked || guestViewer;
+    }
+    if (ui.cinemaPanel) {
+      // На телефоне нижняя строка кинозала скрыта, но зрителю полоса
+      // прогресса нужна: других контролов плеера у него нет.
+      ui.cinemaPanel.classList.toggle("is-viewer", locked || guestViewer);
     }
     if (ui.cinemaUrlInput) {
       ui.cinemaUrlInput.disabled = locked || guestViewer;
@@ -10382,6 +10497,10 @@
     }
     // Звук переключает ведущий: у зрителя список дорожек только для чтения.
     renderCinemaTracks();
+    // Роль могла смениться (вход в комнату, конец фильма): полоса прогресса
+    // у зрителя появляется и пропадает вместе с ней.
+    updateCinemaSeekUi();
+    cinemaSeekTickerSync();
   }
 
   // Все участники играют один и тот же поток через сервер комнаты:
@@ -10714,11 +10833,6 @@
     return info && info.active ? Math.max(0, info.offset + local) : local;
   }
 
-  function cinemaSeekTickerStart() {
-    cinemaSeekTickerStop();
-    cinemaSeekTimer = window.setInterval(updateCinemaSeekUi, 500);
-  }
-
   function cinemaSeekTickerStop() {
     if (cinemaSeekTimer) {
       window.clearInterval(cinemaSeekTimer);
@@ -10726,21 +10840,64 @@
     }
   }
 
-  function updateCinemaSeekUi() {
-    const active = Boolean(
-      cinemaTranscodeActive() && state.cinemaSource && state.cinemaSource.url
+  // Часы полосы прогресса идут, пока открыт кинозал с фильмом: у ведущего —
+  // ради перемотки транскода, у зрителя — чтобы полоса двигалась.
+  function cinemaSeekTickerSync() {
+    const hasSource = Boolean(state.cinemaSource && state.cinemaSource.url);
+    const need = Boolean(
+      state.cinemaOpen &&
+        hasSource &&
+        (cinemaTranscodeActive() || cinemaViewerMode())
     );
+    if (!need) {
+      cinemaSeekTickerStop();
+      return;
+    }
+    if (!cinemaSeekTimer) {
+      cinemaSeekTimer = window.setInterval(updateCinemaSeekUi, 500);
+    }
+  }
+
+  // Длительность фильма для полосы прогресса: у транскода её знает сервер
+  // (ffprobe), у интернет-потока и файла — источник или сам проигрыватель.
+  function cinemaProgressTotal() {
+    const info = state.cinemaTranscode;
+    if (info && info.active) {
+      const known = Math.max(0, Number(info.duration) || 0);
+      if (known > 0) {
+        return known;
+      }
+    }
+    const source = Math.max(
+      0,
+      Number(state.cinemaSource && state.cinemaSource.duration) || 0
+    );
+    if (source > 0) {
+      return source;
+    }
+    const video = ui.cinemaVideo;
+    const raw = Number(video && video.duration);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+
+  // Полоса прогресса внизу кинозала. Ведущему она нужна только для перемотки
+  // транскода (у него есть родные контролы плеера), а зрителю — как индикатор:
+  // своих кнопок плеера у него нет, ползунок ему выключен (disabled).
+  function updateCinemaSeekUi() {
+    const hasSource = Boolean(state.cinemaSource && state.cinemaSource.url);
+    const active = Boolean(cinemaTranscodeActive() && hasSource);
+    const total = cinemaProgressTotal();
+    const viewer = cinemaViewerMode();
+    const show = hasSource && (active || (viewer && total > 0));
     if (ui.cinemaSeekWrap) {
-      ui.cinemaSeekWrap.hidden = !active;
+      ui.cinemaSeekWrap.hidden = !show;
     }
     if (ui.cinemaVideo) {
       ui.cinemaVideo.classList.toggle("is-transcode", active);
     }
-    if (!active) {
+    if (!show) {
       return;
     }
-    const info = state.cinemaTranscode;
-    const total = Math.max(0, Number(info.duration) || 0);
     const position = cinemaGlobalTime();
     if (ui.cinemaSeek) {
       const max = Math.max(1, Math.round(total || position + 1));
@@ -10812,7 +10969,7 @@
       seekWhenReady(video, 0, () => tryPlayRemote(video));
     }
     updateCinemaSeekUi();
-    cinemaSeekTickerStart();
+    cinemaSeekTickerSync();
     return true;
   }
 
@@ -11015,6 +11172,9 @@
       link: source.link || source.url,
       ctx: String(payload.ctx || ""),
       title: payload.title || source.title || "Видео по ссылке",
+      // Длительность из yt-dlp: по ней зритель видит полосу прогресса, пока
+      // сам поток ещё не отдал метаданные.
+      duration: Math.max(0, Number(payload.duration) || 0),
     };
   }
 
@@ -11291,7 +11451,7 @@
     if (!button) {
       return;
     }
-    const viewer = cinemaIsLockedViewer() || (!roomHost() && !state.cinemaSolo);
+    const viewer = cinemaViewerMode();
     const show = Boolean(
       viewer &&
         state.cinemaSource.url &&
@@ -11833,11 +11993,9 @@
       ui.cinemaUrlInput.value = state.cinemaSource.link;
     }
     // Свёрнутый кинозал держит поток на паузе: после открытия ползунок и
-    // обновление времени должны снова идти.
-    if (cinemaTranscodeActive() && state.cinemaSource.url) {
-      cinemaSeekTickerStart();
-      updateCinemaSeekUi();
-    }
+    // обновление времени должны снова идти (у зрителя — тоже).
+    updateCinemaSeekUi();
+    cinemaSeekTickerSync();
     updateCinemaRoleUi();
     renderCinemaTracks();
     syncMediaSession();
@@ -11850,6 +12008,8 @@
     state.cinemaCatalogOpen = false;
     window.clearInterval(cinemaDriftTimer);
     cinemaDriftTimer = 0;
+    // Кинозал свёрнут: часы полосы прогресса не крутятся вхолостую.
+    cinemaSeekTickerStop();
     if (ui.callMain) {
       ui.callMain.classList.remove("is-cinema");
     }
@@ -12668,7 +12828,7 @@
   }
 
   function cinemaCatalogSync() {
-    const guestViewer = !roomHost() && !state.cinemaSolo;
+    const guestViewer = cinemaViewerMode();
     const locked = cinemaIsLockedViewer();
     const visible =
       Boolean(state.cinemaCatalogOpen) &&
@@ -13355,10 +13515,11 @@
   }
 
   // Карточка фильма в сетке каталога: постер, название, метаданные, факты,
-  // бейджи и кнопка-закладка в углу постера. Разметка — div с role="button":
-  // внутри карточки живёт своя кнопка «В избранное», вложенные <button> в
-  // <button> недопустимы. Геометрия карточки осталась прежней: закладка
-  // лежит поверх постера и раскладку не двигает.
+  // бейджи и кнопки в уголках: закладка «В избранное» слева и лупа «Искать по
+  // названию» справа (лупа — только у карточек витрины). Разметка — div с
+  // role="button": внутри карточки живут свои кнопки, вложенные <button> в
+  // <button> недопустимы. Геометрия карточки осталась прежней: кнопки лежат
+  // поверх карточки и раскладку не двигают.
   function cinemaCatalogCard(item) {
     if (!item || !item.source || !item.id) {
       return null;
@@ -13467,12 +13628,34 @@
       cinemaFavoriteToggle(item);
     });
     card.appendChild(fav);
-    // Карточка витрины открывает поиск по всем источникам: у Kodik в
-    // витрине только афиша, а поток ищется обычным поиском. Карточка
-    // выдачи (и вкладки «Избранное») открывает детали фильма.
-    const open = () => {
-      if (state.cinemaCatalogFeatured && !state.cinemaFavoritesOpen) {
+    // Витрина: карточка открывает сам фильм по его источнику и id, а лупа в
+    // правом верхнем углу отправляет название в поиск по всем источникам
+    // (нужно, когда у источника в витрине только афиша, как у Kodik).
+    const showcase = Boolean(state.cinemaCatalogFeatured && !state.cinemaFavoritesOpen);
+    if (showcase) {
+      const search = document.createElement("button");
+      search.type = "button";
+      search.className = "cinema-card-search";
+      search.title = t("Искать по названию");
+      search.setAttribute("aria-label", search.title);
+      const searchIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      searchIcon.setAttribute("class", "icon");
+      const searchUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      searchUse.setAttribute("href", "#i-search");
+      searchIcon.appendChild(searchUse);
+      search.appendChild(searchIcon);
+      search.addEventListener("click", (event) => {
+        event.stopPropagation();
         cinemaCatalogShowcasePick(item);
+      });
+      card.appendChild(search);
+    }
+    // Карточка витрины открывает детали фильма по источнику и id (если
+    // источник не отдал варианты — ищет по названию), карточка выдачи и
+    // вкладки «Избранное» — детали, как и раньше.
+    const open = () => {
+      if (showcase) {
+        cinemaCatalogShowcaseOpen(item);
       } else {
         cinemaCatalogStart(item);
       }
@@ -13787,7 +13970,15 @@
     return state.cinemaCatalogItems;
   }
 
-  // Клик по карточке витрины: название подставляется в поле поиска и ищется
+  // Клик по карточке витрины: открываем сам фильм по его источнику и id —
+  // сервер отдаёт варианты (озвучки, сезоны, серии, качества), а поток
+  // запускается кнопкой «Включить для всех». Если источник вариантов не дал,
+  // cinemaCatalogStart сам уходит в поиск по названию.
+  function cinemaCatalogShowcaseOpen(item) {
+    return cinemaCatalogStart(item, null, { showcase: true });
+  }
+
+  // Лупа на карточке витрины: название подставляется в поле поиска и ищется
   // по всем источникам — там найдутся озвучки, серии и поток.
   function cinemaCatalogShowcasePick(item) {
     const title = cinemaCleanTitle(item && item.title);
@@ -14253,6 +14444,8 @@
       // wanted приходит из истории просмотров («Продолжить») — озвучка,
       // сезон и серия тогда восстанавливаются как в прошлый раз.
       choice: cinemaVariantResolve(variants, wanted || {}),
+      // Фильм открыт из витрины: если поток не отдадут, ищем его по названию.
+      showcase: Boolean(wanted && wanted.showcase),
     };
     if (ui.cinemaDetails) {
       ui.cinemaDetails.hidden = false;
@@ -14317,14 +14510,29 @@
     if (ui.cinemaDetailsPlay) {
       ui.cinemaDetailsPlay.disabled = false;
     }
+    if (
+      !opened &&
+      picked.showcase &&
+      cinemaAvailable() &&
+      !cinemaIsLockedViewer()
+    ) {
+      // Фильм из витрины не отдал поток: закрываем детали и ищем то же
+      // название по всем источникам — там найдутся рабочие озвучки и серии.
+      cinemaDetailsHide();
+      showToast("Источник не отдал поток — ищу по названию");
+      cinemaCatalogShowcasePick(picked.item);
+    }
     return opened;
   }
 
   // Клик по карточке каталога всегда открывает панель деталей фильма:
   // сервер отдаёт варианты (озвучки, сезоны, серии, качества), а поток
   // запускается только кнопкой «Включить для всех». Так случайный клик по
-  // выдаче не переключает фильм у всех участников комнаты.
-  async function cinemaCatalogStart(item, wanted) {
+  // выдаче не переключает фильм у всех участников комнаты. options.showcase
+  // помечает карточку витрины: если источник вариантов не отдал (у Kodik в
+  // витрине только афиша), название уходит в поиск по всем источникам.
+  async function cinemaCatalogStart(item, wanted, options) {
+    const opts = options || {};
     if (!item || !item.source || !item.id) {
       return false;
     }
@@ -14358,9 +14566,19 @@
     } catch (error) {
       variants = [];
     }
+    if (opts.showcase && !variants.length && cinemaCleanTitle(item.title)) {
+      // Витрина: источник не отдал ни одного варианта — ищем то же название
+      // по всем источникам, не открывая пустые детали.
+      showToast("Источник не отдал этот фильм — ищу по названию");
+      cinemaCatalogShowcasePick(item);
+      return true;
+    }
     // Карточка всегда открывает детали: фильм включается только кнопкой
     // «Включить для всех», даже если вариантов всего один.
-    cinemaDetailsShow(item, variants, notice, wanted || {});
+    const wantedNext = Object.assign({}, wanted || {}, {
+      showcase: Boolean(opts.showcase),
+    });
+    cinemaDetailsShow(item, variants, notice, wantedNext);
     return true;
   }
 
@@ -14449,6 +14667,8 @@
       ctx: String(payload.ctx || ""),
       title: String(payload.title || item.title || "Фильм"),
       resolved: true,
+      // Длительность каталога: полоса прогресса у зрителя до первых метаданных.
+      duration: totalDuration,
     };
     // Фильм выбран — окно каталога закрывается, и мы возвращаемся в кинозал.
     state.cinemaCatalogOpen = false;
@@ -15402,9 +15622,15 @@
     if (opts.file) {
       line.classList.add("is-file");
     }
-    line.dataset.kind = opts.file ? "file" : "text";
+    if (opts.image) {
+      line.classList.add("is-image");
+    }
+    line.dataset.kind = opts.file ? "file" : opts.image ? "image" : "text";
     if (opts.file) {
       line.__chatFile = opts.file;
+    }
+    if (opts.image) {
+      line.__chatImage = opts.image;
     }
 
     const meta = document.createElement("div");
@@ -15421,6 +15647,8 @@
 
     if (opts.file) {
       line.appendChild(buildChatFileElement(opts.file, Boolean(opts.own)));
+    } else if (opts.image) {
+      line.appendChild(buildChatImageElement(opts.image));
     } else {
       const text = document.createElement("div");
       text.className = "chat-text";
@@ -15440,6 +15668,7 @@
       if (!first || first === ui.chatEmpty) {
         break;
       }
+      releaseChatLine(first);
       first.remove();
     }
     ui.chatLog.scrollTop = ui.chatLog.scrollHeight;
@@ -16268,6 +16497,758 @@
     });
   }
 
+  // ------------------------- Картинки в чате -------------------------------- //
+  // Скриншот (Win+Shift+S) или картинка из буфера (Ctrl+V) уходят в память
+  // сервера комнаты (/api/chat/images): на диск не пишется ничего — ни у
+  // отправителя, ни у хоста, ни у получателей. Лента держит только последние
+  // CHAT_IMAGE_LIMIT картинок: при добавлении новой самая старая строка
+  // удаляется, её objectURL освобождается.
+
+  function chatImageUrl(imageId) {
+    const id = String(imageId || "").trim();
+    if (!id) {
+      return "";
+    }
+    return roomUrl(`/api/chat/images/${encodeURIComponent(id)}`);
+  }
+
+  function chatImageTypeSupported(type) {
+    return CHAT_IMAGE_TYPES.indexOf(String(type || "").toLowerCase()) >= 0;
+  }
+
+  // Картинка ли это: сначала по MIME-типу (браузер сообщает его при вставке из
+  // буфера и перетаскивании), затем по расширению имени файла — при
+  // перетаскивании из проводника тип часто пустой.
+  function chatImageMimeOf(name, type) {
+    const kind = String(type || "").toLowerCase().split(";")[0].trim();
+    if (kind.indexOf("image/") === 0) {
+      return kind;
+    }
+    const text = String(name || "").toLowerCase();
+    const dot = text.lastIndexOf(".");
+    const ext = dot >= 0 ? text.slice(dot + 1) : "";
+    return CHAT_IMAGE_EXT[ext] || "";
+  }
+
+  // Окно программы: при перетаскивании из проводника браузер не отдаёт байты
+  // файла, поэтому картинка читается в память своим сервером
+  // (/api/chat/images/from-path) — на диск ничего не пишется.
+  async function sendChatImageFromPath(path) {
+    const target = String(path || "").trim();
+    if (!target) {
+      return false;
+    }
+    let blob = null;
+    try {
+      const response = await fetch("/api/chat/images/from-path", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: target }),
+        cache: "no-store",
+      });
+      if (response.ok) {
+        blob = await response.blob();
+      }
+    } catch (error) {
+      blob = null;
+    }
+    if (!blob || !blob.size) {
+      return false;
+    }
+    return sendChatImage(blob);
+  }
+
+  function canvasToBlob(canvas, type, quality) {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob(
+          (blob) => resolve(blob || null),
+          type,
+          quality
+        );
+      } catch (error) {
+        resolve(null);
+      }
+    });
+  }
+
+  // Декодирует картинку в памяти вкладки: createImageBitmap быстрее, <img>
+  // нужен как запасной путь для старых движков и необычных форматов.
+  async function decodeChatImage(blob) {
+    if (typeof window.createImageBitmap === "function") {
+      try {
+        const bitmap = await window.createImageBitmap(blob);
+        return {
+          width: bitmap.width || 0,
+          height: bitmap.height || 0,
+          source: bitmap,
+          release: () => {
+            try {
+              bitmap.close();
+            } catch (error) {
+              /* уже закрыт */
+            }
+          },
+        };
+      } catch (error) {
+        /* пробуем через <img> */
+      }
+    }
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        resolve({
+          width: img.naturalWidth || img.width || 0,
+          height: img.naturalHeight || img.height || 0,
+          source: img,
+          release: () => URL.revokeObjectURL(url),
+        });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    });
+  }
+
+  // Готовит картинку к отправке: большой скриншот сжимается в WebP (запасной
+  // вариант — JPEG) и уменьшается до CHAT_IMAGE_MAX_SIDE по длинной стороне.
+  // Всё происходит в памяти вкладки — файлов на диске не появляется.
+  async function prepareChatImage(source) {
+    if (!source || typeof source.size !== "number" || !source.size) {
+      showToast("Картинка пустая — нечего отправлять");
+      return null;
+    }
+    const type = String(source.type || "").toLowerCase();
+    if (type && type.indexOf("image/") !== 0) {
+      showToast("В буфере не картинка");
+      return null;
+    }
+    const decoded = await decodeChatImage(source);
+    if (!decoded || !decoded.width || !decoded.height) {
+      showToast("Формат картинки не поддерживается");
+      return null;
+    }
+    try {
+      const fitsSize = source.size <= CHAT_IMAGE_MAX_BYTES;
+      const longSide = Math.max(decoded.width, decoded.height);
+      const scale = Math.min(1, CHAT_IMAGE_MAX_SIDE / longSide);
+      if (type === "image/gif") {
+        if (!fitsSize) {
+          showToast("GIF больше 6 МБ — уменьшите его или пришлите скриншот");
+          return null;
+        }
+        return {
+          blob: source,
+          width: decoded.width,
+          height: decoded.height,
+          mime: "image/gif",
+        };
+      }
+      if (fitsSize && scale === 1 && chatImageTypeSupported(type)) {
+        return {
+          blob: source,
+          width: decoded.width,
+          height: decoded.height,
+          mime: type,
+        };
+      }
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        return {
+          blob: source,
+          width: decoded.width,
+          height: decoded.height,
+          mime: type || "image/png",
+        };
+      }
+      ctx.drawImage(decoded.source, 0, 0, width, height);
+      let out = await canvasToBlob(canvas, "image/webp", 0.86);
+      if (!out) {
+        out = await canvasToBlob(canvas, "image/jpeg", 0.86);
+      }
+      if (!out) {
+        showToast("Не удалось подготовить картинку");
+        return null;
+      }
+      let quality = 0.86;
+      while (out.size > CHAT_IMAGE_MAX_BYTES && quality > 0.45) {
+        quality -= 0.12;
+        const next = await canvasToBlob(
+          canvas,
+          String(out.type || "image/webp"),
+          quality
+        );
+        if (!next) {
+          break;
+        }
+        out = next;
+      }
+      if (out.size > CHAT_IMAGE_MAX_BYTES) {
+        showToast(CHAT_IMAGE_HINT);
+        return null;
+      }
+      return {
+        blob: out,
+        width,
+        height,
+        mime: String(out.type || "image/webp"),
+      };
+    } finally {
+      decoded.release();
+    }
+  }
+
+  // Отправка картинки в чат: сначала байты в память сервера комнаты, затем
+  // объявление по WebSocket. В самом WS байтов нет — только imageId.
+  async function sendChatImage(source) {
+    if (!state.inCall) {
+      showToast("Картинками можно делиться внутри звонка");
+      return false;
+    }
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      showToast("Нет связи с комнатой — картинка не отправлена");
+      return false;
+    }
+    const prepared = await prepareChatImage(source);
+    if (!prepared) {
+      return false;
+    }
+    if (!state.chatOpen) {
+      setChatOpen(true, false);
+    }
+    setChatStatus("Отправляю картинку…");
+    const query = `w=${prepared.width}&h=${prepared.height}`;
+    let payload = null;
+    try {
+      const response = await fetch(`${roomUrl("/api/chat/images")}?${query}`, {
+        method: "POST",
+        headers: { "Content-Type": prepared.mime },
+        body: prepared.blob,
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        let detail = "HTTP " + response.status;
+        try {
+          const data = await response.json();
+          if (data && data.detail) {
+            detail = String(data.detail);
+          }
+        } catch (error) {
+          /* ответ не JSON */
+        }
+        throw new Error(detail);
+      }
+      payload = await response.json();
+    } catch (error) {
+      setChatStatus("");
+      showToast(
+        `Не удалось отправить картинку: ${(error && error.message) || "ошибка"}`
+      );
+      return false;
+    }
+    const imageId = String((payload && payload.imageId) || "").trim();
+    if (!imageId) {
+      setChatStatus("");
+      showToast("Сервер комнаты не принял картинку");
+      return false;
+    }
+    const width = Number(payload.width) || prepared.width;
+    const height = Number(payload.height) || prepared.height;
+    const size = Number(payload.size) || prepared.blob.size;
+    const sent = sendSignal({
+      type: "image",
+      imageId,
+      width,
+      height,
+      size,
+    });
+    setChatStatus(sent ? "" : "Картинка принята, но связь с комнатой отсутствует");
+    // Своя строка рисуется сразу из локального blob: лишний запрос не нужен.
+    const url = URL.createObjectURL(prepared.blob);
+    const line = appendChatLine({
+      own: true,
+      author: state.name,
+      ts: Date.now(),
+      image: { imageId, width, height, size },
+    });
+    showChatImageLine(line, imageId, url, prepared.mime);
+    showToast("Картинка отправлена в чат");
+    return sent;
+  }
+
+  function buildChatImageElement(image) {
+    const wrap = document.createElement("div");
+    wrap.className = "chat-image-wrap";
+    wrap.dataset.imageId = String(image.imageId || "");
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "chat-image";
+    card.dataset.imageId = String(image.imageId || "");
+    card.title = "Открыть картинку";
+    card.setAttribute("aria-label", "Открыть картинку");
+    const hint = document.createElement("span");
+    hint.className = "chat-image-hint";
+    hint.textContent = "Загрузка картинки…";
+    const img = document.createElement("img");
+    img.className = "chat-image-preview";
+    img.alt = "Картинка из чата";
+    img.decoding = "async";
+    img.draggable = false;
+    img.hidden = true;
+    card.appendChild(hint);
+    card.appendChild(img);
+    card.addEventListener("click", () => {
+      openImageViewer(card.dataset.imageId || "");
+    });
+    // Маленькая кнопка скачивания поверх превью: появляется, когда байты
+    // картинки уже в памяти вкладки. Клик не открывает просмотрщик.
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "chat-image-save";
+    save.title = "Скачать картинку";
+    save.setAttribute("aria-label", "Скачать картинку");
+    save.hidden = true;
+    save.appendChild(iconNode("#i-download"));
+    save.addEventListener("click", (event) => {
+      event.stopPropagation();
+      downloadChatImage(wrap.dataset.imageId || "");
+    });
+    wrap.appendChild(card);
+    wrap.appendChild(save);
+    return wrap;
+  }
+
+  // Показывает картинку в строке ленты и запоминает её objectURL.
+  function showChatImageLine(line, imageId, url, mime) {
+    if (!line || !line.isConnected) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const card = line.querySelector(".chat-image");
+    const img = card ? card.querySelector(".chat-image-preview") : null;
+    const hint = card ? card.querySelector(".chat-image-hint") : null;
+    if (!img) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    img.src = url;
+    img.hidden = false;
+    if (hint) {
+      hint.hidden = true;
+    }
+    const save = line.querySelector(".chat-image-save");
+    if (save) {
+      save.hidden = false;
+    }
+    card.classList.remove("is-unavailable");
+    card.classList.add("is-ready");
+    rememberChatImage(imageId, line, url, mime);
+  }
+
+  function rememberChatImage(imageId, line, url, mime) {
+    const id = String(imageId || "");
+    if (!id) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    state.chatImages.set(id, { line, url, mime: String(mime || "") });
+    state.chatImageOrder = state.chatImageOrder.filter((item) => item !== id);
+    state.chatImageOrder.push(id);
+    trimChatImages();
+  }
+
+  // Имя файла при скачивании картинки: короткий id и правильное расширение.
+  function chatImageFileName(imageId, mime) {
+    const ext =
+      {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/gif": "gif",
+        "image/webp": "webp",
+        "image/bmp": "bmp",
+      }[String(mime || "").toLowerCase().split(";")[0].trim()] || "img";
+    const id = String(imageId || "").replace(/[^0-9a-z]/gi, "").slice(0, 8);
+    return `garnyds-${id || "image"}.${ext}`;
+  }
+
+  // Скачивание картинки из чата: в окне программы — системный диалог
+  // сохранения (как у файлов), на телефоне — мост приложения, в браузере —
+  // обычная загрузка из памяти вкладки. На диск сервера ничего не пишется.
+  async function downloadChatImage(imageId) {
+    const id = String(imageId || "").trim();
+    const entry = id ? state.chatImages.get(id) : null;
+    if (!entry || !entry.url) {
+      showToast("Картинка уже недоступна");
+      return;
+    }
+    const name = chatImageFileName(id, entry.mime);
+    const link = chatImageUrl(id);
+    const bridge = androidShellBridge();
+    if (bridge) {
+      let started = false;
+      try {
+        started = Boolean(bridge.saveFile(link, name));
+      } catch (error) {
+        started = false;
+      }
+      showToast(
+        started
+          ? `Сохраняю в «Загрузки»: ${name}`
+          : "Не удалось сохранить картинку на телефон"
+      );
+      return;
+    }
+    const api = desktopApi();
+    if (api && typeof api.download_file === "function" && link) {
+      setChatStatus(`Скачиваю ${name}…`);
+      let result = null;
+      try {
+        result = await api.download_file(link, name, `chat-image:${id}`);
+      } catch (error) {
+        result = { ok: false, error: (error && error.message) || "ошибка" };
+      }
+      setChatStatus("");
+      if (result && result.ok) {
+        showToast(`Сохранено: ${result.path || name}`);
+      } else if (!(result && result.cancelled)) {
+        showToast(
+          `Не удалось сохранить картинку: ${(result && result.error) || "ошибка"}`
+        );
+      }
+      return;
+    }
+    const anchor = document.createElement("a");
+    anchor.href = entry.url;
+    anchor.download = name;
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  // В ленте и в памяти вкладки остаются только последние CHAT_IMAGE_LIMIT
+  // картинок: самая старая строка исчезает вместе со своим objectURL.
+  function trimChatImages() {
+    while (state.chatImageOrder.length > CHAT_IMAGE_LIMIT) {
+      const oldId = state.chatImageOrder.shift();
+      const entry = state.chatImages.get(oldId);
+      if (state.viewerImage === oldId) {
+        closeImageViewer();
+      }
+      state.chatImages.delete(oldId);
+      if (entry && entry.url) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch (error) {
+          /* уже освобождён */
+        }
+      }
+      if (entry && entry.line) {
+        entry.line.remove();
+      }
+    }
+  }
+
+  function forgetChatImage(imageId) {
+    const id = String(imageId || "");
+    const entry = state.chatImages.get(id);
+    if (!entry) {
+      return;
+    }
+    state.chatImages.delete(id);
+    state.chatImageOrder = state.chatImageOrder.filter((item) => item !== id);
+    if (state.viewerImage === id) {
+      closeImageViewer();
+    }
+    if (entry.url) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch (error) {
+        /* уже освобождён */
+      }
+    }
+  }
+
+  // Строка выпадает из ленты (лимит сообщений) — её картинку больше не открыть.
+  function releaseChatLine(line) {
+    if (!line) {
+      return;
+    }
+    const image = line.__chatImage;
+    const id = image && image.imageId ? String(image.imageId) : "";
+    if (!id) {
+      return;
+    }
+    const entry = state.chatImages.get(id);
+    if (entry && entry.line === line) {
+      forgetChatImage(id);
+    }
+  }
+
+  function markChatImageUnavailable(line) {
+    const card = line ? line.querySelector(".chat-image") : null;
+    if (!card) {
+      return;
+    }
+    const hint = card.querySelector(".chat-image-hint");
+    const save = line.querySelector(".chat-image-save");
+    if (save) {
+      save.hidden = true;
+    }
+    card.classList.add("is-unavailable");
+    card.classList.remove("is-ready");
+    card.disabled = true;
+    card.title = "";
+    card.setAttribute("aria-label", "Картинка недоступна");
+    if (hint) {
+      hint.hidden = false;
+      hint.textContent = "Картинка недоступна";
+    }
+  }
+
+  function onImageMessage(message) {
+    const imageId = String(message.imageId || "").trim();
+    if (!imageId || state.chatImages.has(imageId)) {
+      return;
+    }
+    const peer = state.peers.get(message.from);
+    if (peer && message.fromName) {
+      const clean = cleanName(message.fromName);
+      if (clean !== peer.name) {
+        peer.name = clean;
+        updatePeerCard(peer);
+        updateRoomStatus();
+      }
+    }
+    const author = cleanName(peer ? peer.name : message.fromName);
+    const image = {
+      imageId,
+      width: Number(message.width) || 0,
+      height: Number(message.height) || 0,
+      size: Number(message.size) || 0,
+    };
+    const line = appendChatLine({ author, ts: Date.now(), image });
+    loadChatImage(imageId, line).catch(() => {
+      /* недоступность уже показана в карточке */
+    });
+  }
+
+  // Байты картинки забираются из памяти сервера комнаты и сразу превращаются
+  // в objectURL: браузер ничего не сохраняет на диск.
+  async function loadChatImage(imageId, line) {
+    let url = "";
+    let mime = "";
+    try {
+      const response = await fetch(chatImageUrl(imageId), { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error("HTTP " + response.status);
+      }
+      const blob = await response.blob();
+      mime = String(blob.type || "");
+      url = URL.createObjectURL(blob);
+    } catch (error) {
+      markChatImageUnavailable(line);
+      return;
+    }
+    showChatImageLine(line, imageId, url, mime);
+  }
+
+  // ------------------------ Просмотрщик картинок ----------------------------- //
+  // Полноэкранный просмотр поверх окна: без скачивания и без новых вкладок.
+  // Клик по фону или Esc закрывает, клик по самой картинке — 1:1.
+
+  function openImageViewer(imageId) {
+    const id = String(imageId || "");
+    const entry = state.chatImages.get(id);
+    if (!entry || !entry.url || !ui.imageViewer || !ui.imageViewerImg) {
+      showToast("Картинка уже недоступна");
+      return;
+    }
+    state.viewerImage = id;
+    ui.imageViewer.classList.remove("is-zoomed");
+    ui.imageViewerImg.src = entry.url;
+    if (ui.imageViewerCaption) {
+      const authorEl = entry.line ? entry.line.querySelector(".chat-author") : null;
+      const author = authorEl ? authorEl.textContent.trim() : "";
+      ui.imageViewerCaption.textContent = author
+        ? `Картинка от ${author}`
+        : "Картинка из чата";
+    }
+    ui.imageViewer.hidden = false;
+    syncImageViewerFullscreen();
+    if (ui.imageViewerClose && ui.imageViewerClose.focus) {
+      ui.imageViewerClose.focus();
+    }
+  }
+
+  function closeImageViewer() {
+    state.viewerImage = "";
+    if (!ui.imageViewer) {
+      return;
+    }
+    ui.imageViewer.hidden = true;
+    ui.imageViewer.classList.remove("is-zoomed");
+    if (ui.imageViewerImg) {
+      ui.imageViewerImg.removeAttribute("src");
+    }
+    exitImageViewerFullscreen();
+  }
+
+  // Полноэкранный просмотр: кнопка «На весь экран» прячется, слева сверху
+  // появляется «Свернуть» — вторая кнопка на одном месте не нужна.
+  function syncImageViewerFullscreen() {
+    const full = Boolean(ui.imageViewer) && document.fullscreenElement === ui.imageViewer;
+    if (ui.imageViewer) {
+      ui.imageViewer.classList.toggle("is-fullscreen", full);
+    }
+    if (ui.imageViewerFull) {
+      ui.imageViewerFull.hidden = full;
+    }
+    if (ui.imageViewerRestore) {
+      ui.imageViewerRestore.hidden = !full;
+    }
+  }
+
+  function exitImageViewerFullscreen() {
+    if (!document.fullscreenElement || !document.exitFullscreen) {
+      syncImageViewerFullscreen();
+      return;
+    }
+    try {
+      const pending = document.exitFullscreen();
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(() => syncImageViewerFullscreen());
+      }
+    } catch (error) {
+      syncImageViewerFullscreen();
+    }
+  }
+
+  function toggleImageViewerFullscreen() {
+    if (!ui.imageViewer) {
+      return;
+    }
+    if (document.fullscreenElement) {
+      exitImageViewerFullscreen();
+      return;
+    }
+    if (typeof ui.imageViewer.requestFullscreen !== "function") {
+      showToast("Полноэкранный режим недоступен");
+      return;
+    }
+    try {
+      const pending = ui.imageViewer.requestFullscreen();
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(() => showToast("Полноэкранный режим недоступен"));
+      }
+    } catch (error) {
+      showToast("Полноэкранный режим недоступен");
+    }
+  }
+
+  function setupImageViewer() {
+    if (ui.imageViewerClose) {
+      ui.imageViewerClose.addEventListener("click", closeImageViewer);
+    }
+    if (ui.imageViewerFull) {
+      ui.imageViewerFull.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleImageViewerFullscreen();
+      });
+    }
+    if (ui.imageViewerRestore) {
+      ui.imageViewerRestore.addEventListener("click", (event) => {
+        event.stopPropagation();
+        exitImageViewerFullscreen();
+      });
+    }
+    if (ui.imageViewerSave) {
+      ui.imageViewerSave.addEventListener("click", (event) => {
+        event.stopPropagation();
+        downloadChatImage(state.viewerImage || "");
+      });
+    }
+    document.addEventListener("fullscreenchange", syncImageViewerFullscreen);
+    if (ui.imageViewerStage) {
+      ui.imageViewerStage.addEventListener("click", (event) => {
+        if (event.target === ui.imageViewerStage) {
+          closeImageViewer();
+          return;
+        }
+        if (event.target === ui.imageViewerImg && ui.imageViewer) {
+          ui.imageViewer.classList.toggle("is-zoomed");
+        }
+      });
+    }
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape" || !state.viewerImage) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        // Esc в полном экране сначала сворачивает его и просмотр не закрывает.
+        if (document.fullscreenElement && document.fullscreenElement === ui.imageViewer) {
+          exitImageViewerFullscreen();
+          return;
+        }
+        closeImageViewer();
+      },
+      true
+    );
+  }
+
+  // Картинка из буфера обмена (Win+Shift+S, «Копировать изображение» в браузере).
+  function clipboardImageFile(event) {
+    const data = event ? event.clipboardData : null;
+    if (!data) {
+      return null;
+    }
+    const items = data.items ? Array.from(data.items) : [];
+    for (const item of items) {
+      if (
+        item &&
+        item.kind === "file" &&
+        String(item.type || "").indexOf("image/") === 0
+      ) {
+        const file = item.getAsFile ? item.getAsFile() : null;
+        if (file) {
+          return file;
+        }
+      }
+    }
+    const files = data.files ? Array.from(data.files) : [];
+    for (const file of files) {
+      if (file && String(file.type || "").indexOf("image/") === 0) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  function onChatImagePaste(event) {
+    if (!event || event.defaultPrevented) {
+      return;
+    }
+    const file = clipboardImageFile(event);
+    if (!file) {
+      return;
+    }
+    event.preventDefault();
+    sendChatImage(file).catch(() => {
+      /* ошибка уже показана */
+    });
+  }
+
   function updateChatBadge() {
     const visible = state.chatUnread > 0 && !state.chatOpen;
     if (ui.chatBadge) {
@@ -16935,6 +17916,14 @@
       return;
     }
     for (const file of allowed) {
+      if (chatImageMimeOf(file.name, file.type)) {
+        // Картинка показывается превью в чате и живёт только в памяти
+        // комнаты (последние CHAT_IMAGE_LIMIT штук), на диск не копируется.
+        const sent = await sendChatImage(file);
+        if (sent) {
+          continue;
+        }
+      }
       await shareBrowserFile(file);
     }
     const added = Math.max(0, counter() - before);
@@ -16990,7 +17979,7 @@
       ui.chatLog ? ui.chatLog.querySelectorAll(".chat-line.is-file").length : 0;
     const before = counter();
     for (const path of accepted) {
-      await shareFileFromDisk(path, "");
+      await sharePathOrImage(path);
     }
     const added = Math.max(0, counter() - before);
     if (added > 0) {
@@ -17382,6 +18371,21 @@
       url,
     });
   }
+  // Файл с диска (перетаскивание в окне программы, скрепка): картинка
+  // становится превью в чате, всё остальное уходит обычным файлом.
+  async function sharePathOrImage(path) {
+    const target = String(path || "").trim();
+    if (!target) {
+      return false;
+    }
+    if (chatImageMimeOf(target, "")) {
+      const sent = await sendChatImageFromPath(target);
+      if (sent) {
+        return true;
+      }
+    }
+    return shareFileFromDisk(target, "");
+  }
   async function pickAndShareFile() {
     if (!state.inCall) {
       showToast("Файлами можно делиться внутри звонка");
@@ -17399,7 +18403,7 @@
       if (!path) {
         return;
       }
-      await shareFileFromDisk(path, "");
+      await sharePathOrImage(path);
       return;
     }
     if (ui.fileInput) {
@@ -19395,13 +20399,25 @@
     if (ui.attachBtn) {
       ui.attachBtn.addEventListener("click", pickAndShareFile);
     }
+    // Ctrl+V с картинкой в буфере (Win+Shift+S и «Копировать изображение»)
+    // отправляет её в чат откуда угодно в окне — отдельной кнопки нет.
+    document.addEventListener("paste", onChatImagePaste);
+    setupImageViewer();
     if (ui.fileInput) {
       ui.fileInput.addEventListener("change", async () => {
         const file = ui.fileInput.files && ui.fileInput.files[0];
         ui.fileInput.value = "";
-        if (file) {
-          await shareBrowserFile(file);
+        if (!file) {
+          return;
         }
+        // Картинка из скрепки показывается превью в чате (только память).
+        if (chatImageMimeOf(file.name, file.type)) {
+          const sent = await sendChatImage(file);
+          if (sent) {
+            return;
+          }
+        }
+        await shareBrowserFile(file);
       });
     }
     setupChatMenu();
@@ -19760,6 +20776,7 @@
     }
     return {
       table: String(params.get("table") || "").trim(),
+      lobby: params.get("lobby") === "1",
       peer: String(params.get("peer") || "").trim(),
       name: String(params.get("name") || "").trim(),
     };
@@ -19809,10 +20826,11 @@
     } else {
       state.gamesMiniPoll.errors += 1;
       if (state.gamesMiniPoll.errors >= GAME_POLL_ERRORS) {
-        // Стол закрыли или игрока убрали из-за стола: снимок сбрасываем,
-        // заглушку покажет renderGameTable().
+        // Стол закрыли или игрока убрали из-за стола: снимок и номер стола
+        // сбрасываем — окно вернётся в игровой зал (renderGameTable).
         state.gameMiniSig = "";
         state.gameTable = null;
+        state.gameMiniTable = "";
         renderGameTable();
       }
     }
@@ -19825,6 +20843,7 @@
   async function initGameMiniWindow(params) {
     state.gameMiniWindow = true;
     state.gameMiniTable = params.table;
+    state.gameMiniKey = params.table || "lobby";
     state.shell = true;
     state.guestView = false;
     if (document.body) {
@@ -19848,6 +20867,7 @@
       /* словарь недоступен — интерфейс останется на русском */
     }
     setupGames();
+    setupGameMiniBar();
     // Каталог игр нужен для названий («Дурак», «Шахматы»), а сам стол берём
     // отдельным запросом: openGameTable() поднял бы второй опрос.
     try {
@@ -19856,6 +20876,10 @@
       /* каталог недоступен — стол всё равно попробуем открыть */
     }
     if (!state.gameMiniTable) {
+      // Окно без стола — это окно игрового зала: выбираем игру, создаём стол и
+      // смотрим список столов прямо в нём, не открывая главное окно.
+      state.gameTable = null;
+      renderGamesLobby();
       renderGameTable();
       return;
     }
@@ -19870,9 +20894,210 @@
     } catch (err) {
       state.gameTable = null;
       state.gameMiniSig = "";
+      // Стол недоступен (закрыт, пока окно открывалось): окно становится
+      // окном игрового зала.
+      state.gameMiniTable = "";
     }
     renderGameTable();
     gameMiniPollStart();
+  }
+
+  // Окно игрового зала без стола: список столов обновляется сам, чтобы чужой
+  // стол появился в окне без нажатия «Обновить».
+  const GAME_MINI_LOBBY_MS = 4000;
+
+  function gameMiniLobbyPollStop() {
+    if (state.gamesMiniPoll.lobbyTimer) {
+      clearTimeout(state.gamesMiniPoll.lobbyTimer);
+    }
+    state.gamesMiniPoll.lobbyTimer = 0;
+  }
+
+  function gameMiniLobbyPollStart() {
+    gameMiniLobbyPollStop();
+    if (!state.gameMiniWindow || state.gameMiniTable) {
+      return;
+    }
+    state.gamesMiniPoll.lobbyTimer = setTimeout(gameMiniLobbyPollTick, GAME_MINI_LOBBY_MS);
+  }
+
+  async function gameMiniLobbyPollTick() {
+    state.gamesMiniPoll.lobbyTimer = 0;
+    if (!state.gameMiniWindow || state.gameMiniTable) {
+      return;
+    }
+    try {
+      await refreshGames();
+    } catch (err) {
+      /* сервер недоступен — попробуем на следующем шаге */
+    }
+    if (!state.gameMiniTable) {
+      gameMiniLobbyPollStart();
+    }
+  }
+
+  // ------------------- Своя шапка безрамочного окна партии ------------------ //
+  // Системной рамки и заголовка Windows у окна партии нет, поэтому перетаскивание,
+  // сворачивание, закрытие и изменение размера делает своя шапка внутри страницы.
+  // Перетаскивание берёт на себя pywebview: он сам тащит окно за элемент с
+  // классом .pywebview-drag-region (#game-mini-drag).
+  function gameMiniApiCall(name, ...args) {
+    const api = gamesMiniApi();
+    if (!api || typeof api[name] !== "function") {
+      return null;
+    }
+    try {
+      return Promise.resolve(api[name](...args)).catch(() => null);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // Ключ окна в главном окне: номер стола или "lobby" (окно игрового зала).
+  function gameMiniKey() {
+    return (
+      state.gameMiniKey ||
+      state.gameMiniTable ||
+      (state.gameTable && state.gameTable.id) ||
+      "lobby"
+    );
+  }
+
+  function gameMiniCloseWindow() {
+    if (gameMiniApiCall("close_game_mini", gameMiniKey())) {
+      return;
+    }
+    if (state.gameMiniWindow) {
+      window.close();
+    }
+  }
+
+  // Заголовок окна: название игры и стола, пока стол открыт, иначе — «Окно партии».
+  function gameMiniBarRender() {
+    if (!state.gameMiniWindow || !ui.gameMiniBarTitle) {
+      return;
+    }
+    const table = state.gameTable;
+    if (table && table.id) {
+      const title = String(table.title || table.id || "");
+      const game = gameTitle(table.gameId);
+      // Название стола часто совпадает с названием игры — не повторяем его.
+      setText(ui.gameMiniBarTitle, title && title !== game ? game + " · " + title : title || game);
+    } else {
+      setText(ui.gameMiniBarTitle, "Окно партии");
+    }
+  }
+
+  // Ручка размера: тянем — окно меняет размер через мост pywebview.
+  function gameMiniResizeStart(event) {
+    if (event.button !== 0 || !gamesMiniApi()) {
+      return;
+    }
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startW = window.innerWidth;
+    const startH = window.innerHeight;
+    const key = gameMiniKey();
+    const onMove = (ev) => {
+      const width = Math.round(startW + (ev.clientX - startX));
+      const height = Math.round(startH + (ev.clientY - startY));
+      gameMiniApiCall("mini_resize", key, width, height);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function setupGameMiniBar() {
+    if (!state.gameMiniWindow) {
+      return;
+    }
+    if (ui.gameMiniBar) {
+      ui.gameMiniBar.hidden = false;
+    }
+    if (ui.miniWinResize) {
+      ui.miniWinResize.hidden = false;
+    }
+    if (ui.miniWinMin) {
+      ui.miniWinMin.addEventListener("click", () => {
+        gameMiniApiCall("mini_minimize", gameMiniKey());
+      });
+    }
+    if (ui.miniWinClose) {
+      ui.miniWinClose.addEventListener("click", gameMiniCloseWindow);
+    }
+    if (ui.miniWinResize) {
+      ui.miniWinResize.addEventListener("mousedown", gameMiniResizeStart);
+    }
+    window.addEventListener("resize", () => {
+      gameMiniFitTable();
+    });
+    // Esc в окне партии: сначала закрывает правила игры, затем само окно.
+    // Поле ставки покера обрабатывает Esc само (сбрасывает ставку).
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      if (state.gameRaiseFocus) {
+        return;
+      }
+      const target = event.target;
+      if (target && target.closest && target.closest("[data-gpraise-input]")) {
+        return;
+      }
+      event.preventDefault();
+      if (state.rulesOpen) {
+        hideGameRules();
+        return;
+      }
+      gameMiniCloseWindow();
+    });
+  }
+
+  // Подгонка стола под окно: доски в окне партии занимают всю ширину, поэтому
+  // по высоте стол может не поместиться. Масштаб (zoom) подбирается так, чтобы
+  // стол целиком влезал в окно без прокрутки; окно растянули — стол крупнее.
+  const GAME_MINI_FIT_MIN = 0.8;
+
+  function gameMiniFitTable() {
+    const view = ui.gamesTableView;
+    const area = ui.gamesBoardArea;
+    if (!view || !area) {
+      return;
+    }
+    if (!state.gameMiniWindow || view.hidden || !state.gameTable) {
+      view.style.zoom = "";
+      return;
+    }
+    const style = window.getComputedStyle ? getComputedStyle(area) : null;
+    const padX = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+    const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0;
+    const availW = area.clientWidth - padX;
+    const availH = area.clientHeight - padY;
+    view.style.zoom = "";
+    const needW = view.scrollWidth;
+    const needH = view.scrollHeight;
+    if (availW <= 0 || availH <= 0 || needW <= 0 || needH <= 0) {
+      return;
+    }
+    let scale = Math.min(availW / needW, availH / needH);
+    scale = Math.max(GAME_MINI_FIT_MIN, Math.min(1, scale));
+    view.style.zoom = String(Math.round(scale * 1000) / 1000);
+    // Доводка: zoom пересчитывает раскладку, поэтому проверяем по факту —
+    // осталась ли у области стола прокрутка.
+    for (let step = 0; step < 8 && scale > GAME_MINI_FIT_MIN + 0.001; step += 1) {
+      const fit =
+        area.scrollHeight <= area.clientHeight + 2 && area.scrollWidth <= area.clientWidth + 2;
+      if (fit) {
+        break;
+      }
+      scale = Math.max(GAME_MINI_FIT_MIN, scale - 0.03);
+      view.style.zoom = String(Math.round(scale * 1000) / 1000);
+    }
   }
 
   // -------------------------------- Старт ----------------------------------- //
@@ -20813,45 +22038,60 @@
     const label = ui.gamesMinBtn.querySelector(".games-min-label");
     if (gamesMiniNativeAvailable()) {
       setText(label, "В окно");
-      ui.gamesMinBtn.setAttribute("title", "Открыть партию в отдельном окне поверх всех окон");
-      ui.gamesMinBtn.setAttribute("aria-label", "Открыть партию в отдельном окне поверх всех окон");
+      ui.gamesMinBtn.setAttribute("title", "Открыть игровой зал в отдельном окне поверх всех окон");
+      ui.gamesMinBtn.setAttribute("aria-label", "Открыть игровой зал в отдельном окне поверх всех окон");
+      // В окне открывается и зал без стола: выбирать игру можно и там.
+      ui.gamesMinBtn.disabled = false;
     } else {
       setText(label, "Свернуть");
       ui.gamesMinBtn.setAttribute("title", "Свернуть игру в мини-окно");
       ui.gamesMinBtn.setAttribute("aria-label", "Свернуть игру в мини-окно");
+      // Сворачивать в карточку можно только открытый стол.
+      ui.gamesMinBtn.disabled = !state.gameTable;
     }
   }
 
+  // Открывает отдельное окно поверх всех окон: стол, если он открыт, иначе —
+  // игровой зал целиком (выбор игры, создание стола, список столов).
   function openGameMiniWindow() {
     const api = gamesMiniApi();
-    const table = state.gameTable;
-    if (!api || !table || !table.id) {
+    if (!api) {
       return false;
     }
-    const tableId = String(table.id);
+    const table = state.gameTable;
+    const tableId = table && table.id ? String(table.id) : "";
     state.gamesMiniNative = tableId;
+    state.gamesMiniLobby = !tableId;
+    const fail = () => {
+      // Окно не открылось — зал сворачивается в карточку, как на телефоне.
+      state.gamesMiniNative = "";
+      state.gamesMiniLobby = false;
+      minimizeGames();
+    };
     Promise.resolve(
-      api.open_game_mini(tableId, String(table.title || ""), gamesPeerId(), gamesPlayerName())
+      api.open_game_mini(
+        tableId,
+        tableId ? String(table.title || "") : "",
+        gamesPeerId(),
+        gamesPlayerName()
+      )
     )
       .then((opened) => {
         if (!opened) {
-          // Окно не открылось — зал сворачивается в карточку, как на телефоне.
-          state.gamesMiniNative = "";
-          minimizeGames();
+          fail();
           return;
         }
-        showToast("Партия открыта в отдельном окне");
+        showToast(
+          tableId ? "Партия открыта в отдельном окне" : "Игровой зал открыт в отдельном окне"
+        );
       })
-      .catch(() => {
-        state.gamesMiniNative = "";
-        minimizeGames();
-      });
+      .catch(fail);
     return true;
   }
 
   function onGamesMinClick() {
     gamesMinButtonLabel();
-    if (gamesMiniNativeAvailable() && state.gameTable && state.gameTable.id) {
+    if (gamesMiniNativeAvailable()) {
       openGameMiniWindow();
       return;
     }
@@ -20886,16 +22126,18 @@
         if (state.gamesMiniNative && open.indexOf(state.gamesMiniNative) < 0) {
           state.gamesMiniNative = "";
         }
+        // Окно игрового зала живёт под ключом "lobby": закрыли его — забываем.
+        if (state.gamesMiniLobby && open.indexOf("lobby") < 0) {
+          state.gamesMiniLobby = false;
+        }
       })
       .catch(() => null);
   }
 
   // «В зал» в окне партии: окно закрывается, главное окно поднимается наверх.
   function gameMiniToMain() {
-    const api = gamesMiniApi();
-    const id = state.gameMiniTable || (state.gameTable && state.gameTable.id) || "";
-    if (api && typeof api.mini_to_main === "function" && id) {
-      Promise.resolve(api.mini_to_main(String(id))).catch(() => null);
+    const key = gameMiniKey();
+    if (key && gameMiniApiCall("mini_to_main", String(key))) {
       return;
     }
     if (state.gameMiniWindow) {
@@ -20940,6 +22182,11 @@
   }
 
   function closeGames() {
+    if (state.gameMiniWindow) {
+      // В окне партии «Закрыть» закрывает само окно, а не экран внутри него.
+      gameMiniCloseWindow();
+      return;
+    }
     state.gamesOpen = false;
     state.gamesMinimized = false;
     gamePollStop();
@@ -21316,9 +22563,20 @@
         throw new Error("Стол не найден");
       }
       state.gameTable = table;
+      if (state.gameMiniWindow) {
+        // В окне партии стол опрашивает опрос окна: второй (gamePollStart)
+        // здесь не нужен, иначе стол дёргался бы дважды.
+        state.gameMiniTable = String(table.id);
+        state.gameMiniSig = JSON.stringify(table);
+        gameMiniLobbyPollStop();
+      }
       renderGamesLobby();
       renderGameTable();
-      gamePollStart(table.id);
+      if (state.gameMiniWindow) {
+        gameMiniPollStart();
+      } else {
+        gamePollStart(table.id);
+      }
     } catch (err) {
       showToast("Стол недоступен: " + err.message);
       gamePollStop();
@@ -21361,6 +22619,28 @@
     state.gamePoll.sig =
       state.gameTable && state.gameTable.id === id ? JSON.stringify(state.gameTable) : "";
     state.gamePoll.timer = setTimeout(gamePollTick, GAME_POLL_MS);
+  }
+
+  // Опрос стола после действия: в окне партии стол опрашивает опрос окна
+  // (?mini=1), иначе — обычный опрос без комнаты.
+  function gamePollResume() {
+    const table = state.gameTable;
+    const id = table && table.id ? String(table.id) : "";
+    if (!state.gameMiniWindow) {
+      gamePollStart(id);
+      return;
+    }
+    if (!id) {
+      state.gameMiniTable = "";
+      state.gameMiniSig = "";
+      gameMiniPollStop();
+      gameMiniLobbyPollStart();
+      return;
+    }
+    state.gameMiniTable = id;
+    state.gameMiniSig = JSON.stringify(table);
+    gameMiniLobbyPollStop();
+    gameMiniPollStart();
   }
 
   async function gamePollTick() {
@@ -21791,7 +23071,11 @@
       // Мост pywebview появляется после загрузки страницы, поэтому подпись
       // кнопки обновляем здесь же: при первом отрисованном столе он уже есть.
       gamesMinButtonLabel();
-      ui.gamesMinBtn.disabled = !table;
+    }
+    if (state.gameMiniWindow && document.body) {
+      // Окно партии показывает либо один стол, либо игровой зал целиком:
+      // класс переключает вёрстку (доска на всё окно или лобби).
+      document.body.classList.toggle("is-mini-table", Boolean(table));
     }
     if (ui.gamesPlaceholder) {
       ui.gamesPlaceholder.hidden = Boolean(table);
@@ -21804,9 +23088,13 @@
       ui.gamesWindow.classList.toggle("has-table", Boolean(table));
     }
     if (!table) {
-      // Окно партии без стола: вместо пустого тёмного окна — короткая подсказка.
-      if (state.gameMiniWindow && ui.gamesPlaceholder) {
-        setText(ui.gamesPlaceholder, "Стол закрыт — закройте окно");
+      if (state.gameMiniWindow) {
+        // В окне партии без стола показывается игровой зал: опрос стола не
+        // нужен, а список столов обновляется, пока окно открыто. Номер стола
+        // здесь не сбрасываем: стол мог ещё не загрузиться (окно открыли со
+        // столом), его сбрасывают явные шаги — «К списку» и закрытие стола.
+        gameMiniPollStop();
+        gameMiniLobbyPollStart();
       }
       // Стол закрыли или он стал недоступен: если зал был свёрнут в мини-окно,
       // возвращаем его на экран — иначе не осталось бы ни зала, ни мини-окна.
@@ -21825,6 +23113,8 @@
       state.gameAnimRun = null;
       state.gameAnimMove = null;
       gameMiniRender();
+      gameMiniBarRender();
+      gameMiniFitTable();
       return;
     }
     const view = gameStateOf(table);
@@ -21867,6 +23157,8 @@
     maybePlayGameSounds(table, view);
     pokerRaiseRestoreFocus();
     gameMiniRender();
+    gameMiniBarRender();
+    gameMiniFitTable();
   }
 
   function maybeFlashKozelTrump(table, view) {
@@ -24339,7 +25631,7 @@
       state.gamePlacement = null;
     }
     renderGameTable();
-    gamePollStart(data.id);
+    gamePollResume();
     return data;
   }
 
@@ -24378,7 +25670,7 @@
     }
     renderGamesLobby();
     renderGameTable();
-    gamePollStart(state.gameTable && state.gameTable.id);
+    gamePollResume();
     refreshGameLobby();
   }
 
@@ -24408,6 +25700,12 @@
       resetGameRaise();
       state.celebrated = "";
       gamePollStop();
+      if (state.gameMiniWindow) {
+        // В окне партии «К списку» возвращает в игровой зал внутри окна.
+        state.gameMiniTable = "";
+        state.gameMiniSig = "";
+        gameMiniPollStop();
+      }
       renderGamesLobby();
       renderGameTable();
       refreshGameLobby();
@@ -24463,7 +25761,7 @@
     }
     renderGamesLobby();
     renderGameTable();
-    gamePollStart(state.gameTable && state.gameTable.id);
+    gamePollResume();
     refreshGameLobby();
   }
 
@@ -26175,6 +27473,8 @@
     tryPlayRemote,
     cinemaEnableSound,
     cinemaSoundBlocked: () => Boolean(state.cinemaSoundBlocked),
+    updateCinemaSeekUi,
+    updateCinemaRoleUi,
     showGameRules,
     hideGameRules,
     applyLang,

@@ -116,6 +116,7 @@ def static_checks() -> None:
         ("/api/cinema/catalog/featured", "app.js: витрина онлайн-каталога"),
         ("function cinemaCatalogLoadFeatured", "app.js: загрузка витрины каталога"),
         ("function cinemaCatalogShowcasePick", "app.js: выбор фильма из витрины"),
+        ("function cinemaCatalogShowcaseOpen", "app.js: карточка витрины открывает фильм по id"),
         ("/api/cinema/catalog/play", "app.js: поток из онлайн-каталога"),
         ("/api/cinema/poster", "app.js: афиши через сервер комнаты"),
         ("function cinemaCatalogSearch", "app.js: поиск каталога"),
@@ -164,6 +165,10 @@ def static_checks() -> None:
     report("styles.css: body.is-cinema-fullscreen", "body.is-cinema-fullscreen" in css)
     report("styles.css: .cinema-catalog", ".cinema-catalog" in css)
     report("styles.css: .cinema-card", ".cinema-card" in css)
+    report(
+        "styles.css: лупа витрины в уголке карточки",
+        ".cinema-card-search" in css and 'id="i-search"' in html,
+    )
     report("styles.css: .cinema-chip", ".cinema-chip" in css)
     report(
         "styles.css: чипы витрины и видов каталога",
