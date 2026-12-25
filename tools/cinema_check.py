@@ -107,6 +107,8 @@ def static_checks() -> None:
         ("cinemaPlayableUrl(roomUrl(path))", "app.js: адрес транскода от сервера комнаты"),
         ('"Хост комнаты не смог отдать поток', "app.js: подсказка зрителю при отказе хоста"),
         ("function syncCinemaSoundUi", "app.js: кнопка «Включить звук» в кинозале"),
+        ("function syncCinemaExpandUi", "app.js: кнопка разворота видео в плеере"),
+        ("requestVideo.call(video)", "app.js: на весь экран разворачивается само видео"),
         ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
         ("function startCinemaHeartbeat", "app.js: heartbeat ведущего"),
@@ -145,8 +147,10 @@ def static_checks() -> None:
         report(f"{name}: {'есть' if needle in js else 'ОТСУТСТВУЕТ'}", needle in js)
 
     report(
-        "index.html: кнопки «На весь экран» в шапке кинозала нет",
-        "cinema-fullscreen-btn" not in html and "cinema-fullscreen-label" not in html,
+        "index.html: кнопка разворота видео в плеере есть, в шапке кинозала нет",
+        'id="cinema-video-expand"' in html
+        and "cinema-fullscreen-btn" not in html
+        and "cinema-fullscreen-label" not in html,
     )
 
     report("styles.css: .call-main.is-cinema .peer-grid",
@@ -155,6 +159,7 @@ def static_checks() -> None:
            ".cinema-panel.is-fullscreen" in css)
     report("styles.css: .cinema-flash", ".cinema-flash" in css)
     report("styles.css: .cinema-sound-btn", ".cinema-sound-btn" in css)
+    report("styles.css: .cinema-video-expand", ".cinema-video-expand" in css)
     report("styles.css: .cinema-waiting", ".cinema-waiting" in css)
     report("styles.css: body.is-cinema-fullscreen", "body.is-cinema-fullscreen" in css)
     report("styles.css: .cinema-catalog", ".cinema-catalog" in css)

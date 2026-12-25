@@ -299,6 +299,7 @@
     cinemaSubtitlesSelect: $("cinema-subtitles-select"),
     cinemaVideo: $("cinema-video"),
     cinemaSoundBtn: $("cinema-sound-btn"),
+    cinemaVideoExpand: $("cinema-video-expand"),
     cinemaEmpty: $("cinema-empty"),
     cinemaFlash: $("cinema-flash"),
     cinemaStatus: $("cinema-status"),
@@ -557,6 +558,15 @@
     // Опрос открытого стола: в «Играх без комнаты» WebSocket-рассылки нет,
     // поэтому ходы ботов подтягиваются запросом к локальному серверу.
     gamePoll: { id: "", timer: 0, sig: "", errors: 0, active: false },
+    // Партия в отдельном компактном окне поверх всех окон (настольное окно).
+    // gameMiniWindow — эта страница открыта в таком окне (?mini=1&table=…),
+    // gamesMiniNative — номер стола, который сейчас показан в отдельном окне
+    // (знает главное окно), gameMiniSig — снимок стола для опроса окна партии.
+    gameMiniWindow: false,
+    gameMiniTable: "",
+    gamesMiniNative: "",
+    gameMiniSig: "",
+    gamesMiniPoll: { timer: 0, errors: 0 },
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
@@ -1090,6 +1100,8 @@
     "Копировать (IPv6)": "Copy (IPv6)",
     "Закрыть": "Close",
     "Отмена": "Cancel",
+    "Отменить": "Cancel",
+    "Остановить скачивание": "Stop the download",
     "Продолжить": "Continue",
     "Копировать ссылку": "Copy link",
     "Открыть в браузере": "Open in browser",
@@ -1130,6 +1142,12 @@
     "Сообщение… Enter": "Message… Enter",
     "Отправить": "Send",
     "Свернуть игру в мини-окно": "Minimize the game to a mini window",
+    "В окно": "In a window",
+    "Открыть партию в отдельном окне поверх всех окон":
+      "Open the game in a separate always-on-top window",
+    "Партия открыта в отдельном окне": "The game is open in a separate window",
+    "В зал": "To the hall",
+    "Стол закрыт — закройте окно": "The table is closed — close the window",
     "Мини-окно игры": "Game mini window",
     "Мини-окно игры: нажмите, чтобы открыть зал": "Game mini window: press to open the hall",
     "Развернуть": "Restore",
@@ -1554,8 +1572,13 @@
     "Ссылка на файл недоступна": "The file link is unavailable",
     "Не удалось сохранить файл на телефон": "Could not save the file to the phone",
     "Скачивание отменено": "Download cancelled",
-    "Сертификат участника отклонён — открываю ссылку в браузере":
-      "The participant certificate was rejected — opening the link in the browser",
+    "Скачивание прервано: проверьте связь с отправителем":
+      "Download interrupted: check the connection to the sender",
+    "Не удалось сохранить файл: диск недоступен":
+      "Could not save the file: the disk is unavailable",
+    "Сертификат участника отклонён — нажмите «Через сервер» на файле":
+      "The participant certificate was rejected — press “Via the server” on the file",
+    "Скачивание открыто в браузере": "The download was opened in the browser",
     "Отправитель недоступен: нажмите «Через сервер» на файле":
       "The sender is unavailable: press “Via the server” on the file",
     "Не удалось скачать файл": "Could not download the file",
@@ -6772,6 +6795,10 @@
       seat: table.yourSeat == null ? -1 : Number(table.yourSeat),
     };
     state.gameSoundPrev = snap;
+    // Партия открыта в отдельном окне: звуки играет оно, а не главное окно.
+    if (state.gamesMiniNative && !state.gameMiniWindow) {
+      return;
+    }
     if (!prev || prev.id !== snap.id || prev.gameId !== snap.gameId) {
       return;
     }
@@ -7332,9 +7359,6 @@
         use.setAttribute("href", muted ? "#i-volume-off" : "#i-volume");
       }
     }
-    // Приглушённый участник не звучит у ведущего, значит его голоса нет и в
-    // вычитаемой копии: пересобираем ссылки очистителя звука экрана.
-    screenCleanerSyncRefs();
   }
 
   function togglePeerMute(peerId) {
@@ -8755,8 +8779,8 @@
       screenAudioSendTrack()
     ) {
       // Системный звук демонстрации идёт отдельным сендером: голос остаётся
-      // в своём, поэтому мьют микрофона его не глушит. Отправляем очищенную
-      // от голосов участников дорожку (см. screenAudioCleaner).
+      // в своём, поэтому мьют микрофона его не глушит. Отправляем захваченную
+      // дорожку как есть, без вычитания голосов.
       const sendTrack = screenAudioSendTrack();
       try {
         peer.screenAudioSender = pc.addTrack(
@@ -9097,9 +9121,8 @@
         video,
         // suppressLocalAudioPlayback здесь намеренно НЕ ставим: с ним Chromium
         // перестаёт проигрывать захваченный звук вкладки локально, и ведущий
-        // (а он делится звуком!) не слышит то, что демонстрирует. Голоса
-        // участников из захваченного звука вырезает screenAudioCleaner —
-        // поэтому собеседники себя не слышат, а ведущий слышит всё.
+        // (а он делится звуком!) не слышит то, что демонстрирует. Звук идёт в
+        // трансляцию как есть, без вычитания голосов.
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -9146,12 +9169,10 @@
   }
 
   // ------------------ Очистка звука экрана от голосов ---------------------- //
-  // Windows отдаёт приложению не звук окна, а весь звук компьютера (loopback),
-  // поэтому в трансляцию попадают и голоса участников, которые у ведущего
-  // играют через <audio> элементы звонка — собеседник слышит сам себя.
-  // Копию этих голосов (те же удалённые дорожки) вычитаем из захваченного звука
-  // в AudioWorklet "garnyds-screen-mix": в трансляцию идёт только звук
-  // приложений. Микрофон, видео и слышимость участников у ведущего не меняются.
+  // Вычитатель голосов (AudioWorklet "garnyds-screen-mix") из трансляции
+  // убран: захваченный системный звук уходит участникам как есть, иначе
+  // «глушилка» резала и полезный звук. Код оставлен только для диагностики
+  // (screenAudioReport и window.GarnyDS), в отправке он не участвует.
   const SCREEN_CLEAN_WORKLET_URL = "/static/screen-audio-worklet.js";
   const SCREEN_CLEAN_WORKLET_NAME = "garnyds-screen-mix";
 
@@ -9521,8 +9542,8 @@
       audioLevel:
         typeof state.screenAudioLevel === "number" ? state.screenAudioLevel : null,
       audioSilent: Boolean(state.screenAudioSilent),
-      // Очиститель звука: что реально уходит участникам и насколько точно
-      // удалось вычесть их голоса.
+      // Очиститель звука: в отправке он больше не участвует, поля остаются
+      // для диагностики: outTrackId/outTrackLive — что реально уходит людям.
       cleaner: {
         active: Boolean(clean && clean.ready),
         worklet: Boolean(state.screenCleanWorklet),
@@ -9632,13 +9653,9 @@
     } catch (error) {
       /* подсказка необязательна */
     }
-    // Голоса участников вырезаем из захваченного звука до отправки: иначе
-    // Windows loopback приносит их в трансляцию и собеседник слышит сам себя.
-    state.screenAudioSendTrack = null;
-    if (systemAudio) {
-      const cleaned = await startScreenAudioCleaner(systemAudio);
-      state.screenAudioSendTrack = cleaned || systemAudio;
-    }
+    // Захваченный системный звук отправляем участникам как есть: вычитатель
+    // голосов (глушилка) в трансляции больше не применяется.
+    state.screenAudioSendTrack = systemAudio || null;
     videoTrack.addEventListener("ended", () => {
       stopScreenShare();
     });
@@ -10343,6 +10360,8 @@
     syncCinemaSoundUi();
     // «Мини-окно» показываем на ПК, когда фильм уже загружен.
     syncCinemaPipUi();
+    // Кнопка разворота видео в плеере — у зрителя без нативных контролов.
+    syncCinemaExpandUi();
     if (ui.cinemaStopBtn) {
       // Кнопка «Завершить просмотр» нужна, когда фильм уже включён.
       const solo = Boolean(state.cinemaSolo);
@@ -11066,6 +11085,7 @@
     }
     state.cinemaSoundBlocked = false;
     syncCinemaSoundUi();
+    syncCinemaExpandUi();
     if (ui.cinemaEmpty) {
       ui.cinemaEmpty.hidden = false;
     }
@@ -11260,6 +11280,24 @@
       return;
     }
     const show = Boolean(state.cinemaSoundBlocked && state.cinemaSource.url);
+    button.hidden = !show;
+    button.setAttribute("aria-hidden", show ? "false" : "true");
+  }
+
+  // Кнопка разворота самого видео в плеере: у зрителя без нативных контролов
+  // (гость из браузера, зритель чужого потока) иначе развернуть фильм нечем.
+  function syncCinemaExpandUi() {
+    const button = ui.cinemaVideoExpand;
+    if (!button) {
+      return;
+    }
+    const viewer = cinemaIsLockedViewer() || (!roomHost() && !state.cinemaSolo);
+    const show = Boolean(
+      viewer &&
+        state.cinemaSource.url &&
+        !state.cinemaFullscreen &&
+        !cinemaPipActive()
+    );
     button.hidden = !show;
     button.setAttribute("aria-hidden", show ? "false" : "true");
   }
@@ -11867,6 +11905,8 @@
     if (document.body) {
       document.body.classList.toggle("is-cinema-fullscreen", on);
     }
+    // В полноэкранном режиме кнопка разворота видео не нужна.
+    syncCinemaExpandUi();
   }
 
   // Нативный полноэкранный режим окна Windows через pywebview.
@@ -11888,6 +11928,9 @@
     }
   }
 
+  // Как в обычном видеоплеере: на весь экран разворачивается само видео —
+  // без рамок, панелей и интерфейса. В приложении (WebView2) полноэкранный
+  // элемент ограничен окном, поэтому окно Windows тоже разворачиваем без рамки.
   async function enterCinemaFullscreen() {
     if (!cinemaAvailable()) {
       showToast("Кинозал доступен внутри звонка");
@@ -11902,12 +11945,30 @@
     }
     state.cinemaFullscreen = true;
     updateCinemaFullscreenButton();
-    // Нативное окно Windows: убираем рамку и панель задач.
-    const native = await desktopSetFullscreen(true);
-    if (native !== null) {
-      return true;
+    const video = ui.cinemaVideo;
+    const requestVideo =
+      video &&
+      (video.requestFullscreen ||
+        video.webkitRequestFullscreen ||
+        video.msRequestFullscreen);
+    if (requestVideo) {
+      try {
+        await requestVideo.call(video);
+        await desktopSetFullscreen(true);
+        return true;
+      } catch (error) {
+        /* браузер не разрешил полный экран видео */
+      }
     }
-    // Браузер: разворачиваем сам контейнер кинозала на весь монитор.
+    if (video && typeof video.webkitEnterFullscreen === "function") {
+      try {
+        video.webkitEnterFullscreen();
+        return true;
+      } catch (error) {
+        /* iPhone не разрешил полноэкранный режим */
+      }
+    }
+    // Запасной путь: разворачиваем контейнер кинозала целиком.
     const element = ui.cinemaPanel || document.documentElement;
     const request =
       element.requestFullscreen ||
@@ -11916,19 +11977,15 @@
     if (request) {
       try {
         await request.call(element);
+        await desktopSetFullscreen(true);
         return true;
       } catch (error) {
-        /* попробуем развернуть сам видеоплеер */
+        /* контейнер тоже не развернулся */
       }
     }
-    const video = ui.cinemaVideo;
-    if (video && typeof video.webkitEnterFullscreen === "function") {
-      try {
-        video.webkitEnterFullscreen();
-        return true;
-      } catch (error) {
-        /* iPhone не разрешил полноэкранный режим */
-      }
+    const native = await desktopSetFullscreen(true);
+    if (native !== null) {
+      return true;
     }
     showToast("Полноэкранный режим недоступен — кинозал развёрнут внутри окна");
     return state.cinemaFullscreen;
@@ -11992,6 +12049,7 @@
     }
     state.cinemaPipNative = on;
     syncCinemaPipUi();
+    syncCinemaExpandUi();
   }
 
   // MainActivity вызывает это при входе и выходе из системного мини-окна.
@@ -14820,6 +14878,14 @@
         toggleCinemaPip();
       });
     }
+    if (ui.cinemaVideoExpand) {
+      // Разворот самого видео — как кнопка «на весь экран» в обычном плеере.
+      ui.cinemaVideoExpand.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleCinemaFullscreen();
+      });
+    }
     if (ui.cinemaStopBtn) {
       ui.cinemaStopBtn.addEventListener("click", () => {
         finishCinemaViewing();
@@ -15153,17 +15219,40 @@
     track.className = "chat-file-progress-track";
     const fill = document.createElement("i");
     track.appendChild(fill);
+    const line = document.createElement("div");
+    line.className = "chat-file-progress-line";
     const text = document.createElement("span");
     text.className = "chat-file-progress-text";
+    // Кнопка «Отменить»: видна, только пока скачивание чужого файла можно
+    // прервать (браузер и настольное приложение).
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "chat-file-cancel";
+    cancelBtn.textContent = "Отменить";
+    cancelBtn.title = "Остановить скачивание";
+    cancelBtn.hidden = true;
+    line.appendChild(text);
+    line.appendChild(cancelBtn);
     box.appendChild(track);
-    box.appendChild(text);
-    chatFileTransfers.set(key, {
+    box.appendChild(line);
+    const entry = {
       name: (info && info.name) || "",
       size: Number((info && info.size) || 0) || 0,
       box: box,
       fill: fill,
       text: text,
+      cancelBtn: cancelBtn,
+      cancel: null,
+    };
+    cancelBtn.addEventListener("click", () => {
+      const stop = entry.cancel;
+      entry.cancel = null;
+      entry.cancelBtn.hidden = true;
+      if (typeof stop === "function") {
+        stop();
+      }
     });
+    chatFileTransfers.set(key, entry);
     return box;
   }
 
@@ -15176,18 +15265,35 @@
     const size = Number(total) || entry.size || 0;
     const passed = Math.max(0, Number(done) || 0);
     const percent = size ? Math.min(100, Math.floor((passed / size) * 100)) : 0;
+    // Размер неизвестен (сервер не прислал Content-Length): полоса пульсирует
+    // на всю ширину, а подпись показывает уже пройденные байты.
+    const running = stage !== "done" && stage !== "error" && stage !== "cancelled";
     entry.box.hidden = false;
-    entry.fill.style.width = (size ? percent : 0) + "%";
+    entry.box.classList.toggle("is-indeterminate", !size && running);
+    entry.fill.style.width = size
+      ? percent + "%"
+      : stage === "done"
+        ? "100%"
+        : "0%";
     if (stage === "done") {
       entry.box.classList.add("is-done");
       entry.box.classList.remove("is-error");
       entry.text.textContent = size ? humanSize(size) + " — передано" : "Передано";
+      clearChatFileCancel(key);
       return;
     }
     if (stage === "error") {
       entry.box.classList.add("is-error");
       entry.box.classList.remove("is-done");
       entry.text.textContent = "Передача прервана";
+      clearChatFileCancel(key);
+      return;
+    }
+    if (stage === "cancelled") {
+      entry.box.classList.add("is-error");
+      entry.box.classList.remove("is-done");
+      entry.text.textContent = "Скачивание отменено";
+      clearChatFileCancel(key);
       return;
     }
     entry.box.classList.remove("is-done", "is-error");
@@ -15201,6 +15307,29 @@
     if (key) {
       chatFileTransfers.delete(key);
     }
+  }
+
+  // Кнопка «Отменить» в карточке: функцию отмены даёт сама загрузка
+  // (AbortController в браузере или мост настольного приложения).
+  function setChatFileCancel(file, stop) {
+    const key = typeof file === "string" ? file : chatFileKey(file);
+    const entry = key ? chatFileTransfers.get(key) : null;
+    if (!entry) {
+      return false;
+    }
+    entry.cancel = typeof stop === "function" ? stop : null;
+    entry.cancelBtn.hidden = !entry.cancel;
+    return Boolean(entry.cancel);
+  }
+
+  function clearChatFileCancel(file) {
+    const key = typeof file === "string" ? file : chatFileKey(file);
+    const entry = key ? chatFileTransfers.get(key) : null;
+    if (!entry) {
+      return;
+    }
+    entry.cancel = null;
+    entry.cancelBtn.hidden = true;
   }
 
   function buildChatFileElement(file, own) {
@@ -15324,17 +15453,161 @@
 
   function certificateError(text) {
     const value = String(text || "").toLowerCase();
+    // Обрыв TLS-соединения (в тексте ошибки тоже бывает «ssl») — не ошибка
+    // сертификата: самоподписанный сертификат участника open_peer_url уже
+    // обходит, а внешний браузер вместо карточки файл не откроем.
     return (
-      value.includes("certificate") ||
-      value.includes("ssl") ||
+      value.includes("certificate_verify_failed") ||
+      value.includes("certificate verify failed") ||
+      value.includes("certificateerror") ||
       value.includes("сертификат")
     );
   }
 
   // Скачивание с прогрессом: fetch отдаёт поток байтов, поэтому в карточке
-  // файла видно, сколько уже прошло. Для огромных файлов (больше 2 ГБ) и для
-  // браузеров без ReadableStream остаётся обычное скачивание по ссылке.
-  const DOWNLOAD_STREAM_LIMIT = 2 * 1024 * 1024 * 1024;
+  // файла видно, сколько уже прошло. Chromium/Edge пишет поток прямо на диск
+  // (File System Access API) — тогда размер файла не ограничен и память
+  // вкладки не расходуется. Остальным браузерам остаётся сборка в памяти
+  // (не больше DOWNLOAD_BLOB_LIMIT) или обычная ссылка на скачивание.
+  // Возвращает true (сохранено), "cancelled" (остановлено кнопкой),
+  // "failed" (поток оборвался — ссылку открывать не нужно) или false
+  // (поток не получился с самого начала — открываем ссылку).
+  const DOWNLOAD_BLOB_LIMIT = 1 * 1024 * 1024 * 1024;
+
+  function canSaveToDisk() {
+    return (
+      typeof window.showSaveFilePicker === "function" &&
+      window.isSecureContext === true
+    );
+  }
+
+  // Прерывает чтение потока и запись на диск (кнопка «Отменить» в карточке).
+  function stopDownloadStream(state) {
+    if (!state || state.stopped) {
+      return;
+    }
+    state.stopped = true;
+    if (state.controller) {
+      try {
+        state.controller.abort();
+      } catch (error) {
+        /* сигнал уже снят */
+      }
+    }
+    if (state.reader) {
+      try {
+        const pending = state.reader.cancel();
+        if (pending && typeof pending.catch === "function") {
+          pending.catch(() => {});
+        }
+      } catch (error) {
+        /* поток уже закрыт */
+      }
+    }
+    if (state.writer) {
+      try {
+        const pending = state.writer.abort();
+        if (pending && typeof pending.catch === "function") {
+          pending.catch(() => {});
+        }
+      } catch (error) {
+        /* запись уже закрыта */
+      }
+    }
+  }
+
+  // Поток в выбранный файл на диске: размер не ограничен.
+  async function downloadToDisk(file, url) {
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: String((file && file.name) || "файл"),
+      });
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        // Диалог закрыли — скачивание ещё не начиналось.
+        return "cancelled";
+      }
+      return false;
+    }
+    const state = {
+      stopped: false,
+      controller:
+        typeof window.AbortController === "function"
+          ? new window.AbortController()
+          : null,
+      reader: null,
+      writer: null,
+    };
+    let response = null;
+    try {
+      response = await fetch(url, {
+        cache: "no-store",
+        signal: state.controller ? state.controller.signal : undefined,
+      });
+    } catch (error) {
+      // CORS или сеть — открываем ссылку как раньше.
+      return false;
+    }
+    if (!response || !response.ok || !response.body) {
+      return false;
+    }
+    if (typeof response.body.getReader !== "function") {
+      return false;
+    }
+    try {
+      state.writer = await handle.createWritable();
+    } catch (error) {
+      return false;
+    }
+    state.reader = response.body.getReader();
+    const known = Number(file && file.size) || 0;
+    const header = Number(response.headers.get("content-length") || 0) || 0;
+    const total = header || known;
+    let done = 0;
+    updateChatFileProgress(file, 0, total, "start");
+    setChatFileCancel(file, () => stopDownloadStream(state));
+    try {
+      for (;;) {
+        if (state.stopped) {
+          break;
+        }
+        const part = await state.reader.read();
+        if (part.done) {
+          break;
+        }
+        if (part.value && part.value.length) {
+          await state.writer.write(part.value);
+          done += part.value.length;
+          updateChatFileProgress(file, done, total, "run");
+        }
+      }
+    } catch (error) {
+      if (state.stopped || (error && error.name === "AbortError")) {
+        updateChatFileProgress(file, done, total, "cancelled");
+        showToast("Скачивание отменено");
+        return "cancelled";
+      }
+      stopDownloadStream(state);
+      updateChatFileProgress(file, done, total, "error");
+      showToast("Скачивание прервано: проверьте связь с отправителем");
+      return "failed";
+    }
+    if (state.stopped) {
+      updateChatFileProgress(file, done, total, "cancelled");
+      showToast("Скачивание отменено");
+      return "cancelled";
+    }
+    try {
+      await state.writer.close();
+    } catch (error) {
+      updateChatFileProgress(file, done, total, "error");
+      showToast("Не удалось сохранить файл: диск недоступен");
+      return "failed";
+    }
+    updateChatFileProgress(file, done, total || done, "done");
+    return true;
+  }
 
   async function downloadWithProgress(file) {
     const url = String((file && file.url) || "");
@@ -15344,13 +15617,32 @@
     if (typeof window.fetch !== "function" || !window.ReadableStream) {
       return false;
     }
+    if (canSaveToDisk()) {
+      const saved = await downloadToDisk(file, url);
+      if (saved !== false) {
+        return saved;
+      }
+      // Потоковую запись начать не удалось — пробуем обычный путь ниже.
+    }
     const known = Number(file && file.size) || 0;
-    if (known > DOWNLOAD_STREAM_LIMIT) {
+    if (known > DOWNLOAD_BLOB_LIMIT) {
       return false;
     }
+    const state = {
+      stopped: false,
+      controller:
+        typeof window.AbortController === "function"
+          ? new window.AbortController()
+          : null,
+      reader: null,
+      writer: null,
+    };
     let response = null;
     try {
-      response = await fetch(url, { cache: "no-store" });
+      response = await fetch(url, {
+        cache: "no-store",
+        signal: state.controller ? state.controller.signal : undefined,
+      });
     } catch (error) {
       // CORS или сеть — открываем ссылку как раньше.
       return false;
@@ -15363,16 +15655,20 @@
     }
     const header = Number(response.headers.get("content-length") || 0) || 0;
     const total = header || known;
-    if (total > DOWNLOAD_STREAM_LIMIT) {
+    if (total > DOWNLOAD_BLOB_LIMIT) {
       return false;
     }
-    const reader = response.body.getReader();
+    state.reader = response.body.getReader();
     const chunks = [];
     let done = 0;
     updateChatFileProgress(file, 0, total, "start");
+    setChatFileCancel(file, () => stopDownloadStream(state));
     try {
       for (;;) {
-        const part = await reader.read();
+        if (state.stopped) {
+          break;
+        }
+        const part = await state.reader.read();
         if (part.done) {
           break;
         }
@@ -15383,8 +15679,19 @@
         }
       }
     } catch (error) {
+      if (state.stopped || (error && error.name === "AbortError")) {
+        updateChatFileProgress(file, done, total, "cancelled");
+        showToast("Скачивание отменено");
+        return "cancelled";
+      }
       updateChatFileProgress(file, done, total, "error");
-      return false;
+      showToast("Скачивание прервано: проверьте связь с отправителем");
+      return "failed";
+    }
+    if (state.stopped) {
+      updateChatFileProgress(file, done, total, "cancelled");
+      showToast("Скачивание отменено");
+      return "cancelled";
     }
     const blob = new Blob(chunks, { type: "application/octet-stream" });
     const link = document.createElement("a");
@@ -15397,6 +15704,34 @@
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
     updateChatFileProgress(file, done, total || done, "done");
     return true;
+  }
+
+  // Полоса прогресса для настольного приложения: мост помнит, сколько байт
+  // уже записано на диск, а pywebview сам о ходе работы не уведомляет —
+  // поэтому карточка спрашивает его раз в 300 мс, пока идёт скачивание.
+  function startDesktopProgress(api, file, token, known) {
+    if (typeof api.download_progress !== "function") {
+      return () => {};
+    }
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      try {
+        const info = await api.download_progress(token);
+        if (info && info.active) {
+          const done = Number(info.done) || 0;
+          const total = Number(info.total) || known || 0;
+          updateChatFileProgress(file, done, total, "run");
+        }
+      } catch (error) {
+        /* мост недоступен — полоса просто не двигается */
+      }
+      busy = false;
+    }, 300);
+    return () => window.clearInterval(timer);
   }
 
   // Мост приложения для смартфона: WebView не сохраняет файлы сам (blob-ссылки
@@ -15628,54 +15963,90 @@
       return;
     }
     if (api && typeof api.download_file === "function") {
+      const startedSize = Number(file.size) || 0;
       setChatStatus(`Скачиваю ${file.name || "файл"}…`);
-      // pywebview не сообщает о ходе загрузки: карточка показывает этап.
-      updateChatFileProgress(file, 0, Number(file.size) || 0, "start");
+      updateChatFileProgress(file, 0, startedSize, "start");
+      // «Отменить»: мост получает токен и по нему прерывает чтение потока.
+      const token = chatFileKey(file);
+      setChatFileCancel(file, () => {
+        if (typeof api.cancel_download === "function") {
+          try {
+            const pending = api.cancel_download(token);
+            if (pending && typeof pending.catch === "function") {
+              pending.catch(() => {});
+            }
+          } catch (error) {
+            /* мост недоступен */
+          }
+        }
+      });
+      // Ход загрузки мост не присылает сам: карточка опрашивает его, пока
+      // идёт скачивание, и полоса показывает реально записанные байты.
+      const stopProgress = startDesktopProgress(api, file, token, startedSize);
       try {
-        const result = await api.download_file(file.url, file.name || "");
+        const result = await api.download_file(file.url, file.name || "", token);
+        stopProgress();
         setChatStatus("");
         if (result && result.ok) {
-          const saved = Number(result.size) || Number(file.size) || 0;
+          const saved = Number(result.size) || startedSize;
           updateChatFileProgress(file, saved, saved, "done");
           showToast(
             `Сохранено: ${result.path || file.name} (${humanSize(result.size)})`
           );
+        } else if (result && result.stopped) {
+          updateChatFileProgress(file, 0, startedSize, "cancelled");
+          showToast("Скачивание отменено");
         } else if (result && result.cancelled) {
+          updateChatFileProgress(file, 0, startedSize, "cancelled");
           showToast("Скачивание отменено");
         } else {
           const message = String((result && result.error) || "ошибка");
-          if (
-            certificateError(message) &&
-            typeof api.open_external === "function"
-          ) {
-            showToast("Сертификат участника отклонён — открываю ссылку в браузере");
-            try {
-              await api.open_external(file.url);
-              return;
-            } catch (error) {
-              /* браузер недоступен */
-            }
+          updateChatFileProgress(file, 0, startedSize, "error");
+          // Внешний браузер здесь не открываем: файл качается внутри
+          // приложения, а сбой показываем прямо в карточке.
+          if (certificateError(message)) {
+            showToast(
+              "Сертификат участника отклонён — нажмите «Через сервер» на файле"
+            );
+          } else {
+            // 502/503 — компьютер отправителя закрыт снаружи. Сервер сам
+            // переключается на поток через комнату, поэтому подсказываем, что
+            // делать, если и он не помог.
+            const blocked = /50[23]|недоступ|не отвечает/i.test(message);
+            showToast(
+              blocked
+                ? "Отправитель недоступен: нажмите «Через сервер» на файле"
+                : `Не удалось скачать: ${message}`
+            );
           }
-          // 502/503 — компьютер отправителя закрыт снаружи. Сервер сам
-          // переключается на поток через комнату, поэтому подсказываем, что
-          // делать, если и он не помог.
-          const blocked = /50[23]|недоступ|не отвечает/i.test(message);
-          showToast(
-            blocked
-              ? "Отправитель недоступен: нажмите «Через сервер» на файле"
-              : `Не удалось скачать: ${message}`
-          );
         }
       } catch (error) {
+        stopProgress();
         setChatStatus("");
+        updateChatFileProgress(file, 0, startedSize, "error");
         showToast("Не удалось скачать файл");
       }
       return;
     }
-    if (await downloadWithProgress(file)) {
+    const outcome = await downloadWithProgress(file);
+    if (outcome === "cancelled") {
+      // Остановлено кнопкой: ссылку в новой вкладке не открываем.
+      return;
+    }
+    if (outcome === "failed") {
+      // Поток оборвался: карточка уже показала ошибку, браузер не открываем.
+      return;
+    }
+    if (outcome) {
       showToast(`Сохранено: ${file.name || "файл"}`);
       return;
     }
+    if (api) {
+      // Приложение: внешний браузер не подменяет карточку с прогрессом.
+      showToast("Не удалось скачать файл");
+      return;
+    }
+    showToast("Скачивание открыто в браузере");
     window.open(file.url, "_blank", "noopener");
   }
 
@@ -19364,8 +19735,154 @@
       }
     });
   }
+  // ------------------------ Окно партии (?mini=1) --------------------------- //
+  // Окно партии — тот же интерфейс, открытый с флагами ?mini=1&table=…&peer=…
+  // Комнату, звонок и остальные экраны оно не поднимает: сразу открывает стол
+  // и опрашивает его, а всё лишнее скрыто стилями (body.is-game-mini).
+  function gameMiniParams() {
+    let search = "";
+    try {
+      search = String(window.location.search || "");
+    } catch (err) {
+      search = "";
+    }
+    if (!search) {
+      return null;
+    }
+    let params = null;
+    try {
+      params = new URLSearchParams(search);
+    } catch (err) {
+      return null;
+    }
+    if (!params || params.get("mini") !== "1") {
+      return null;
+    }
+    return {
+      table: String(params.get("table") || "").trim(),
+      peer: String(params.get("peer") || "").trim(),
+      name: String(params.get("name") || "").trim(),
+    };
+  }
+
+  function gameMiniPollStop() {
+    if (state.gamesMiniPoll.timer) {
+      clearTimeout(state.gamesMiniPoll.timer);
+    }
+    state.gamesMiniPoll.timer = 0;
+    state.gamesMiniPoll.errors = 0;
+  }
+
+  function gameMiniPollStart() {
+    gameMiniPollStop();
+    if (!state.gameMiniTable) {
+      return;
+    }
+    state.gamesMiniPoll.timer = setTimeout(gameMiniPollTick, GAME_POLL_MS);
+  }
+
+  async function gameMiniPollTick() {
+    const id = state.gameMiniTable;
+    state.gamesMiniPoll.timer = 0;
+    if (!id) {
+      return;
+    }
+    let fresh = null;
+    try {
+      fresh = await gamesApi(
+        "/tables/" + encodeURIComponent(id) + "?peer=" + encodeURIComponent(gamesPeerId())
+      );
+    } catch (err) {
+      fresh = null;
+    }
+    if (state.gameMiniTable !== id) {
+      return;
+    }
+    if (fresh && fresh.id) {
+      state.gamesMiniPoll.errors = 0;
+      const sig = JSON.stringify(fresh);
+      if (sig !== state.gameMiniSig) {
+        state.gameMiniSig = sig;
+        state.gameTable = fresh;
+        renderGameTable();
+      }
+    } else {
+      state.gamesMiniPoll.errors += 1;
+      if (state.gamesMiniPoll.errors >= GAME_POLL_ERRORS) {
+        // Стол закрыли или игрока убрали из-за стола: снимок сбрасываем,
+        // заглушку покажет renderGameTable().
+        state.gameMiniSig = "";
+        state.gameTable = null;
+        renderGameTable();
+      }
+    }
+    if (state.gameMiniTable === id) {
+      state.gamesMiniPoll.timer = setTimeout(gameMiniPollTick, GAME_POLL_MS);
+    }
+  }
+
+  // Запуск страницы в окне партии: только стол и его опрос, без комнаты.
+  async function initGameMiniWindow(params) {
+    state.gameMiniWindow = true;
+    state.gameMiniTable = params.table;
+    state.shell = true;
+    state.guestView = false;
+    if (document.body) {
+      document.body.classList.add("is-game-mini", "is-native-shell");
+    }
+    if (ui.gamesScreen) {
+      ui.gamesScreen.classList.remove("is-minimized");
+      ui.gamesScreen.classList.add("is-open");
+      ui.gamesScreen.setAttribute("aria-hidden", "false");
+    }
+    if (params.peer) {
+      // Идентификатор игрока тот же, что в главном окне: стол узнаёт своего.
+      state.peerId = params.peer;
+    }
+    if (params.name) {
+      state.name = params.name;
+    }
+    try {
+      applyLang(readLangChoice(), { silent: true });
+    } catch (err) {
+      /* словарь недоступен — интерфейс останется на русском */
+    }
+    setupGames();
+    // Каталог игр нужен для названий («Дурак», «Шахматы»), а сам стол берём
+    // отдельным запросом: openGameTable() поднял бы второй опрос.
+    try {
+      await refreshGames();
+    } catch (err) {
+      /* каталог недоступен — стол всё равно попробуем открыть */
+    }
+    if (!state.gameMiniTable) {
+      renderGameTable();
+      return;
+    }
+    try {
+      const table = await gamesApi(
+        "/tables/" + encodeURIComponent(state.gameMiniTable) + "?peer=" + encodeURIComponent(gamesPeerId())
+      );
+      if (table && table.id) {
+        state.gameTable = table;
+        state.gameMiniSig = JSON.stringify(table);
+      }
+    } catch (err) {
+      state.gameTable = null;
+      state.gameMiniSig = "";
+    }
+    renderGameTable();
+    gameMiniPollStart();
+  }
+
   // -------------------------------- Старт ----------------------------------- //
   async function init() {
+    // Окно партии (?mini=1): только игровой стол, без комнаты и звонка.
+    const miniParams = gameMiniParams();
+    if (miniParams) {
+      await initGameMiniWindow(miniParams);
+      return;
+    }
     // Окружение определяем до чтения настроек: гость в браузере берёт только свои.
     const guest = applyEnvironment();
     if (guest) {
@@ -20269,6 +20786,123 @@
     }
   }
 
+  // --------------------- Партия в отдельном окне ---------------------------- //
+  // На компьютере кнопка «В окно» открывает партию в отдельном компактном
+  // окне поверх всех окон (pywebview создаёт второе окно на этот же адрес с
+  // флагами ?mini=1&table=…): ходы видны, пока игрок занят другими делами.
+  // На смартфоне и в браузере отдельного окна нет — там та же кнопка, как и
+  // раньше, сворачивает зал в карточку мини-окна на странице.
+  function gamesMiniApi() {
+    const api = desktopApi();
+    if (api && typeof api.open_game_mini === "function") {
+      return api;
+    }
+    return null;
+  }
+
+  function gamesMiniNativeAvailable() {
+    return Boolean(gamesMiniApi());
+  }
+
+  // Подпись кнопки в шапке зала: на компьютере она открывает окно, поэтому
+  // подпись честно говорит, что получит игрок.
+  function gamesMinButtonLabel() {
+    if (!ui.gamesMinBtn) {
+      return;
+    }
+    const label = ui.gamesMinBtn.querySelector(".games-min-label");
+    if (gamesMiniNativeAvailable()) {
+      setText(label, "В окно");
+      ui.gamesMinBtn.setAttribute("title", "Открыть партию в отдельном окне поверх всех окон");
+      ui.gamesMinBtn.setAttribute("aria-label", "Открыть партию в отдельном окне поверх всех окон");
+    } else {
+      setText(label, "Свернуть");
+      ui.gamesMinBtn.setAttribute("title", "Свернуть игру в мини-окно");
+      ui.gamesMinBtn.setAttribute("aria-label", "Свернуть игру в мини-окно");
+    }
+  }
+
+  function openGameMiniWindow() {
+    const api = gamesMiniApi();
+    const table = state.gameTable;
+    if (!api || !table || !table.id) {
+      return false;
+    }
+    const tableId = String(table.id);
+    state.gamesMiniNative = tableId;
+    Promise.resolve(
+      api.open_game_mini(tableId, String(table.title || ""), gamesPeerId(), gamesPlayerName())
+    )
+      .then((opened) => {
+        if (!opened) {
+          // Окно не открылось — зал сворачивается в карточку, как на телефоне.
+          state.gamesMiniNative = "";
+          minimizeGames();
+          return;
+        }
+        showToast("Партия открыта в отдельном окне");
+      })
+      .catch(() => {
+        state.gamesMiniNative = "";
+        minimizeGames();
+      });
+    return true;
+  }
+
+  function onGamesMinClick() {
+    gamesMinButtonLabel();
+    if (gamesMiniNativeAvailable() && state.gameTable && state.gameTable.id) {
+      openGameMiniWindow();
+      return;
+    }
+    minimizeGames();
+  }
+
+  // Окно партии больше не нужно: игрок вышел из-за стола, стол закрыт или
+  // игрок вернулся в зал.
+  function closeGameMiniWindow(tableId) {
+    const api = gamesMiniApi();
+    const id = String(tableId || "");
+    if (!api || !id || typeof api.close_game_mini !== "function") {
+      return;
+    }
+    if (state.gamesMiniNative === id) {
+      state.gamesMiniNative = "";
+    }
+    Promise.resolve(api.close_game_mini(id)).catch(() => null);
+  }
+
+  // Окно партии могли закрыть крестиком: сверяем список открытых окон, когда
+  // главное окно снова получает фокус. Иначе звуки партии в главном окне так
+  // и остались бы выключенными («их играет отдельное окно»).
+  function gamesMiniSync() {
+    const api = gamesMiniApi();
+    if (!api || typeof api.mini_windows !== "function") {
+      return;
+    }
+    Promise.resolve(api.mini_windows())
+      .then((list) => {
+        const open = Array.isArray(list) ? list.map((item) => String(item)) : [];
+        if (state.gamesMiniNative && open.indexOf(state.gamesMiniNative) < 0) {
+          state.gamesMiniNative = "";
+        }
+      })
+      .catch(() => null);
+  }
+
+  // «В зал» в окне партии: окно закрывается, главное окно поднимается наверх.
+  function gameMiniToMain() {
+    const api = gamesMiniApi();
+    const id = state.gameMiniTable || (state.gameTable && state.gameTable.id) || "";
+    if (api && typeof api.mini_to_main === "function" && id) {
+      Promise.resolve(api.mini_to_main(String(id))).catch(() => null);
+      return;
+    }
+    if (state.gameMiniWindow) {
+      window.close();
+    }
+  }
+
   function openGames() {
     if (state.cinemaOpen) {
       closeCinema();
@@ -20283,6 +20917,8 @@
     if (ui.gamesToggleBtn) {
       ui.gamesToggleBtn.classList.add("is-active");
     }
+    gamesMinButtonLabel();
+    gamesMiniSync();
     refreshGames();
     // Чат сворачивается только в комнате: из главного меню сворачивать нечего.
     if (state.inCall) {
@@ -20796,6 +21432,8 @@
     const table = message.table || null;
     if (!table) {
       if (state.gameTable && (!message.tableId || state.gameTable.id === message.tableId)) {
+        // Стол закрыли на сервере: окно партии тоже закрываем.
+        closeGameMiniWindow(message.tableId || state.gameTable.id);
         state.gameTable = null;
         renderGameTable();
       }
@@ -21150,6 +21788,9 @@
   function renderGameTable() {
     const table = state.gameTable;
     if (ui.gamesMinBtn) {
+      // Мост pywebview появляется после загрузки страницы, поэтому подпись
+      // кнопки обновляем здесь же: при первом отрисованном столе он уже есть.
+      gamesMinButtonLabel();
       ui.gamesMinBtn.disabled = !table;
     }
     if (ui.gamesPlaceholder) {
@@ -21163,6 +21804,15 @@
       ui.gamesWindow.classList.toggle("has-table", Boolean(table));
     }
     if (!table) {
+      // Окно партии без стола: вместо пустого тёмного окна — короткая подсказка.
+      if (state.gameMiniWindow && ui.gamesPlaceholder) {
+        setText(ui.gamesPlaceholder, "Стол закрыт — закройте окно");
+      }
+      // Стол закрыли или он стал недоступен: если зал был свёрнут в мини-окно,
+      // возвращаем его на экран — иначе не осталось бы ни зала, ни мини-окна.
+      if (state.gamesMinimized) {
+        expandGames();
+      }
       if (ui.gamesArena) {
         ui.gamesArena.classList.remove("is-cardgame");
       }
@@ -21272,6 +21922,10 @@
       buttons.push('<button class="btn ghost tiny" type="button" data-act="delete">Закрыть стол</button>');
     }
     buttons.push('<button class="btn ghost tiny" type="button" data-act="close-table">К списку</button>');
+    if (state.gameMiniWindow) {
+      // Окно партии поверх всех окон: «В зал» возвращает к главному окну.
+      buttons.push('<button class="btn primary tiny" type="button" data-act="mini-to-main">В зал</button>');
+    }
     if (state.gameBusy) {
       buttons.push('<span class="games-busy">…</span>');
     }
@@ -23790,6 +24444,10 @@
     if (!data) {
       return;
     }
+    if (act === "leave" || act === "delete" || data.closed) {
+      // Игрок вышел из-за стола или стол закрыт: окно партии больше не нужно.
+      closeGameMiniWindow(table.id);
+    }
     if (data.closed) {
       state.gameTable = null;
       if (state.gameDetached === table.id) {
@@ -23961,6 +24619,8 @@
     const view = gameStateOf(state.gameTable);
     if (act === "rules") {
       showGameRules();
+    } else if (act === "mini-to-main") {
+      gameMiniToMain();
     } else if (act === "create-table") {
       createGameTable(false);
     } else if (act === "quick-table") {
@@ -24157,6 +24817,25 @@
     }
     if (ui.gamesRefreshBtn) {
       ui.gamesRefreshBtn.addEventListener("click", refreshGames);
+    }
+    // «В окно» в шапке зала открывает партию в отдельном окне поверх всех окон
+    // (на смартфоне и в браузере — сворачивает зал в карточку мини-окна), а
+    // кнопка «Развернуть» в карточке возвращает зал обратно.
+    if (ui.gamesMinBtn) {
+      ui.gamesMinBtn.addEventListener("click", onGamesMinClick);
+    }
+    gamesMinButtonLabel();
+    window.addEventListener("focus", gamesMiniSync);
+    if (ui.gameMiniExpand) {
+      ui.gameMiniExpand.addEventListener("click", expandGames);
+    }
+    if (ui.gameMini) {
+      ui.gameMini.addEventListener("click", (event) => {
+        if (event.target.closest("#game-mini-expand")) {
+          return;
+        }
+        expandGames();
+      });
     }
     if (ui.gamesScreen) {
       ui.gamesScreen.addEventListener("click", onGamesClick);

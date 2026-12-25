@@ -60,7 +60,7 @@ import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.3"
+APP_VERSION = "4.5.4"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -164,6 +164,19 @@ SW_RESTORE = 9
 # Минимальный комфортный размер окна: при меньшей ширине карточки главного меню
 # превращались в узкие столбики, а содержимое вылезало за границы карточек.
 WINDOW_MIN_SIZE = (540, 620)
+# Плавающее окно настольной партии: компактное окно поверх всех окон, чтобы
+# ходить в игру и параллельно заниматься другими делами. Минимальный размер —
+# тот, при котором доска ещё помещается целиком.
+MINI_WINDOW_SIZE = (430, 620)
+MINI_WINDOW_MIN_SIZE = (340, 460)
+# Отступ окна партии от правого нижнего угла экрана.
+MINI_WINDOW_MARGIN = 24
+# Заголовок окна партии. Слова APP_NAME в нём нет намеренно: по заголовку
+# activate_existing_window() ищет главное окно программы.
+MINI_WINDOW_TITLE = "Окно партии"
+# Номер стола с сервера — короткий hex (uuid4().hex[:8]); всё остальное в
+# адресе окна отвергаем, чтобы ?table= нельзя было подменить чем угодно.
+MINI_TABLE_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 # Запасной профиль WebView2 в %TEMP% (с привязкой к PID). Создаётся только если
 # основной профиль занят или недоступен для записи, и удаляется при закрытии.
 WEBVIEW_PROFILE_TMP_PREFIX = "garnyds-webview-"
@@ -8835,6 +8848,10 @@ def _first_path(value: Any) -> str:
 DROP_PATHS_TTL = 3.0
 
 
+class DownloadCancelled(Exception):
+    """Пользователь нажал «Отменить» в карточке файла: скачивание прервано."""
+
+
 class DesktopApi:
     """JS-мост окна: системный диалог выбора файла и скачивание по ссылке."""
 
@@ -8852,19 +8869,40 @@ class DesktopApi:
         self._dropped_paths: List[str] = []
         self._dropped_at: float = 0.0
         self._drop_lock = threading.Lock()
+        # Плавающие окна настольных партий: номер стола -> окно pywebview.
+        # Главное окно и адрес локального сервера нужны, чтобы открыть второе
+        # окно на ту же страницу с флагами ?mini=1&table=….
+        self._mini: Dict[str, Any] = {}
+        self._mini_lock = threading.Lock()
+        # Создание окна — долгая операция (WebView2), её не держим под общим
+        # замком списка окон.
+        self._mini_create_lock = threading.Lock()
+        # Идущие скачивания файлов из чата: токен из JS -> событие отмены и
+        # HTTP-ответ. Кнопка «Отменить» в карточке файла вызывает
+        # cancel_download(token): чтение потока прерывается, .part удаляется.
+        self._downloads: Dict[str, Dict[str, Any]] = {}
+        self._download_lock = threading.Lock()
+        self._main_window: Optional[Any] = None
+        self._base_url = ""
 
     def _fullscreen_window(self) -> Optional[Any]:
-        """Активное окно pywebview (или первое, если фокуса ещё нет)."""
+        """Главное окно pywebview (или активное, если это не окно партии).
+
+        Плавающие окна партий (``on_top``) из полноэкранного режима исключены:
+        иначе разворот кинозала в главном окне переключал бы маленькое окно.
+        """
         import webview
 
+        with self._mini_lock:
+            mini = list(self._mini.values())
         try:
             active = webview.active_window()
         except Exception as exc:  # noqa: BLE001
             log(f"fullscreen: активное окно недоступно ({exc})")
             active = None
-        if active is not None:
+        if active is not None and active not in mini:
             return active
-        windows = list(getattr(webview, "windows", []) or [])
+        windows = [item for item in (getattr(webview, "windows", []) or []) if item not in mini]
         return windows[0] if windows else None
 
     def _native_fullscreen(self, window: Optional[Any]) -> Optional[bool]:
@@ -9056,7 +9094,98 @@ class DesktopApi:
             "ignore": [str(item) for item in (config.get("perf_ignore") or [])],
         }
 
-    def download_file(self, url: str, name: str = "") -> Dict[str, Any]:
+    def _download_begin(self, token: str) -> Tuple[str, threading.Event]:
+        """Регистрирует скачивание и отдаёт ключ и событие его отмены."""
+        event = threading.Event()
+        base = str(token or "").strip() or "download"
+        key = base
+        with self._download_lock:
+            # Повторный клик по тому же файлу не затирает прошлую запись:
+            # иначе отмена закрыла бы чужой поток, а старый потерялся бы.
+            if key in self._downloads:
+                key = base + "#" + uuid.uuid4().hex[:8]
+            self._downloads[key] = {
+                "base": base,
+                "cancel": event,
+                "response": None,
+                "done": 0,
+                "total": 0,
+            }
+        return key, event
+
+    def _download_attach(self, key: str, response: Any) -> None:
+        """Запоминает ответ: отмена закроет его из другого потока."""
+        length = 0
+        try:
+            headers = getattr(response, "headers", None)
+            if headers is not None:
+                length = int(headers.get("Content-Length") or 0)
+        except Exception:  # noqa: BLE001
+            length = 0
+        with self._download_lock:
+            item = self._downloads.get(key)
+            if item is not None:
+                item["response"] = response
+                item["total"] = max(0, length)
+
+    def _download_set_done(self, key: str, done: int) -> None:
+        """Запоминает, сколько байт уже записано (для полосы в карточке)."""
+        with self._download_lock:
+            item = self._downloads.get(key)
+            if item is not None:
+                item["done"] = max(0, int(done or 0))
+
+    def download_progress(self, token: str = "") -> Dict[str, Any]:
+        """Сколько байт скачано: опрашивается из карточки файла во время загрузки.
+
+        Вызывается из JS через ``window.pywebview.api.download_progress(token)``:
+        сам pywebview о ходе работы другого метода не сообщает.
+        """
+        wanted = str(token or "").strip()
+        with self._download_lock:
+            for key, item in self._downloads.items():
+                if wanted and key != wanted and item.get("base") != wanted:
+                    continue
+                event = item.get("cancel")
+                return {
+                    "active": True,
+                    "done": int(item.get("done") or 0),
+                    "total": int(item.get("total") or 0),
+                    "cancelled": bool(event is not None and event.is_set()),
+                }
+        return {"active": False, "done": 0, "total": 0, "cancelled": False}
+
+    def _download_end(self, key: str) -> None:
+        """Убирает скачивание из реестра (файл сохранён, отменён или сорвался)."""
+        with self._download_lock:
+            self._downloads.pop(key, None)
+
+    def cancel_download(self, token: str = "") -> bool:
+        """Прерывает скачивание файла из чата (кнопка «Отменить» в карточке)."""
+        wanted = str(token or "").strip()
+        with self._download_lock:
+            items = [
+                dict(item)
+                for key, item in self._downloads.items()
+                if not wanted or key == wanted or item.get("base") == wanted
+            ]
+        if not items:
+            return False
+        for item in items:
+            event = item.get("cancel")
+            if event is not None:
+                event.set()
+            response = item.get("response")
+            if response is not None:
+                # Закрытие ответа из другого потока разблокирует read().
+                try:
+                    response.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        log(f"cancel_download: {wanted or 'все'} -> отмена ({len(items)})")
+        return True
+
+    def download_file(self, url: str, name: str = "", token: str = "") -> Dict[str, Any]:
         """Скачивает файл от отправителя потоком и сохраняет по выбору пользователя."""
         target_url = str(url or "").strip()
         if not target_url.startswith(("http://", "https://")):
@@ -9088,23 +9217,43 @@ class DesktopApi:
             return {"ok": False, "cancelled": True}
         partial = destination.with_name(destination.name + ".part")
         total = 0
+        key, cancel = self._download_begin(token)
         try:
             with open_peer_url(target_url, timeout=60) as response:
+                self._download_attach(key, response)
                 with open(partial, "wb") as handle:
                     while True:
+                        if cancel.is_set():
+                            raise DownloadCancelled()
                         chunk = response.read(262144)
                         if not chunk:
                             break
                         handle.write(chunk)
                         total += len(chunk)
+                        self._download_set_done(key, total)
+            if cancel.is_set():
+                raise DownloadCancelled()
             partial.replace(destination)
+        except DownloadCancelled:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            log(f"download_file: {target_url} -> остановлено пользователем")
+            return {"ok": False, "cancelled": True, "stopped": True}
         except Exception as exc:  # noqa: BLE001
             try:
                 partial.unlink(missing_ok=True)
             except OSError:
                 pass
+            if cancel.is_set():
+                # Отмена закрыла ответ: read() упал не из-за сети.
+                log(f"download_file: {target_url} -> остановлено пользователем")
+                return {"ok": False, "cancelled": True, "stopped": True}
             log(f"download_file: {target_url} -> ошибка ({exc})")
             return {"ok": False, "error": str(exc)}
+        finally:
+            self._download_end(key)
         log(f"download_file: сохранено {destination} ({human_size(total)})")
         return {"ok": True, "path": str(destination), "size": total}
 
@@ -9144,6 +9293,185 @@ class DesktopApi:
             return None
         chosen = _first_path(result)
         return Path(chosen) if chosen else None
+
+    # --------------------- Плавающее окно настольной партии ------------------ #
+    # Кнопка «В окно» в игровом зале открывает партию в отдельном компактном
+    # окне поверх всех окон: можно ходить и параллельно заниматься другими
+    # делами. Окно показывает тот же интерфейс с флагами ?mini=1&table=…,
+    # поэтому правила, ходы, звуки и таймеры работают так же, как в главном.
+
+    def _bind_window(self, window: Any, url: str) -> None:
+        """Запоминает главное окно и адрес локального сервера (вызывает main)."""
+        with self._mini_lock:
+            self._main_window = window
+            self._base_url = str(url or "").rstrip("/")
+
+    def _mini_window(self, table_id: str) -> Optional[Any]:
+        """Окно партии для стола ``table_id`` (или ``None``)."""
+        with self._mini_lock:
+            return self._mini.get(table_id)
+
+    def _mini_geometry(self) -> Tuple[Optional[int], Optional[int]]:
+        """Координаты окна партии: правый нижний угол основного экрана."""
+        import webview
+
+        width, height = MINI_WINDOW_SIZE
+        try:
+            screens = list(webview.screens or [])
+        except Exception as exc:  # noqa: BLE001
+            log(f"Мини-окно: экраны недоступны ({exc})")
+            screens = []
+        if not screens:
+            return None, None
+        screen = screens[0]
+        left = int(screen.x)
+        top = int(screen.y)
+        x = left + int(screen.width) - width - MINI_WINDOW_MARGIN
+        y = top + int(screen.height) - height - MINI_WINDOW_MARGIN * 2
+        return max(left, x), max(top, y)
+
+    def _close_mini(self, table_id: str, window: Any) -> bool:
+        """Закрывает окно партии и убирает его из списка открытых."""
+        try:
+            window.destroy()
+        except Exception as exc:  # noqa: BLE001
+            log(f"Мини-окно {table_id}: не закрылось ({exc})")
+            with self._mini_lock:
+                self._mini.pop(table_id, None)
+            return False
+        with self._mini_lock:
+            self._mini.pop(table_id, None)
+        return True
+
+    def open_game_mini(
+        self, table_id: str, title: str = "", peer_id: str = "", name: str = ""
+    ) -> bool:
+        """Открывает партию в отдельном компактном окне поверх всех окон.
+
+        Вызывается из JS через ``window.pywebview.api.open_game_mini(...)``.
+        Если окно этого стола уже открыто — поднимаем его, второе не создаём.
+        Возвращает ``True``, когда окно партии есть на экране.
+        """
+        import webview
+
+        ident = str(table_id or "").strip()
+        if not MINI_TABLE_RE.match(ident):
+            log(f"open_game_mini: недопустимый номер стола {ident!r}")
+            return False
+        existing = self._mini_window(ident)
+        if existing is not None:
+            try:
+                existing.restore()
+                existing.show()
+            except Exception as exc:  # noqa: BLE001
+                log(f"open_game_mini: окно не поднято ({exc})")
+            return True
+        with self._mini_lock:
+            base = self._base_url
+        if not base:
+            log("open_game_mini: адрес локального сервера ещё не известен")
+            return False
+        label = str(title or "").strip()
+        window_title = (MINI_WINDOW_TITLE + " · " + label) if label else MINI_WINDOW_TITLE
+        query = urlencode(
+            {
+                "mini": "1",
+                "table": ident,
+                "peer": str(peer_id or "").strip(),
+                "name": str(name or "").strip(),
+            }
+        )
+        width, height = MINI_WINDOW_SIZE
+        x, y = self._mini_geometry()
+        try:
+            with self._mini_create_lock:
+                window = webview.create_window(
+                    window_title[:64],
+                    url=f"{base}/?{query}",
+                    width=width,
+                    height=height,
+                    x=x,
+                    y=y,
+                    min_size=MINI_WINDOW_MIN_SIZE,
+                    resizable=True,
+                    # Окно партии остаётся поверх остальных окон: играть можно,
+                    # параллельно работая в других программах.
+                    on_top=True,
+                    background_color="#1e1f22",
+                    text_select=True,
+                    easy_drag=False,
+                    confirm_close=False,
+                    js_api=self,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log(f"open_game_mini: окно не создано ({exc})")
+            return False
+        if window is None:
+            log("open_game_mini: создание окна отменено")
+            return False
+
+        def on_closed() -> None:
+            with self._mini_lock:
+                if self._mini.get(ident) is window:
+                    self._mini.pop(ident, None)
+            log(f"Мини-окно партии закрыто: {ident}")
+
+        try:
+            window.events.closed += on_closed
+        except Exception as exc:  # noqa: BLE001
+            log(f"open_game_mini: подписка на закрытие не удалась ({exc})")
+        with self._mini_lock:
+            self._mini[ident] = window
+        log(f"Мини-окно партии открыто: {ident} ({window_title})")
+        return True
+
+    def mini_windows(self) -> List[str]:
+        """Номера столов, открытых в отдельных окнах (список для JS)."""
+        with self._mini_lock:
+            return list(self._mini.keys())
+
+    def close_game_mini(self, table_id: str) -> bool:
+        """Закрывает окно партии: стол закрыт, игрок вышел или ушёл в зал."""
+        ident = str(table_id or "").strip()
+        if not ident:
+            return False
+        window = self._mini_window(ident)
+        if window is None:
+            return False
+        closed = self._close_mini(ident, window)
+        if closed:
+            log(f"Мини-окно партии закрыто по запросу: {ident}")
+        return closed
+
+    def close_all_mini(self) -> int:
+        """Закрывает все окна партий (выход из программы, обновление)."""
+        with self._mini_lock:
+            items = list(self._mini.items())
+        closed = 0
+        for ident, window in items:
+            if self._close_mini(ident, window):
+                closed += 1
+        if closed:
+            log(f"Мини-окна партии закрыты: {closed}")
+        return closed
+
+    def mini_to_main(self, table_id: str) -> bool:
+        """Закрывает окно партии и поднимает главное окно на передний план."""
+        self.close_game_mini(table_id)
+        raised = False
+        try:
+            raised = activate_existing_window()
+        except Exception as exc:  # noqa: BLE001
+            log(f"mini_to_main: главное окно не поднято ({exc})")
+        if not raised:
+            with self._mini_lock:
+                main = self._main_window
+            if main is not None:
+                try:
+                    main.show()
+                except Exception as exc:  # noqa: BLE001
+                    log(f"mini_to_main: главное окно не показано ({exc})")
+        return True
 
 
 # --------------------------------------------------------------------------- #
@@ -9513,6 +9841,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         confirm_close=False,
         js_api=api,
     )
+    # Окно партии открывается вторым окном на тот же адрес: запоминаем главное
+    # окно и адрес локального сервера.
+    api._bind_window(window, url)
 
     def on_dom_drop(event: Dict[str, Any]) -> None:
         """Нативный drop pywebview: реальные пути файлов с диска (WebView2)."""
@@ -9571,6 +9902,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     def on_window_closed() -> None:
         """Крестик окна pywebview: останавливаем сервер, UPnP и виртуальную LAN."""
         log("Окно pywebview закрыто — останавливаю сервер, UPnP и виртуальную LAN")
+        # Окна партий поверх всех окон держат GUI-цикл живым: закрываем их
+        # вместе с главным окном, иначе программа не завершится.
+        try:
+            api.close_all_mini()
+        except Exception as exc:  # noqa: BLE001
+            log(f"Мини-окна партии не закрыты: {exc}")
         try:
             server.should_exit = True  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001
@@ -9590,6 +9927,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     # из фонового потока updater уже после запуска установщика.
     def close_for_update() -> None:
         log("Обновление: закрываю окно, сервер и UPnP для установки новой версии")
+        try:
+            api.close_all_mini()
+        except Exception as exc:  # noqa: BLE001
+            log(f"Обновление: мини-окна партии не закрыты: {exc}")
         try:
             server.should_exit = True  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001
