@@ -238,8 +238,8 @@ GarnyDS, заменяет файлы и возвращает программу 
 Посмотреть мастер, не устанавливая программу и не подтверждая UAC:
 
 ```powershell
-& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.5.2 /DLowPriv tools\installer.iss
-# dist\GarnyDS-4.5.2-setup-preview.exe
+& "$env:LOCALAPPDATA\GarnyDS-Build\inno\ISCC.exe" /DAppVersion=4.5.3 /DLowPriv tools\installer.iss
+# dist\GarnyDS-4.5.3-setup-preview.exe
 ```
 
 Иконка окна, `.exe` и favicon собираются из `app\bear_*.png` скриптом
@@ -255,11 +255,11 @@ GarnyDS, заменяет файлы и возвращает программу 
 # один раз: JDK 17, Android SDK (platform 35), Gradle 8.11.1
 powershell -ExecutionPolicy Bypass -File tools\android_setup.ps1
 
-# сборка: dist\GarnyDS-4.5.2-android.apk
+# сборка: dist\GarnyDS-4.5.3-android.apk
 powershell -ExecutionPolicy Bypass -File tools\build_android.ps1
 ```
 
-Установка на телефон: `adb install -r "dist\GarnyDS-4.5.2-android.apk"` или
+Установка на телефон: `adb install -r "dist\GarnyDS-4.5.3-android.apk"` или
 перенос файла вручную. На смартфоне интерфейс открывается в мобильной
 раскладке: остаются комнаты, игры (в том числе «Игры без комнаты»), чат,
 передача файлов из памяти телефона и ссылка на видео в кинозале. Виртуальная

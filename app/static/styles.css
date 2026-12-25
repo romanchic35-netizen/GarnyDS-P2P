@@ -12292,6 +12292,158 @@ html.perf-throttle .cinema-panel {
   }
 }
 
+/* ------------------- Игровой зал: мини-окно и анимации -------------------- */
+.games-min-btn {
+  gap: 6px;
+}
+
+.games-min-btn .icon {
+  width: 15px;
+  height: 15px;
+  color: inherit;
+}
+
+.games-min-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.games-screen.is-minimized {
+  display: none;
+}
+
+.game-mini {
+  position: fixed;
+  right: 16px;
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  z-index: 76;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(300px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+}
+
+.game-mini[hidden] {
+  display: none;
+}
+
+.game-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.game-mini-head .icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--text-dim);
+}
+
+.game-mini-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.game-mini-table {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.game-mini-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.game-mini.is-your-turn .game-mini-status {
+  color: var(--ok-text);
+  font-weight: 600;
+}
+
+.game-mini-expand {
+  gap: 6px;
+  align-self: flex-start;
+}
+
+.game-mini-expand .icon {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+}
+
+@media (max-width: 768px) {
+  .games-min-btn .games-min-label {
+    display: none;
+  }
+
+  .game-mini {
+    right: 8px;
+    left: 8px;
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+  }
+}
+
+/* Появление новых фишек и карт: короткий «поп» без влияния на раскладку. */
+.game-pop {
+  animation: game-pop 220ms cubic-bezier(0.22, 0.9, 0.3, 1.25) both;
+}
+
+@keyframes game-pop {
+  from {
+    transform: scale(0.78);
+    opacity: 0.25;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* Подсветка последнего хода: шашки, нарды, шахматы. */
+.checkers-cell.is-last-from,
+.bg-point.is-last-from,
+.chess-cell.is-last-from {
+  box-shadow: inset 0 0 0 2px rgba(var(--accent-rgb), 0.35);
+}
+
+.checkers-cell.is-last-to,
+.bg-point.is-last-to,
+.chess-cell.is-last-to {
+  box-shadow: inset 0 0 0 3px rgba(var(--accent-rgb), 0.8);
+}
+
+.checkers-piece {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Призрак шашки, летящей из старого пункта в новый (нарды). */
+.game-ghost {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+}
+
+.game-ghost.is-dark {
+  background: radial-gradient(circle at 35% 30%, #4d5159, #14161a);
+}
+
 /* --------------- Сниженное движение: уважаем системную настройку ---------- */
 /* Пользователи с чувствительностью к движению видят интерфейс без анимаций
    и переходов; свечение статусных точек остаётся статичным. */

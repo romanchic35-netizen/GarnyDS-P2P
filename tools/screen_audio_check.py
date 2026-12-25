@@ -4,14 +4,19 @@
 источника не подавлен флагом ``--use-fake-ui-for-media-stream``, разрешения
 выдаются через ``PermissionRequested``) и порядок constraints в app.js
 (``systemAudio: "include"`` идёт до legacy-формы). Затем в headless Edge
-хост и гость соединяются, хост включает демонстрацию экрана:
+хост и гость соединяются (камеру включаем явно: без видеотрека mesh не
+считается установленным), хост включает демонстрацию экрана:
 
   * ``screenAudioReport()`` показывает захваченный источник и дорожку звука;
   * битрейт видео-сендера растёт, у гостя растёт inbound-rtp.bytesReceived;
   * количество ``<audio data-role="peer-audio-track">`` совпадает с числом
     входящих аудиотреков;
   * ``measureScreenAudioLevel()`` даёт ненулевой RMS на синтетическом тоне и
-    около нуля на тишине — детектор «звук не передаётся» работает.
+    около нуля на тишине — детектор «звук не передаётся» работает;
+  * очиститель звука (``garnyds-screen-mix``) в ``OfflineAudioContext``:
+    «голос» громче 0.8 с задержкой 40 мс вычитается из захваченного звука не
+    меньше чем на 20 дБ, музыка 1500 Гц остаётся целой, а без голоса в захвате
+    звук проходит без изменений.
 
 Системный звук в headless-режиме зависит от устройства вывода, поэтому его
 наличие фиксируется как INFO: провалом считается только отсутствие дорожки
@@ -36,6 +41,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import main as app_main  # noqa: E402
 from e2e_call import (  # noqa: E402
+    CAM_ON_JS,
     Page,
     debugger_url,
     find_edge,
@@ -108,6 +114,34 @@ def static_checks() -> None:
         "app.js: отчёт доступен из window.GarnyDS",
         "screenAudioReport," in js_text and "measureScreenAudioLevel," in js_text,
     )
+    report(
+        "app.js: локальное воспроизведение захваченного звука не подавляется",
+        "suppressLocalAudioPlayback" not in js_text
+        or "suppressLocalAudioPlayback: true" not in js_text,
+    )
+    report(
+        "app.js: очиститель звука экрана подключён к отправке",
+        "function startScreenAudioCleaner(" in js_text
+        and "function stopScreenAudioCleaner(" in js_text
+        and "function screenCleanerSyncRefs(" in js_text
+        and "SCREEN_CLEAN_WORKLET_URL" in js_text
+        and "state.screenAudioSendTrack = cleaned || systemAudio" in js_text,
+    )
+    report(
+        "app.js: очиститель выключен в stopScreenShare и endCall",
+        js_text.count("stopScreenAudioCleaner();") >= 3,
+    )
+    report(
+        "app.js: отчёт показывает состояние очистителя",
+        "cleaner: {" in js_text and "startScreenAudioCleaner," in js_text,
+    )
+    worklet = ROOT / "app" / "static" / "screen-audio-worklet.js"
+    worklet_src = worklet.read_text(encoding="utf-8") if worklet.is_file() else ""
+    report(
+        "screen-audio-worklet.js: процессор garnyds-screen-mix зарегистрирован",
+        'registerProcessor("garnyds-screen-mix"' in worklet_src
+        and 'SCREEN_CLEAN_WORKLET_NAME = "garnyds-screen-mix"' in js_text,
+    )
 
 
 SCREEN_START_JS = """(async () => {
@@ -174,6 +208,133 @@ TONE_JS = """(async () => {
 })()"""
 
 
+# Синтетическая проверка вычитателя голосов. OfflineAudioContext рендерит звук
+# быстрее реального времени, поэтому сценарий детерминирован:
+#   * «речь» — широкополосный шум с паузами, «музыка» — тон 1500 Гц;
+#   * в захваченном звуке голос задержан на 40 мс и тише в 0.8 раза — как после
+#     пути «голос → динамик → loopback»;
+#   * на вход 1 приходит сам голос без задержки.
+# Ждём подавления голоса не меньше 20 дБ при сохранении музыки и полной
+# прозрачности, когда голоса в захваченном звуке нет (демонстрация вкладки).
+CLEANER_JS = """(async () => {
+  const SR = 48000;
+  const SECONDS = 4;
+  const N = SR * SECONDS;
+  const DELAY = 1920;
+  let seed = 20240607;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x3fffffff - 1;
+  };
+  const voice = new Float32Array(N);
+  const music = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    const t = i / SR;
+    music[i] = 0.25 * Math.sin(2 * Math.PI * 1500 * t);
+    const gate = (t * 2.5) % 1 < 0.75 ? 1 : 0.1;
+    voice[i] = gate * 0.4 * rnd();
+  }
+  const withVoice = new Float32Array(N);
+  const musicOnly = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    withVoice[i] = music[i] + (i >= DELAY ? 0.8 * voice[i - DELAY] : 0);
+    musicOnly[i] = music[i];
+  }
+
+  async function render(loop) {
+    const ctx = new OfflineAudioContext(2, N, SR);
+    await ctx.audioWorklet.addModule('/static/screen-audio-worklet.js');
+    const refBuf = ctx.createBuffer(1, N, SR);
+    refBuf.copyToChannel(voice, 0);
+    const loopBuf = ctx.createBuffer(2, N, SR);
+    loopBuf.copyToChannel(loop, 0);
+    loopBuf.copyToChannel(loop, 1);
+    const refSrc = ctx.createBufferSource();
+    refSrc.buffer = refBuf;
+    const loopSrc = ctx.createBufferSource();
+    loopSrc.buffer = loopBuf;
+    const node = new AudioWorkletNode(ctx, 'garnyds-screen-mix', {
+      numberOfInputs: 2,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
+    });
+    loopSrc.connect(node, 0, 0);
+    refSrc.connect(node, 0, 1);
+    node.connect(ctx.destination);
+    loopSrc.start(0);
+    refSrc.start(0);
+    const buffer = await ctx.startRendering();
+    return buffer.getChannelData(0);
+  }
+
+  function rms(data, from) {
+    let sum = 0;
+    for (let i = from; i < N; i += 1) {
+      sum += data[i] * data[i];
+    }
+    return Math.sqrt(sum / (N - from));
+  }
+
+  function tonePower(data, from, freq) {
+    let re = 0;
+    let im = 0;
+    for (let i = from; i < N; i += 1) {
+      const ph = (2 * Math.PI * freq * i) / SR;
+      re += data[i] * Math.cos(ph);
+      im += data[i] * Math.sin(ph);
+    }
+    const len = N - from;
+    return (2 * (re * re + im * im)) / (len * len);
+  }
+
+  // Остаток голоса: максимальная энергия его проекции на выход при сдвигах
+  // вокруг настоящей задержки (фильтр может уточнить её на пару сэмплов).
+  function voiceLeak(out, from) {
+    let best = 0;
+    for (let shift = -8; shift <= 8; shift += 1) {
+      const d = DELAY + shift;
+      let num = 0;
+      let den = 0;
+      for (let i = from; i < N; i += 1) {
+        const v = i >= d ? voice[i - d] : 0;
+        num += out[i] * v;
+        den += v * v;
+      }
+      const amp = den > 0 ? num / den : 0;
+      if (amp * amp > best) {
+        best = amp * amp;
+      }
+    }
+    return best;
+  }
+
+  const out = {};
+  try {
+    const cleaned = await render(withVoice);
+    const passed = await render(musicOnly);
+    const from = Math.round(N * 0.35);
+    const leak = voiceLeak(cleaned, from);
+    const voiceIn = 0.64;
+    out.suppressionDb = Math.round(10 * Math.log10(voiceIn / Math.max(leak, 1e-12)) * 10) / 10;
+    out.leak = leak;
+    out.voiceIn = voiceIn;
+    out.musicIn = tonePower(withVoice, from, 1500);
+    out.musicOut = tonePower(cleaned, from, 1500);
+    out.musicRatio =
+      out.musicIn > 0 ? Math.round((out.musicOut / out.musicIn) * 1000) / 1000 : 0;
+    out.passIn = rms(musicOnly, from);
+    out.passOut = rms(passed, from);
+    out.passRatio = out.passIn > 0 ? Math.round((out.passOut / out.passIn) * 1000) / 1000 : 0;
+  } catch (error) {
+    out.error = String((error && error.message) || error);
+  }
+  return JSON.stringify(out);
+})()"""
+
+
 
 async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
     host = await open_page_url(host_ws)
@@ -189,6 +350,12 @@ async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
         report(
             "гость startCall -> %s"
             % await guest.eval(start_js("Гость", "guest", target))
+        )
+        # Камера по умолчанию выключена: без видеотрека mesh не считается
+        # установленным (mesh_ok ждёт у участника и звук, и видео).
+        report(
+            "камера для проверки видео: хост=%s, гость=%s"
+            % (await host.eval(CAM_ON_JS), await guest.eval(CAM_ON_JS))
         )
         host_ok, _ = await wait_mesh(host, "хост", 1, timeout=60)
         guest_ok, _ = await wait_mesh(guest, "гость", 1, timeout=60)
@@ -231,6 +398,19 @@ async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
             report(
                 "INFO: RMS системного звука %s (в headless зависит от устройства вывода)"
                 % (started.get("audioLevel"),)
+            )
+            clean_info = started.get("cleaner") or {}
+            report(
+                "очиститель звука экрана: active=%s, worklet=%s, cleaned=%s, ссылок=%s"
+                % (
+                    clean_info.get("active"),
+                    clean_info.get("worklet"),
+                    clean_info.get("cleaned"),
+                    clean_info.get("reference"),
+                ),
+                bool(clean_info.get("active"))
+                and bool(clean_info.get("cleaned"))
+                and bool(clean_info.get("worklet")),
             )
         else:
             report(
@@ -286,6 +466,27 @@ async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
             and loud > 0.05
             and quiet < 0.01,
         )
+
+        cleaner = parse(await host.eval(CLEANER_JS))
+        if cleaner.get("error"):
+            report("вычитатель голосов: сбой %s" % cleaner.get("error"), False)
+        else:
+            suppression = cleaner.get("suppressionDb")
+            report(
+                "вычитатель голосов: подавление %s дБ (остаток %s из %s), "
+                "музыка x%s, без голоса x%s"
+                % (
+                    suppression,
+                    cleaner.get("leak"),
+                    cleaner.get("voiceIn"),
+                    cleaner.get("musicRatio"),
+                    cleaner.get("passRatio"),
+                ),
+                isinstance(suppression, (int, float))
+                and suppression >= 20
+                and 0.9 <= float(cleaner.get("musicRatio") or 0) <= 1.1
+                and 0.9 <= float(cleaner.get("passRatio") or 0) <= 1.1,
+            )
 
         stopped = parse(await host.eval(SCREEN_STOP_JS))
         report(

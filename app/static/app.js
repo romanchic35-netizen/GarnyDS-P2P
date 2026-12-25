@@ -188,7 +188,13 @@
     gamesScreen: $("games-screen"),
     gamesWindow: $("games-window"),
     gamesCloseBtn: $("games-close-btn"),
+    gamesMinBtn: $("games-min-btn"),
     gamesRefreshBtn: $("games-refresh-btn"),
+    gameMini: $("game-mini"),
+    gameMiniTitle: $("game-mini-title"),
+    gameMiniTable: $("game-mini-table"),
+    gameMiniStatus: $("game-mini-status"),
+    gameMiniExpand: $("game-mini-expand"),
     gamesSubtitle: $("games-subtitle"),
     gamesCatalog: $("games-catalog"),
     gamesCreate: $("games-create"),
@@ -492,8 +498,11 @@
     screenOn: false,
     screenStream: null,
     screenAudioTrack: null,
+    screenAudioSendTrack: null,
     screenAudioLevel: null,
     screenAudioSilent: false,
+    screenClean: null,
+    screenCleanWorklet: false,
     cameraTrack: null,
     stageId: null,
     appFullscreen: false,
@@ -519,6 +528,8 @@
     upnp: null,
     upnpPending: null,
     gamesOpen: false,
+    // Зал свёрнут в мини-окно: стол продолжает опрашиваться, а экран зала скрыт.
+    gamesMinimized: false,
     gamesCatalog: [],
     gamesTables: [],
     gamesTablesSig: "",
@@ -538,6 +549,10 @@
     gameRaiseFocus: false,
     gameRaiseCaret: null,
     gameTrumpPrev: null,
+    // Анимации ходов: снимок DOM и доски перед перерисовкой и подсветка хода.
+    gameAnimPrev: null,
+    gameAnimRun: null,
+    gameAnimLast: null,
     gamePeer: "",
     // Опрос открытого стола: в «Играх без комнаты» WebSocket-рассылки нет,
     // поэтому ходы ботов подтягиваются запросом к локальному серверу.
@@ -1114,6 +1129,13 @@
     "Журнал партии": "Match log",
     "Сообщение… Enter": "Message… Enter",
     "Отправить": "Send",
+    "Свернуть игру в мини-окно": "Minimize the game to a mini window",
+    "Мини-окно игры": "Game mini window",
+    "Мини-окно игры: нажмите, чтобы открыть зал": "Game mini window: press to open the hall",
+    "Развернуть": "Restore",
+    "Твой ход": "Your turn",
+    "Ход соперника": "Opponent's turn",
+    "Ждём соперника": "Waiting for the opponent",
     // ---------- игровой зал и чат ----------
     "Выберите игру и создайте стол — свободные места займут боты.":
       "Pick a game and create a table — bots take the free seats.",
@@ -6611,6 +6633,12 @@
     gameNoise(ctx, start + 0.02, 0.25, "highpass", 2200, 0.1, { attack: 0.01 });
   }
 
+  // Очередь дошла до игрока: две ноты вверх — «твой ход».
+  function gameTurnChime(ctx, start) {
+    gameTone(ctx, start, 659.25, 0.12, "sine", 0.16, { attack: 0.006 });
+    gameTone(ctx, start + 0.11, 987.77, 0.16, "sine", 0.16, { attack: 0.006 });
+  }
+
   // Тип звука выбирается по игре и по тому, что именно изменилось в состоянии:
   // ход картой отличается от добора, бросок костей — от перестановки фишки.
   function gameSoundKindFor(gameId, view, prev) {
@@ -6659,6 +6687,10 @@
       state.gameSoundPlays += 1;
       if (type === "win") {
         gameWinJingle(ctx, start);
+        return;
+      }
+      if (type === "turn") {
+        gameTurnChime(ctx, start);
         return;
       }
       if (type === "card") {
@@ -6737,6 +6769,7 @@
       cells: Array.isArray(view.cells) ? view.cells.join("") : "",
       logTail: log.length ? String(log[log.length - 1]) : "",
       turn: view.turn == null ? -1 : Number(view.turn),
+      seat: table.yourSeat == null ? -1 : Number(table.yourSeat),
     };
     state.gameSoundPrev = snap;
     if (!prev || prev.id !== snap.id || prev.gameId !== snap.gameId) {
@@ -6764,6 +6797,11 @@
     const plays = Math.min(added, 3);
     for (let index = 0; index < plays; index += 1) {
       playGameSound(kind, snap.gameId, prev.events + index + 1, index * 0.12);
+    }
+    const mineNow = snap.seat >= 0 && snap.turn >= 0 && snap.turn === snap.seat;
+    const mineBefore = prev.seat >= 0 && prev.turn >= 0 && prev.turn === prev.seat;
+    if (mineNow && !mineBefore && !snap.finished) {
+      playGameSound("turn", snap.gameId, snap.events, plays * 0.12);
     }
   }
 
@@ -7294,6 +7332,9 @@
         use.setAttribute("href", muted ? "#i-volume-off" : "#i-volume");
       }
     }
+    // Приглушённый участник не звучит у ведущего, значит его голоса нет и в
+    // вычитаемой копии: пересобираем ссылки очистителя звука экрана.
+    screenCleanerSyncRefs();
   }
 
   function togglePeerMute(peerId) {
@@ -8711,15 +8752,16 @@
     }
     if (
       state.screenOn &&
-      state.screenAudioTrack &&
-      state.screenAudioTrack.readyState === "live"
+      screenAudioSendTrack()
     ) {
       // Системный звук демонстрации идёт отдельным сендером: голос остаётся
-      // в своём, поэтому мьют микрофона его не глушит.
+      // в своём, поэтому мьют микрофона его не глушит. Отправляем очищенную
+      // от голосов участников дорожку (см. screenAudioCleaner).
+      const sendTrack = screenAudioSendTrack();
       try {
         peer.screenAudioSender = pc.addTrack(
-          state.screenAudioTrack,
-          state.screenStream || new MediaStream([state.screenAudioTrack])
+          sendTrack,
+          state.screenStream || new MediaStream([sendTrack])
         );
       } catch (error) {
         /* трек уже добавлен */
@@ -9053,12 +9095,12 @@
     const attempts = [
       {
         video,
-        // Собеседники не должны слышать эхо собственного голоса: движок не
-        // воспроизводит захваченный системный звук локально у ведущего.
-        // suppressLocalAudioPlayback понимает Chromium/WebView2, остальные
-        // движки молча игнорируют незнакомое свойство.
+        // suppressLocalAudioPlayback здесь намеренно НЕ ставим: с ним Chromium
+        // перестаёт проигрывать захваченный звук вкладки локально, и ведущий
+        // (а он делится звуком!) не слышит то, что демонстрирует. Голоса
+        // участников из захваченного звука вырезает screenAudioCleaner —
+        // поэтому собеседники себя не слышат, а ведущий слышит всё.
         audio: {
-          suppressLocalAudioPlayback: true,
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
@@ -9103,7 +9145,271 @@
     throw lastError || new Error("Не удалось захватить экран");
   }
 
-  // Уровень системного звука демонстрации: пиковый RMS за короткое окно.
+  // ------------------ Очистка звука экрана от голосов ---------------------- //
+  // Windows отдаёт приложению не звук окна, а весь звук компьютера (loopback),
+  // поэтому в трансляцию попадают и голоса участников, которые у ведущего
+  // играют через <audio> элементы звонка — собеседник слышит сам себя.
+  // Копию этих голосов (те же удалённые дорожки) вычитаем из захваченного звука
+  // в AudioWorklet "garnyds-screen-mix": в трансляцию идёт только звук
+  // приложений. Микрофон, видео и слышимость участников у ведущего не меняются.
+  const SCREEN_CLEAN_WORKLET_URL = "/static/screen-audio-worklet.js";
+  const SCREEN_CLEAN_WORKLET_NAME = "garnyds-screen-mix";
+
+  function screenCleanerState() {
+    if (!state.screenClean) {
+      state.screenClean = {
+        ready: false,
+        ctx: null,
+        node: null,
+        source: null,
+        refBus: null,
+        dest: null,
+        outTrack: null,
+        refs: new Map(),
+        timer: 0,
+        delayMs: -1,
+        coherence: 0,
+        suppressed: 0,
+        reference: 0,
+        error: "",
+      };
+    }
+    return state.screenClean;
+  }
+
+  // Копия голосов участников для вычитания: только те дорожки, что реально
+  // звучат у ведущего (участник не приглушён, элемент не в mute).
+  function screenCleanerSyncRefs() {
+    const clean = state.screenClean;
+    if (!clean || !clean.ready || !clean.ctx || !clean.refBus) {
+      return;
+    }
+    const wanted = new Map();
+    peerList().forEach((peer) => {
+      if (isPeerMuted(peer.id)) {
+        return;
+      }
+      peerAudioElements(peer).forEach((entry) => {
+        const track = entry.track;
+        if (!track || track.kind !== "audio" || track.readyState !== "live") {
+          return;
+        }
+        if (entry.el && entry.el.muted) {
+          return;
+        }
+        if (track.muted) {
+          return;
+        }
+        wanted.set(track.id, track);
+      });
+    });
+    wanted.forEach((track, id) => {
+      if (clean.refs.has(id)) {
+        return;
+      }
+      try {
+        const src = clean.ctx.createMediaStreamSource(new MediaStream([track]));
+        const gain = clean.ctx.createGain();
+        gain.gain.value = 1;
+        src.connect(gain);
+        gain.connect(clean.refBus);
+        clean.refs.set(id, { track, src, gain });
+      } catch (error) {
+        /* дорожка уже недоступна */
+      }
+    });
+    const stale = [];
+    clean.refs.forEach((entry, id) => {
+      if (!wanted.has(id) || entry.track.readyState !== "live") {
+        stale.push(id);
+      }
+    });
+    stale.forEach((id) => {
+      const entry = clean.refs.get(id);
+      clean.refs.delete(id);
+      try {
+        entry.src.disconnect();
+      } catch (error) {
+        /* уже отключён */
+      }
+      try {
+        entry.gain.disconnect();
+      } catch (error) {
+        /* уже отключён */
+      }
+    });
+    clean.reference = clean.refs.size;
+  }
+
+  function screenCleanerStopTimer(clean) {
+    if (clean && clean.timer) {
+      try {
+        window.clearInterval(clean.timer);
+      } catch (error) {
+        /* таймер уже снят */
+      }
+      clean.timer = 0;
+    }
+  }
+
+  // Включает очиститель для захваченного звука. Возвращает дорожку, которую
+  // нужно отправлять участникам: очищенную или (если движок не дал Worklet)
+  // исходную — тогда поведение остаётся прежним.
+  async function startScreenAudioCleaner(rawTrack) {
+    const clean = screenCleanerState();
+    stopScreenAudioCleaner();
+    if (!rawTrack || rawTrack.readyState !== "live") {
+      return null;
+    }
+    let ctx = null;
+    try {
+      ctx = await ensureAudioContext();
+    } catch (error) {
+      ctx = null;
+    }
+    if (!ctx || typeof AudioWorkletNode !== "function" || !ctx.audioWorklet) {
+      clean.error = "AudioWorklet недоступен в этом движке";
+      return null;
+    }
+    try {
+      if (!state.screenCleanWorklet) {
+        await ctx.audioWorklet.addModule(SCREEN_CLEAN_WORKLET_URL);
+        state.screenCleanWorklet = true;
+      }
+      const source = ctx.createMediaStreamSource(new MediaStream([rawTrack]));
+      const refBus = ctx.createGain();
+      refBus.gain.value = 1;
+      const node = new AudioWorkletNode(ctx, SCREEN_CLEAN_WORKLET_NAME, {
+        numberOfInputs: 2,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        channelCount: 2,
+        channelCountMode: "explicit",
+        channelInterpretation: "speakers",
+      });
+      const dest = ctx.createMediaStreamDestination();
+      source.connect(node, 0, 0);
+      refBus.connect(node, 0, 1);
+      node.connect(dest);
+      const outTrack = dest.stream.getAudioTracks()[0] || null;
+      if (!outTrack) {
+        throw new Error("Нет выходной дорожки очистителя");
+      }
+      clean.ctx = ctx;
+      clean.source = source;
+      clean.refBus = refBus;
+      clean.node = node;
+      clean.dest = dest;
+      clean.outTrack = outTrack;
+      clean.ready = true;
+      clean.error = "";
+      clean.delayMs = -1;
+      clean.coherence = 0;
+      clean.suppressed = 0;
+      node.port.onmessage = (event) => {
+        const data = event.data || {};
+        if (data.type !== "stats") {
+          return;
+        }
+        clean.delayMs = typeof data.delayMs === "number" ? data.delayMs : -1;
+        clean.coherence = typeof data.coherence === "number" ? data.coherence : 0;
+        clean.suppressed = typeof data.suppressed === "number" ? data.suppressed : 0;
+      };
+      screenCleanerSyncRefs();
+      clean.timer = window.setInterval(screenCleanerSyncRefs, 1000);
+      return outTrack;
+    } catch (error) {
+      clean.error = String((error && error.message) || error || "screen cleaner");
+      stopScreenAudioCleaner();
+      return null;
+    }
+  }
+
+  function stopScreenAudioCleaner() {
+    const clean = state.screenClean;
+    if (!clean) {
+      return false;
+    }
+    const wasActive = Boolean(clean.ready);
+    screenCleanerStopTimer(clean);
+    clean.ready = false;
+    clean.refs.forEach((entry) => {
+      try {
+        entry.src.disconnect();
+      } catch (error) {
+        /* уже отключён */
+      }
+      try {
+        entry.gain.disconnect();
+      } catch (error) {
+        /* уже отключён */
+      }
+    });
+    clean.refs.clear();
+    try {
+      if (clean.node && clean.node.port) {
+        clean.node.port.postMessage({ type: "reset" });
+      }
+    } catch (error) {
+      /* порт уже закрыт */
+    }
+    try {
+      if (clean.source) {
+        clean.source.disconnect();
+      }
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      if (clean.refBus) {
+        clean.refBus.disconnect();
+      }
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      if (clean.node) {
+        clean.node.port.onmessage = null;
+        clean.node.disconnect();
+      }
+    } catch (error) {
+      /* уже отключён */
+    }
+    try {
+      if (clean.dest) {
+        clean.dest.stream.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch (error) {
+            /* уже остановлен */
+          }
+        });
+      }
+    } catch (error) {
+      /* уже остановлены */
+    }
+    clean.source = null;
+    clean.refBus = null;
+    clean.node = null;
+    clean.dest = null;
+    clean.outTrack = null;
+    clean.reference = 0;
+    clean.delayMs = -1;
+    clean.coherence = 0;
+    clean.suppressed = 0;
+    return wasActive;
+  }
+
+  // Что отправлять участникам как звук демонстрации: очищенную дорожку, а если
+  // очиститель не поднялся — исходную захваченную.
+  function screenAudioSendTrack() {
+    const send = state.screenAudioSendTrack;
+    if (send && send.readyState === "live") {
+      return send;
+    }
+    const raw = state.screenAudioTrack;
+    return raw && raw.readyState === "live" ? raw : null;
+  }
   async function measureScreenAudioLevel(track, durationMs) {
     if (!track || track.readyState !== "live") {
       return null;
@@ -9194,6 +9500,8 @@
     } catch (error) {
       audioSettings = {};
     }
+    const clean = state.screenClean;
+    const send = state.screenAudioSendTrack;
     return {
       screenOn: Boolean(state.screenOn),
       displaySurface: videoSettings.displaySurface || "",
@@ -9213,6 +9521,20 @@
       audioLevel:
         typeof state.screenAudioLevel === "number" ? state.screenAudioLevel : null,
       audioSilent: Boolean(state.screenAudioSilent),
+      // Очиститель звука: что реально уходит участникам и насколько точно
+      // удалось вычесть их голоса.
+      cleaner: {
+        active: Boolean(clean && clean.ready),
+        worklet: Boolean(state.screenCleanWorklet),
+        error: clean ? clean.error || "" : "",
+        outTrackId: send ? send.id : "",
+        outTrackLive: Boolean(send && send.readyState === "live"),
+        cleaned: Boolean(send && track && send.id !== track.id),
+        reference: clean ? clean.reference || 0 : 0,
+        delayMs: clean ? clean.delayMs : -1,
+        coherence: clean ? clean.coherence : 0,
+        suppressed: clean ? clean.suppressed : 0,
+      },
     };
   }
 
@@ -9310,10 +9632,17 @@
     } catch (error) {
       /* подсказка необязательна */
     }
+    // Голоса участников вырезаем из захваченного звука до отправки: иначе
+    // Windows loopback приносит их в трансляцию и собеседник слышит сам себя.
+    state.screenAudioSendTrack = null;
+    if (systemAudio) {
+      const cleaned = await startScreenAudioCleaner(systemAudio);
+      state.screenAudioSendTrack = cleaned || systemAudio;
+    }
     videoTrack.addEventListener("ended", () => {
       stopScreenShare();
     });
-    await applyScreenTracks(videoTrack, systemAudio, stream);
+    await applyScreenTracks(videoTrack, state.screenAudioSendTrack, stream);
     if (ui.localVideo) {
       ui.localVideo.srcObject = new MediaStream([videoTrack]);
     }
@@ -9332,7 +9661,7 @@
       const onAudioStateChange = () => checkScreenAudioState();
       systemAudio.addEventListener("mute", onAudioStateChange);
       systemAudio.addEventListener("unmute", onAudioStateChange);
-      measureScreenAudioLevel(systemAudio, 900)
+      measureScreenAudioLevel(state.screenAudioSendTrack || systemAudio, 900)
         .then((level) => checkScreenAudioState(level))
         .catch(() => {});
     }
@@ -9348,9 +9677,11 @@
     state.screenOn = false;
     state.screenStream = null;
     state.screenAudioTrack = null;
+    state.screenAudioSendTrack = null;
     state.screenAudioLevel = null;
     state.screenAudioSilent = false;
     state.cameraTrack = null;
+    stopScreenAudioCleaner();
     if (stream) {
       stream.getTracks().forEach((track) => {
         try {
@@ -18336,7 +18667,9 @@
 
     closeAllPeers();
     stopCinemaHeartbeat();
+    stopScreenAudioCleaner();
     state.screenAudioTrack = null;
+    state.screenAudioSendTrack = null;
     state.screenAudioLevel = null;
     state.screenAudioSilent = false;
     state.mutedPeers.clear();
@@ -19845,8 +20178,91 @@
     return spec ? spec.title : String(gameId || "Игра");
   }
 
+  // Короткая строка состояния стола: её видно и в шапке стола, и в мини-окне.
+  function gameTurnLabel(table, view) {
+    if (!table) {
+      return "";
+    }
+    if (table.finished) {
+      return table.result ? "Итог: " + table.result : "Партия завершена";
+    }
+    if (!table.started) {
+      return "набор игроков";
+    }
+    if (table.yourSeat == null) {
+      return "вы наблюдаете";
+    }
+    if (view.turn == null) {
+      return "Ждём соперника";
+    }
+    return Number(view.turn) === Number(table.yourSeat) ? "Твой ход" : "Ход соперника";
+  }
+
+  function gameMiniRender() {
+    const box = ui.gameMini;
+    if (!box) {
+      return;
+    }
+    const table = state.gameTable;
+    const show = Boolean(state.gamesOpen && state.gamesMinimized && table);
+    box.hidden = !show;
+    if (!show) {
+      box.classList.remove("is-your-turn");
+      return;
+    }
+    const view = gameStateOf(table);
+    setText(ui.gameMiniTitle, gameTitle(table.gameId));
+    setText(ui.gameMiniTable, String(table.title || table.id || ""));
+    setText(ui.gameMiniStatus, gameTurnLabel(table, view));
+    const yourTurn = Boolean(
+      table.started &&
+        !table.finished &&
+        table.yourSeat != null &&
+        view.turn != null &&
+        Number(view.turn) === Number(table.yourSeat)
+    );
+    box.classList.toggle("is-your-turn", yourTurn);
+  }
+
+  // Свернуть зал в мини-окно: стол продолжает жить и опрашиваться, а игрок
+  // видит чат и комнату. Возврат — кнопкой «Развернуть» или клавишей G.
+  function minimizeGames() {
+    if (!state.gamesOpen || !state.gameTable || !ui.gamesScreen) {
+      return;
+    }
+    state.gamesMinimized = true;
+    ui.gamesScreen.classList.add("is-minimized");
+    ui.gamesScreen.setAttribute("aria-hidden", "true");
+    hideGameRules();
+    if (state.inCall) {
+      restoreChatAfterWorkspace();
+    }
+    gameMiniRender();
+    if (ui.gameMiniExpand) {
+      ui.gameMiniExpand.focus();
+    }
+  }
+
+  function expandGames() {
+    if (!state.gamesOpen) {
+      openGames();
+      return;
+    }
+    state.gamesMinimized = false;
+    if (ui.gamesScreen) {
+      ui.gamesScreen.classList.remove("is-minimized");
+      ui.gamesScreen.setAttribute("aria-hidden", "false");
+    }
+    if (state.inCall) {
+      collapseChatForWorkspace();
+    }
+    gameMiniRender();
+  }
+
   function toggleGames() {
-    if (state.gamesOpen) {
+    if (state.gamesOpen && state.gamesMinimized) {
+      expandGames();
+    } else if (state.gamesOpen) {
       closeGames();
     } else {
       openGames();
@@ -19858,7 +20274,9 @@
       closeCinema();
     }
     state.gamesOpen = true;
+    state.gamesMinimized = false;
     if (ui.gamesScreen) {
+      ui.gamesScreen.classList.remove("is-minimized");
       ui.gamesScreen.classList.add("is-open");
       ui.gamesScreen.setAttribute("aria-hidden", "false");
     }
@@ -19887,11 +20305,13 @@
 
   function closeGames() {
     state.gamesOpen = false;
+    state.gamesMinimized = false;
     gamePollStop();
     if (ui.gamesScreen) {
-      ui.gamesScreen.classList.remove("is-open");
+      ui.gamesScreen.classList.remove("is-open", "is-minimized");
       ui.gamesScreen.setAttribute("aria-hidden", "true");
     }
+    gameMiniRender();
     if (ui.gamesToggleBtn) {
       ui.gamesToggleBtn.classList.remove("is-active");
     }
@@ -20424,8 +20844,314 @@
   // Карточные игры рисуют места вокруг стола (кресла), остальные — списком.
   const GAME_CARD_GAMES = ["durak", "kozel", "poker"];
 
+  // -------------------- Анимации ходов в настольных играх ------------------- //
+  // Доски перерисовываются целиком (setHtml), поэтому «перелет» фишки считается
+  // по снимку прошлой раскладки: элементы с data-anim-key либо летят из старого
+  // места в новое (FLIP), либо коротко «выскакивают» как только что появившиеся.
+  // Системная настройка «уменьшить движение» отключает всё это на корню.
+  function gameAnimReduced() {
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  function gameAnimRects(host) {
+    const map = new Map();
+    if (!host) {
+      return map;
+    }
+    host.querySelectorAll("[data-anim-key]").forEach((el) => {
+      const key = el.getAttribute("data-anim-key");
+      if (!key || map.has(key)) {
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) {
+        return;
+      }
+      map.set(key, {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+        w: rect.width,
+        h: rect.height,
+      });
+    });
+    return map;
+  }
+
+  function gameAnimSlide(el, dx, dy, duration) {
+    if (!el || typeof el.animate !== "function" || (Math.abs(dx) < 1 && Math.abs(dy) < 1)) {
+      return;
+    }
+    el.animate(
+      [
+        { transform: "translate(" + dx + "px, " + dy + "px)" },
+        { transform: "translate(0px, 0px)" },
+      ],
+      { duration: duration || 220, easing: "cubic-bezier(0.22, 0.75, 0.3, 1)" }
+    );
+  }
+
+  // Пролёт призрака шашки между пунктами нардов: сама доска остаётся на месте,
+  // поэтому поверх стола летит временная фишка.
+  function gameAnimGhost(fromRect, toRect, dark) {
+    if (!fromRect || !toRect || !document.body || typeof document.body.animate !== "function") {
+      return;
+    }
+    const w = Math.max(6, Number(fromRect.w) || 12);
+    const h = Math.max(6, Number(fromRect.h) || 12);
+    const ghost = document.createElement("span");
+    ghost.className = "bg-checker game-ghost" + (dark ? " is-dark" : "");
+    ghost.style.left = fromRect.x - w / 2 + "px";
+    ghost.style.top = fromRect.y - h / 2 + "px";
+    ghost.style.width = w + "px";
+    ghost.style.height = h + "px";
+    document.body.appendChild(ghost);
+    const drop = () => {
+      if (ghost.parentNode) {
+        ghost.parentNode.removeChild(ghost);
+      }
+    };
+    const anim = ghost.animate(
+      [
+        { transform: "translate(0px, 0px)", opacity: 1 },
+        {
+          transform:
+            "translate(" + (toRect.x - fromRect.x) + "px, " + (toRect.y - fromRect.y) + "px)",
+          opacity: 1,
+        },
+      ],
+      { duration: 260, easing: "cubic-bezier(0.22, 0.75, 0.3, 1)" }
+    );
+    if (anim && anim.finished && typeof anim.finished.then === "function") {
+      anim.finished.then(drop).catch(drop);
+    } else {
+      window.setTimeout(drop, 320);
+    }
+  }
+
+  // Откуда и куда ушла фишка: сравниваем прошлую раскладку с новой.
+  function gameAnimCountDiff(prev, now) {
+    if (!prev || !now || prev.length !== now.length) {
+      return null;
+    }
+    let to = -1;
+    for (let index = 0; index < now.length; index += 1) {
+      const before = Number(prev[index]) || 0;
+      const after = Number(now[index]) || 0;
+      if (before === after) {
+        continue;
+      }
+      const grew = Math.abs(after) > Math.abs(before);
+      const flipped =
+        before !== 0 &&
+        after !== 0 &&
+        Math.sign(before) !== Math.sign(after) &&
+        Math.abs(after) >= Math.abs(before);
+      if (grew || flipped) {
+        to = index;
+        break;
+      }
+    }
+    if (to < 0) {
+      return null;
+    }
+    const sign = Math.sign(Number(now[to]) || 0);
+    let from = -1;
+    for (let index = 0; index < now.length; index += 1) {
+      if (index === to) {
+        continue;
+      }
+      const before = Number(prev[index]) || 0;
+      const after = Number(now[index]) || 0;
+      if (Math.abs(before) > Math.abs(after) && Math.sign(before) === sign) {
+        from = index;
+        break;
+      }
+    }
+    return from >= 0 ? { from: from, to: to } : null;
+  }
+
+  function gameAnimMoveInfo(table, view, prevSeen) {
+    const gameId = String((table && table.gameId) || "");
+    if (gameId === "chess") {
+      const last = view.last && typeof view.last === "object" ? view.last : null;
+      return {
+        gameId: gameId,
+        fromSq: last && last.from ? String(last.from) : "",
+        toSq: last && last.to ? String(last.to) : "",
+        from: -1,
+        to: -1,
+        dice: "",
+      };
+    }
+    if (gameId === "checkers") {
+      const board = Array.isArray(view.board) ? view.board.map(Number) : [];
+      const diff = prevSeen ? gameAnimCountDiff(prevSeen.board, board) : null;
+      return {
+        gameId: gameId,
+        fromSq: "",
+        toSq: "",
+        from: diff ? diff.from : -1,
+        to: diff ? diff.to : -1,
+        dice: "",
+        board: board,
+      };
+    }
+    if (gameId === "backgammon") {
+      const points = Array.isArray(view.points) ? view.points.map(Number) : [];
+      const diff = prevSeen ? gameAnimCountDiff(prevSeen.points, points) : null;
+      const dice = Array.isArray(view.dice) ? view.dice.join(",") : "";
+      return {
+        gameId: gameId,
+        fromSq: "",
+        toSq: "",
+        from: diff ? diff.from : -1,
+        to: diff ? diff.to : -1,
+        dice: dice,
+        points: points,
+      };
+    }
+    return { gameId: gameId, fromSq: "", toSq: "", from: -1, to: -1, dice: "" };
+  }
+
+  // Снимок раскладки для сравнения со следующей перерисовкой.
+  function gameAnimSeenOf(id, events, view) {
+    return {
+      id: id,
+      events: events,
+      board: Array.isArray(view.board) ? view.board.map(Number) : null,
+      points: Array.isArray(view.points) ? view.points.map(Number) : null,
+      dice: Array.isArray(view.dice) ? view.dice.join(",") : "",
+    };
+  }
+
+  function gameAnimPrepare(table, view) {
+    state.gameAnimRun = null;
+    const board = ui.gamesBoard;
+    if (!board || !table || !table.started) {
+      state.gameAnimSeen = null;
+      state.gameAnimLast = null;
+      state.gameAnimMove = null;
+      return;
+    }
+    const id = String(table.id || "");
+    const prevSeen = state.gameAnimSeen && state.gameAnimSeen.id === id ? state.gameAnimSeen : null;
+    const events = Number(view.events) || 0;
+    const animate = Boolean(prevSeen) && prevSeen.events !== events;
+    if (!animate) {
+      // Перерисовка без нового события (опрос стола, выбор фишки): двигаться
+      // нечему, но подсветку последнего хода надо сохранить.
+      const kept =
+        state.gameAnimLast &&
+        state.gameAnimLast.id === id &&
+        state.gameAnimLast.events === events &&
+        !table.finished
+          ? state.gameAnimLast.move
+          : null;
+      state.gameAnimMove = kept
+        ? {
+            active: false,
+            gameId: kept.gameId,
+            from: kept.from,
+            to: kept.to,
+            fromSq: kept.fromSq,
+            toSq: kept.toSq,
+          }
+        : null;
+      state.gameAnimSeen = gameAnimSeenOf(id, events, view);
+      return;
+    }
+    const move = gameAnimMoveInfo(table, view, prevSeen);
+    const reduced = gameAnimReduced();
+    state.gameAnimRun = {
+      animate: !reduced,
+      move: move,
+      prevDice: prevSeen ? String(prevSeen.dice || "") : "",
+      rects: reduced ? new Map() : gameAnimRects(board),
+    };
+    state.gameAnimMove = {
+      active: !reduced,
+      gameId: move.gameId,
+      from: move.from,
+      to: move.to,
+      fromSq: move.fromSq,
+      toSq: move.toSq,
+    };
+    state.gameAnimLast = { id: id, events: events, move: move };
+    state.gameAnimSeen = gameAnimSeenOf(id, events, view);
+  }
+
+  function gameAnimFinish(table, view) {
+    const run = state.gameAnimRun;
+    state.gameAnimRun = null;
+    const board = ui.gamesBoard;
+    if (!run || !run.animate || !board) {
+      return;
+    }
+    const move = run.move || {};
+    const slideKeys = {};
+    const slideKeyed = (fromKey, toKey, ms) => {
+      const fromRect = run.rects.get(fromKey);
+      const toEl = board.querySelector('[data-anim-key="' + toKey + '"]');
+      if (!fromRect || !toEl) {
+        return;
+      }
+      const toRect = toEl.getBoundingClientRect();
+      gameAnimSlide(
+        toEl,
+        fromRect.x - (toRect.left + toRect.width / 2),
+        fromRect.y - (toRect.top + toRect.height / 2),
+        ms
+      );
+      slideKeys[toKey] = true;
+    };
+    if (move.gameId === "chess" && move.fromSq && move.toSq) {
+      slideKeyed("ch:" + move.fromSq, "ch:" + move.toSq, 240);
+    }
+    if (move.gameId === "checkers" && move.from >= 0 && move.to >= 0) {
+      slideKeyed("ck:" + move.from, "ck:" + move.to, 220);
+    }
+    if (move.gameId === "backgammon" && move.from >= 0 && move.to >= 0) {
+      const fromRect = run.rects.get("bg:" + move.from);
+      const toEl = board.querySelector('[data-anim-key="bg:' + move.to + '"]');
+      if (fromRect && toEl) {
+        const point = toEl.closest ? toEl.closest(".bg-point") : null;
+        const dark = Boolean(point && point.classList.contains("is-black"));
+        const rect = toEl.getBoundingClientRect();
+        gameAnimGhost(fromRect, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }, dark);
+        slideKeys["bg:" + move.to] = true;
+      }
+    }
+    if (move.gameId === "backgammon" && move.dice && move.dice !== run.prevDice) {
+      board.querySelectorAll(".bg-die").forEach((el) => {
+        if (typeof el.animate !== "function") {
+          return;
+        }
+        el.animate(
+          [
+            { transform: "translateY(-4px) rotate(-14deg) scale(1.18)" },
+            { transform: "translateY(0px) rotate(0deg) scale(1)" },
+          ],
+          { duration: 300, easing: "cubic-bezier(0.22, 0.9, 0.3, 1.2)" }
+        );
+      });
+    }
+    board.querySelectorAll("[data-anim-key]").forEach((el) => {
+      const key = el.getAttribute("data-anim-key");
+      if (!key || run.rects.has(key) || slideKeys[key] || el.classList.contains("game-pop")) {
+        return;
+      }
+      el.classList.add("game-pop");
+    });
+  }
+
   function renderGameTable() {
     const table = state.gameTable;
+    if (ui.gamesMinBtn) {
+      ui.gamesMinBtn.disabled = !table;
+    }
     if (ui.gamesPlaceholder) {
       ui.gamesPlaceholder.hidden = Boolean(table);
     }
@@ -20444,6 +21170,11 @@
         setHtml(ui[key], "");
       });
       setText(ui.gamesStatus, "");
+      state.gameAnimSeen = null;
+      state.gameAnimLast = null;
+      state.gameAnimRun = null;
+      state.gameAnimMove = null;
+      gameMiniRender();
       return;
     }
     const view = gameStateOf(table);
@@ -20467,7 +21198,9 @@
     renderGameTableButtons(table);
     renderGameSeats(table);
     renderGameStatus(table, view);
+    gameAnimPrepare(table, view);
     setHtml(ui.gamesBoard, gameBoardHtml(table, view));
+    gameAnimFinish(table, view);
     setHtml(ui.gamesActions, gameActionsHtml(table, view));
     const log = Array.isArray(view.log) ? view.log : [];
     setHtml(
@@ -20483,6 +21216,7 @@
     maybeCelebrate(table, view);
     maybePlayGameSounds(table, view);
     pokerRaiseRestoreFocus();
+    gameMiniRender();
   }
 
   function maybeFlashKozelTrump(table, view) {
@@ -21109,6 +21843,7 @@
           '" data-gcell="' +
           index +
           '"' +
+          (cell ? ' data-anim-key="ttt:' + index + '"' : "") +
           (disabled ? " disabled" : "") +
           ">" +
           label +
@@ -21145,6 +21880,8 @@
     if (selected != null && Array.isArray(moves[String(selected)])) {
       moves[String(selected)].forEach((move) => targets.add(Number(move.to)));
     }
+    const lastMove =
+      state.gameAnimMove && state.gameAnimMove.gameId === "checkers" ? state.gameAnimMove : null;
     const rows = [];
     for (let row = 0; row < 8; row += 1) {
       const real_row = flip ? 7 - row : row;
@@ -21165,8 +21902,20 @@
         if (targets.has(index)) {
           classes.push("is-target");
         }
+        if (lastMove && lastMove.from === index) {
+          classes.push("is-last-from");
+        }
+        if (lastMove && lastMove.to === index) {
+          classes.push("is-last-to");
+        }
         const canPick = mine && value !== 0 && Array.isArray(moves[String(index)]);
-        const label = value ? (Math.abs(value) > 1 ? "♛" : "●") : "";
+        const label = value
+          ? '<span class="checkers-piece" data-anim-key="ck:' +
+            index +
+            '">' +
+            (Math.abs(value) > 1 ? "♛" : "●") +
+            "</span>"
+          : "";
         cells.push(
           '<button type="button" class="' +
             classes.join(" ") +
@@ -21238,6 +21987,12 @@
         }
         if (last && (last.from === square || last.to === square)) {
           classes.push("is-last");
+          if (last.from === square) {
+            classes.push("is-last-from");
+          }
+          if (last.to === square) {
+            classes.push("is-last-to");
+          }
         }
         if (check === square) {
           classes.push("is-check");
@@ -21256,7 +22011,12 @@
         }
         let inner = "";
         if (piece) {
-          inner += '<span class="chess-piece">' + (CHESS_PIECES[piece] || piece) + "</span>";
+          inner +=
+            '<span class="chess-piece" data-anim-key="ch:' +
+            gamesEsc(square) +
+            '">' +
+            (CHESS_PIECES[piece] || piece) +
+            "</span>";
         }
         if (targets.has(square)) {
           inner += '<span class="chess-dot"></span>';
@@ -21301,6 +22061,8 @@
     const moves = Array.isArray(view.moves) ? view.moves : [];
     const mine = gamesMyTurn(table, view);
     const selected = typeof state.gameSelection === "number" ? state.gameSelection : null;
+    const lastMove =
+      state.gameAnimMove && state.gameAnimMove.gameId === "backgammon" ? state.gameAnimMove : null;
     const sources = new Set(moves.map((move) => Number(move.from)));
     const barOnly = mine && moves.length > 0 && moves.every((move) => Number(move.from) === -1);
     const pickFrom = barOnly ? -1 : selected;
@@ -21339,6 +22101,12 @@
       if (home.indexOf(index) >= 0) {
         classes.push("is-home");
       }
+      if (lastMove && lastMove.from === index) {
+        classes.push("is-last-from");
+      }
+      if (lastMove && lastMove.to === index) {
+        classes.push("is-last-to");
+      }
       const canPick = mine && sources.has(index);
       const attr = canPick
         ? ' data-gbg="' + index + '"'
@@ -21347,7 +22115,11 @@
         : "";
       const stack = [];
       for (let step = 0; step < Math.min(count, 5); step += 1) {
-        stack.push('<span class="bg-checker"></span>');
+        stack.push(
+          '<span class="bg-checker"' +
+            (step === 0 ? ' data-anim-key="bg:' + index + '"' : "") +
+            "></span>"
+        );
       }
       return (
         '<button type="button" class="' +
@@ -21567,7 +22339,7 @@
     renderGameTable();
   }
 
-  function battleshipGridHtml(name, shipCells, marks, attrsFor) {
+  function battleshipGridHtml(name, shipCells, marks, attrsFor, keyPrefix) {
     const parts = [];
     for (let cell = 0; cell < 100; cell += 1) {
       const classes = ["bs-cell"];
@@ -21583,7 +22355,10 @@
           classes.join(" ") +
           '" ' +
           (attrsFor ? attrsFor(cell, mark) : "") +
-          '><span class="bs-mark">' +
+          ">" +
+          '<span class="bs-mark"' +
+          (mark && keyPrefix ? ' data-anim-key="' + keyPrefix + ":" + cell + '"' : "") +
+          ">" +
           (mark === "miss" ? "·" : mark === "hit" ? "✕" : mark === "sunk" ? "▣" : "") +
           "</span></button>"
       );
@@ -21611,7 +22386,7 @@
       const attrsFor = (cell) => (ready ? "" : 'data-gship="' + cell + '"');
       const fleet = remaining.length ? "осталось: " + remaining.join(", ") : "все корабли на поле";
       return (
-        battleshipGridHtml("Ваш флот", placed, {}, attrsFor) +
+        battleshipGridHtml("Ваш флот", placed, {}, attrsFor, "bs-place") +
         '<p class="games-hint">' +
         gamesEsc(fleet) +
         " · направление: " +
@@ -21625,8 +22400,8 @@
     const attrsFor = (cell, mark) => (myTurn && !mark ? 'data-gbs="' + cell + '"' : "");
     return (
       '<div class="bs-boards">' +
-      battleshipGridHtml("Ваше поле", mine, view.myShots || {}, null) +
-      battleshipGridHtml("Поле соперника", new Set(), view.enemyShots || {}, attrsFor) +
+      battleshipGridHtml("Ваше поле", mine, view.myShots || {}, null, "bs-my") +
+      battleshipGridHtml("Поле соперника", new Set(), view.enemyShots || {}, attrsFor, "bs-en") +
       "</div>" +
       '<p class="games-hint">Живых кораблей у вас: ' +
       gamesEsc(view.alive ? view.alive[table.yourSeat] : "?") +
@@ -21697,7 +22472,9 @@
         'px)"></span>';
     }
     return (
-      '<div class="durak-pile durak-discard">' +
+      '<div class="durak-pile durak-discard" data-anim-key="durak:discard:' +
+      total +
+      '">' +
       '<span class="durak-deck-stack">' +
       backs +
       "</span>" +
@@ -21769,7 +22546,11 @@
       ? table_
           .map(
             (pair) =>
-              '<div class="durak-pair">' +
+              '<div class="durak-pair" data-anim-key="durak:pair:' +
+              gamesEsc(pair.attack) +
+              ":" +
+              gamesEsc(pair.defend || "-") +
+              '">' +
               gamesCardHtml(pair.attack) +
               (pair.defend ? gamesCardHtml(pair.defend) : '<span class="durak-empty">?</span>') +
               "</div>"
@@ -21785,7 +22566,17 @@
       ? hand
           .map((card) => {
             const isTransfer = transfer && transferCards.indexOf(card) >= 0;
-            return gamesCardButton(card, 'data-gplay="' + gamesEsc(card) + '"' + (isTransfer ? ' data-gtransfer="1"' : ""), isTransfer ? "is-transfer" : "", !mine);
+            return gamesCardButton(
+              card,
+              'data-gplay="' +
+                gamesEsc(card) +
+                '" data-anim-key="durak:hand:' +
+                gamesEsc(card) +
+                '"' +
+                (isTransfer ? ' data-gtransfer="1"' : ""),
+              isTransfer ? "is-transfer" : "",
+              !mine
+            );
           })
           .join("")
       : '<span class="games-placeholder">Карт нет</span>';
@@ -21834,7 +22625,7 @@
     return GAME_CVET_SYMBOLS[value] || value;
   }
 
-  function cvetCardHtml(card, attrs, extraClass, disabled) {
+  function cvetCardHtml(card, attrs, extraClass, disabled, animKey) {
     const color = String((card && card.color) || "W").toUpperCase();
     const wild = color === "W";
     const classes = ["cvet-card", "cvet-" + color.toLowerCase()];
@@ -21850,7 +22641,9 @@
       (attrs ? ' type="button" ' + attrs + (disabled ? " disabled" : "") : "") +
       ' class="' +
       classes.join(" ") +
-      '" aria-label="' +
+      '"' +
+      (animKey ? ' data-anim-key="' + gamesEsc(animKey) + '"' : "") +
+      ' aria-label="' +
       label +
       '" title="' +
       label +
@@ -21908,7 +22701,8 @@
               card,
               isPlayable ? 'data-gcvet="' + id + '"' : "",
               chosen ? "is-chosen" : isPlayable ? "is-playable" : "is-dim",
-              !isPlayable
+              !isPlayable,
+              "cvet:hand:" + id
             );
           })
           .join("")
@@ -21943,7 +22737,18 @@
       '<div class="cvet-discard cvet-tone--' +
       current.toLowerCase() +
       '">' +
-      cvetCardHtml(top, "", "cvet-card--lg") +
+      cvetCardHtml(
+        top,
+        "",
+        "cvet-card--lg",
+        false,
+        "cvet:top:" +
+          current +
+          ":" +
+          String((top && top.value) || "") +
+          ":" +
+          String(view.discardCount || 0)
+      ) +
       "</div>" +
       '<span class="cvet-pile-label">Сброс · ' +
       gamesEsc(cvetColorName(current)) +
@@ -22116,7 +22921,10 @@
             const extra = canPlay ? "is-playable" : mine ? "is-blocked" : "is-dim";
             return gamesCardButton(
               card,
-              canPlay ? 'data-gkozel="' + gamesEsc(card) + '"' : "",
+              (canPlay ? 'data-gkozel="' + gamesEsc(card) + '" ' : "") +
+                'data-anim-key="kozel:hand:' +
+                gamesEsc(card) +
+                '"',
               extra,
               !canPlay
             );
@@ -22133,7 +22941,11 @@
               classes.push("is-target");
             }
             return (
-              '<div class="kozel-pair">' +
+              '<div class="kozel-pair" data-anim-key="kozel:pair:' +
+              gamesEsc(item.card) +
+              ":" +
+              gamesEsc(cover ? cover.card : "-") +
+              '">' +
               '<div class="' +
               classes.join(" ") +
               '">' +
@@ -22254,7 +23066,10 @@
     for (let index = 0; index < 5; index += 1) {
       slots.push(
         board[index]
-          ? gamesCardHtml(board[index])
+          ? gamesCardHtml(
+              board[index],
+              'data-anim-key="poker:board:' + index + ":" + gamesEsc(board[index]) + '"'
+            )
           : '<span class="poker-slot"></span>'
       );
     }
@@ -22323,7 +23138,12 @@
             const chosen = picked.indexOf(index) >= 0;
             return gamesCardButton(
               card,
-              canDraw ? 'data-gpcard="' + index + '"' : "",
+              (canDraw ? 'data-gpcard="' + index + '" ' : "") +
+                'data-anim-key="poker:hand:' +
+                index +
+                ":" +
+                gamesEsc(card) +
+                '"',
               chosen ? "is-discard" : canDraw ? "is-playable" : "",
               !canDraw
             );
@@ -24573,6 +25393,9 @@
     applyScreenTracks,
     screenAudioReport,
     measureScreenAudioLevel,
+    startScreenAudioCleaner,
+    stopScreenAudioCleaner,
+    screenCleanerSyncRefs,
     togglePeerMute,
     isPeerMuted,
     toggleChatPanel,

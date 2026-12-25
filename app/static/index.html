@@ -1463,6 +1463,10 @@
               <span class="games-sound-label">Звук игр</span>
             </button>
             <button id="games-refresh-btn" class="btn ghost tiny" type="button">Обновить</button>
+            <button id="games-min-btn" class="btn ghost tiny games-min-btn" type="button" title="Свернуть игру в мини-окно" aria-label="Свернуть игру в мини-окно" disabled>
+              <svg class="icon"><use href="#i-pip"></use></svg>
+              <span class="games-min-label">Свернуть</span>
+            </button>
             <button id="games-close-btn" class="btn ghost tiny" type="button">Закрыть <span class="games-esc">(Esc)</span></button>
           </div>
         </header>
@@ -1505,6 +1509,19 @@
           </section>
         </div>
       </div>
+    </div>
+
+    <div id="game-mini" class="game-mini" role="region" aria-label="Мини-окно игры" hidden>
+      <div class="game-mini-head">
+        <svg class="icon"><use href="#i-pip"></use></svg>
+        <span id="game-mini-title" class="game-mini-title"></span>
+        <span id="game-mini-table" class="game-mini-table"></span>
+      </div>
+      <p id="game-mini-status" class="game-mini-status"></p>
+      <button id="game-mini-expand" class="btn primary tiny game-mini-expand" type="button" title="Развернуть" aria-label="Развернуть">
+        <svg class="icon"><use href="#i-expand"></use></svg>
+        <span>Развернуть</span>
+      </button>
     </div>
 
     <div id="chat-menu" class="chat-menu" role="menu" aria-label="Действия с сообщением" hidden></div>

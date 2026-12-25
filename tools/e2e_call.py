@@ -339,6 +339,10 @@ def start_js(name: str, mode: str, target: str | None = None) -> str:
         host, _, port = str(target).rpartition(":")
         parts.extend(
             [
+                # Код комнаты из сохранённых настроек хоста перебил бы адрес,
+                # переданный проверкой: startCall сначала разворачивает код.
+                "  const codeInput = document.getElementById('room-code-input');",
+                "  if (codeInput) { codeInput.value = ''; }",
                 "  window.GarnyDS.state.allowSelf = true;",
                 # Адрес задаём программно: поля с IP на экране больше нет.
                 f"  return Promise.resolve("

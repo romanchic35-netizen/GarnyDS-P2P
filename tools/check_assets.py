@@ -129,6 +129,25 @@ for name in ("rnnoise.wasm", "LICENSE", "README.md"):
 app_js_wasm = "/static/vendor/rnnoise/rnnoise.wasm" in src
 lines.append(f"app.js загружает rnnoise.wasm: {app_js_wasm}")
 
+# ---------------------- очиститель звука демонстрации ----------------------- #
+screen_worklet = ROOT / "app" / "static" / "screen-audio-worklet.js"
+screen_ok = screen_worklet.is_file()
+lines.append(f"screen-audio-worklet.js: {'есть' if screen_ok else 'ОТСУТСТВУЕТ'}")
+if screen_ok:
+    screen_src = screen_worklet.read_text(encoding="utf-8")
+    screen_registered = "registerProcessor(\"garnyds-screen-mix\"" in screen_src
+    lines.append(f"процессор garnyds-screen-mix зарегистрирован: {screen_registered}")
+    for forbidden in ("new URL(", "await import(", "document.", "window."):
+        if forbidden in screen_src:
+            lines.append(
+                f"ВНИМАНИЕ: в screen-audio-worklet.js используется {forbidden} "
+                "(недоступно в AudioWorkletGlobalScope)"
+            )
+lines.append(
+    "app.js подключает screen-audio-worklet.js: "
+    f"{'/static/screen-audio-worklet.js' in src}"
+)
+
 # -------------------------------- зависимости ------------------------------- #
 deps = []
 for module in (

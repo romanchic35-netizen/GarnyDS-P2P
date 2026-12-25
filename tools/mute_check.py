@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import main as app_main  # noqa: E402
 from e2e_call import (  # noqa: E402
+    CAM_ON_JS,
     Page,
     debugger_url,
     find_edge,
@@ -261,6 +262,12 @@ async def drive(port: int, host_ws: str, guest_ws: str) -> bool:
             % await guest.eval(start_js("Гость", "guest", target))
         )
 
+        # Камера по умолчанию выключена: без видеотрека mesh не считается
+        # установленным (mesh_ok ждёт у участника и звук, и видео).
+        report(
+            "камера для проверки видео: хост=%s, гость=%s"
+            % (await host.eval(CAM_ON_JS), await guest.eval(CAM_ON_JS))
+        )
         host_ok, _ = await wait_mesh(host, "хост", 1, timeout=60)
         guest_ok, guest_snapshot = await wait_mesh(guest, "гость", 1, timeout=60)
         report(
