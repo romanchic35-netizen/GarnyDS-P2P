@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.7"
+APP_VERSION = "4.5.8"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -9678,7 +9678,12 @@ class DesktopApi:
         return True
 
     def open_game_mini(
-        self, table_id: str = "", title: str = "", peer_id: str = "", name: str = ""
+        self,
+        table_id: str = "",
+        title: str = "",
+        peer_id: str = "",
+        name: str = "",
+        room: str = "",
     ) -> bool:
         """Открывает партию в отдельном компактном окне поверх всех окон.
 
@@ -9713,11 +9718,19 @@ class DesktopApi:
             window_title = (MINI_WINDOW_TITLE + " · " + label) if label else MINI_WINDOW_TITLE
         else:
             window_title = MINI_LOBBY_TITLE
+        # Адрес сервера комнаты: мини-окно открыто с локального сервера
+        # приложения, а столы комнаты живут на сервере комнаты. Без него гость
+        # видел в окне зала пустой список столов.
+        room_url = str(room or "").strip()
+        if not room_url.startswith(("http://", "https://")):
+            room_url = ""
         params = {
             "mini": "1",
             "peer": str(peer_id or "").strip(),
             "name": str(name or "").strip(),
         }
+        if room_url:
+            params["room"] = room_url[:200]
         if raw:
             params["table"] = ident
         else:

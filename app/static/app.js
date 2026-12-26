@@ -21175,6 +21175,7 @@
       lobby: params.get("lobby") === "1",
       peer: String(params.get("peer") || "").trim(),
       name: String(params.get("name") || "").trim(),
+      room: String(params.get("room") || "").trim(),
     };
   }
 
@@ -21256,6 +21257,11 @@
     }
     if (params.name) {
       state.name = params.name;
+    }
+    if (params.room && /^https?:\/\//i.test(params.room)) {
+      // Сервер комнаты: столы комнаты живут на нём, а окно открыто с локального
+      // сервера приложения. Без этого гость видел в окне зала пустой список.
+      state.roomBase = params.room;
     }
     try {
       applyLang(readLangChoice(), { silent: true });
@@ -22469,7 +22475,8 @@
         tableId,
         tableId ? String(table.title || "") : "",
         gamesPeerId(),
-        gamesPlayerName()
+        gamesPlayerName(),
+        roomBase()
       )
     )
       .then((opened) => {
@@ -22542,6 +22549,13 @@
   }
 
   function openGames() {
+    if ((state.cinemaOpen || state.cinemaSolo) && gamesMiniNativeAvailable()) {
+      // Фильм идёт в кинозале — не закрываем его: игры открываются в отдельном
+      // окне поверх всех, кино продолжает играть.
+      if (openGameMiniWindow()) {
+        return;
+      }
+    }
     if (state.cinemaOpen) {
       closeCinema();
     }
