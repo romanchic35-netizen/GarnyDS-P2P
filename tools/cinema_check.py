@@ -144,8 +144,27 @@ def static_checks() -> None:
             "cinemaSetClock(target, !video.paused);",
             "app.js: перемотка транскода сдвигает общие часы",
         ),
+        ("function onCinemaKeyCapture", "app.js: клавиши кинозала в фазе захвата"),
+        (
+            'addEventListener("keydown", onCinemaKeyCapture, true)',
+            "app.js: захват клавиш кинозала раньше нативного плеера",
+        ),
+        ("function cinemaMediaKey", "app.js: медиа-клавиши клавиатуры и гарнитуры"),
+        ("MediaFastForward", "app.js: медиа-клавиша перемотки вперёд"),
+        ("MediaRewind", "app.js: медиа-клавиша перемотки назад"),
+        ("function cinemaToggleMute", "app.js: клавиша M глушит фильм"),
+        ("function cinemaKeysBlocked", "app.js: окна поверх кинозала не отдают клавиши"),
     ):
         report(f"{name}: {'есть' if needle in js else 'ОТСУТСТВУЕТ'}", needle in js)
+
+    report(
+        "app.js: ползунки громкости и перемотки не считаются полем ввода",
+        "const soft = [" in js and '"range",' in js,
+    )
+    report(
+        "index.html: подсказка кинозала про паузу и медиа-клавишу ⏯",
+        "Пробел или ⏯ — пауза" in html,
+    )
 
     report(
         "index.html: кнопка разворота видео в плеере есть, в шапке кинозала нет",

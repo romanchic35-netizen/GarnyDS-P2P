@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.6"
+APP_VERSION = "4.5.7"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -4330,7 +4330,7 @@ def create_share_app(registry: FileRegistry) -> FastAPI:
     async def share_health() -> JSONResponse:
         return JSONResponse({"status": "ok", "files": registry.count()})
 
-    @app.get("/download/{file_id}")
+    @app.api_route("/download/{file_id}", methods=["GET", "HEAD"])
     async def share_download(file_id: str) -> FileResponse:
         entry = registry.get(file_id)
         if entry is None:
@@ -4346,7 +4346,7 @@ def create_share_app(registry: FileRegistry) -> FastAPI:
             headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"},
         )
 
-    @app.get("/media/{file_id}")
+    @app.api_route("/media/{file_id}", methods=["GET", "HEAD"])
     async def share_media(file_id: str) -> FileResponse:
         """Видео для «Кинозала»: inline-ответ с корректным MIME и Range (перемотка).
 
@@ -5540,10 +5540,12 @@ def create_app(
     def own_host_addresses() -> set:
         """Адреса этого компьютера: по ним видно «петлю» NAT у файлов.
 
-        Если IP участника совпал с внешним адресом роутера, значит его пакеты
-        пришли через этот же роутер: запрос к такому адресу изнутри комнаты
-        часто не возвращается (hairpin NAT), поэтому вместо него берётся
-        локальный 127.0.0.1.
+        Сюда входят только адреса, реально поднятые на интерфейсах этого ПК.
+        Публичный/внешний IP из STUN/UPnP сюда добавлять нельзя: в виртуальной
+        сети или за общим NAT он совпадает у разных участников, и адреса
+        других участников ошибочно признавались «своими» — вместо их адреса
+        подставлялся 127.0.0.1, запрос зацикливался на самом сервере и файл
+        не скачивался. Петлю NAT, когда она есть, ловит счётчик X-GarnyDS-Hop.
         """
         found = {"127.0.0.1", "::1", "localhost"}
         try:
@@ -5556,14 +5558,6 @@ def create_app(
                 found.add(str(address))
         except Exception:  # noqa: BLE001
             pass
-        try:
-            status = current_ip_status()
-        except Exception:  # noqa: BLE001
-            status = {}
-        for key in ("ip", "publicIp", "externalIp", "localIp"):
-            value = str(status.get(key) or "").strip()
-            if value:
-                found.add(value)
         return found
 
     def own_endpoints() -> set:

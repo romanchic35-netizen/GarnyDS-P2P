@@ -8,8 +8,6 @@
     и отдельно — совместимость со старым мини-раздатчиком (port);
   * резервный путь: закрытые порты владельца → файл идёт потоком через
     WebSocket комнаты (file_need + бинарные кадры), Range тоже работает;
-  * копия на сервере комнаты (кнопка «Через сервер»): после неё файл
-    отдаётся с диска хоста, а не через туннель;
   * недоступный владелец → 502 с причиной вместо молчаливой потери файла;
   * /api/files/<id>/stream отдаёт видео с корректным MIME для кинозала;
   * неизвестный file_id → 404, вышедший участник → файла в комнате нет;
@@ -100,8 +98,6 @@ def static_checks() -> None:
         ("class FileTunnelHub", "main.py: передача файлов через WS (туннель)"),
         ("def prepare_file_tunnel", "main.py: сервер просит файл у владельца по WS"),
         ("def tunnel_stream_response", "main.py: поток из туннеля без копии на диске"),
-        ("def iter_tunnel_chunks", "main.py: чтение туннеля для копии на сервере"),
-        ('@app.post("/api/files/push")', "main.py: копия файла на сервере комнаты"),
         ("FILE_DIRECT_COOLDOWN", "main.py: пауза прямого пути после отказа"),
         ('scheme: Any = "https",', "main.py: объявление принимает схему владельца"),
         ('"scheme": scheme_value,', "main.py: схема хранится в записи файла"),
@@ -231,16 +227,15 @@ def static_checks() -> None:
         ("roomPort: ownRoomPort()", "app.js: объявление несёт порт комнаты"),
         ("const DROP_FILE_LIMIT = 512 * 1024 * 1024;",
          "app.js: перетаскивание ограничено 512 МБ"),
-        ("async function uploadWithoutProgress",
-         "app.js: повтор загрузки через fetch без прогресса"),
+        ("async function uploadCinemaFile",
+         "app.js: фильм кинозала загружается на сервер комнаты"),
         ("Не удалось прочитать перетащенный файл",
          "app.js: подсказка, когда перетаскивание не прочиталось"),
-        ("Не удалось загрузить файл",
+        ("Не удалось загрузить видео",
          "app.js: ошибка загрузки не проглатывается"),
         ("state.roomBase = baseFromWsUrl(url);", "app.js: адрес комнаты из приглашения"),
         ("function serveFileTunnel", "app.js: файл уходит через сокет комнаты"),
         ('case "file_need"', "app.js: сервер просит файл по WS"),
-        ("function pushFileToServer", "app.js: кнопка «Через сервер»"),
         ("tunnel: true,", "app.js: объявление несёт флаг tunnel"),
         ("function ownFileScheme", "app.js: схема своего сервера (в APK http)"),
         ("scheme: ownFileScheme(),", "app.js: объявление несёт схему владельца"),
@@ -318,19 +313,6 @@ def http_get(
     except urllib.error.HTTPError as exc:
         normalized = {name.lower(): value for name, value in (exc.headers or {}).items()}
         return int(exc.code), normalized, exc.read()
-
-
-def http_post(url: str, payload: Dict[str, Any]) -> Tuple[int, bytes]:
-    """POST JSON на сервер комнаты без requests (как app.js: кнопка «Через сервер»)."""
-    data = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            return int(response.status), response.read()
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read()
 
 
 def disk_snapshot() -> Dict[str, int]:
@@ -595,53 +577,6 @@ async def ws_flow(
         and body == DATA[1000:2000]
         and headers.get("content-range") == f"bytes 1000-1999/{len(DATA)}",
     )
-
-    # Кнопка «Через сервер»: копия файла комнаты на диске хоста, после неё
-    # файл отдаётся уже локально (перемотка в кинозале не ждёт отправителя).
-    owner = asyncio.create_task(serve_tunnel(guest, tunnel_path))
-    push = asyncio.create_task(
-        asyncio.to_thread(
-            http_post, f"{api}/api/files/push", {"fileId": tunnel_entry["id"]}
-        )
-    )
-    push_status, push_body = await push
-    await stop_task(owner)
-    try:
-        pushed = json.loads(push_body.decode("utf-8", "replace"))
-    except ValueError:
-        pushed = {}
-    report(
-        "копия на сервере комнаты: %s %s"
-        % (push_status, push_body.decode("utf-8", "replace")[:80]),
-        push_status == 200
-        and pushed.get("ok") is True
-        and int(pushed.get("size") or 0) == len(DATA),
-    )
-
-    copy_entry = host_registry.get(tunnel_entry["id"]) or {}
-    copy_path = Path(str(copy_entry.get("path") or ""))
-    report(
-        "копия зарегистрирована под тем же fileId",
-        copy_path.is_file() and copy_path.stat().st_size == len(DATA),
-    )
-    status, headers, body = http_get(tunnel_url)
-    report(
-        "после копии файл отдаётся с диска хоста: %s" % status,
-        status == 200
-        and body == DATA
-        and headers.get("x-garnyds-relay") != "ws",
-    )
-    # Убираем копию, иначе проверка «на диск хоста не записано байт» провалится.
-    # Windows освобождает файл после закрытия ответа не сразу, поэтому пробуем
-    # удалить несколько раз с короткой паузой.
-    copy_entry = host_registry.get(tunnel_entry["id"]) or {}
-    copy_file = Path(str(copy_entry.get("path") or ""))
-    for attempt in range(8):
-        try:
-            copy_file.unlink(missing_ok=True)
-            break
-        except OSError:
-            time.sleep(0.25)
 
     await guest.send(json.dumps({
         "type": "cinema_load",

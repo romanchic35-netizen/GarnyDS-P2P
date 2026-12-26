@@ -126,6 +126,7 @@
     updateBtn: $("update-btn"),
     updateDot: $("update-dot"),
     updateModal: $("update-modal"),
+    updateTitle: $("update-title"),
     updateCloseX: $("update-close-x"),
     updateCloseBtn: $("update-close-btn"),
     updateCheckBtn: $("update-check-btn"),
@@ -718,6 +719,9 @@
     // переключают качество и озвучку с сохранением времени просмотра.
     cinemaCurrent: null,
     guestView: false,
+    // Окно «Доступно новое обновление» само всплывает один раз за запуск:
+    // фоновая проверка нашла новую версию — показываем её человеку.
+    updateAutoShown: false,
     // Экономия ресурсов: auto — следить за играми, manual — включено вручную,
     // active — режим реально работает сейчас.
     perf: {
@@ -2182,6 +2186,7 @@
       "In the “Email” window you can add friends' addresses and send them an invitation by mail. The app checks “Inbox” and “Spam”: a letter from a friend in the list opens the room right away. If the letter is missing, open “Spam” in your mailbox and press “Not spam”.",
     "Приглашения по почте": "Email invitations",
     "Обновление GarnyDS": "GarnyDS update",
+    "Доступно новое обновление": "New update available",
     "Доступно обновление GarnyDS": "GarnyDS update available",
     "Доступно обновление GarnyDS {version}": "GarnyDS {version} update available",
     "Обновление": "Update",
@@ -2203,6 +2208,7 @@
     "Устанавливаю… приложение перезапустится.":
       "Installing… the app will restart.",
     "Ошибка обновления: {error}": "Update error: {error}",
+    "Отложить": "Remind later",
     "Позже": "Later",
     "Обновить сейчас": "Update now",
     "Скачать и установить": "Download and install",
@@ -3664,6 +3670,31 @@
   const UPDATE_POLL_MS = 1500;
   let updateTimer = null;
   let updateActionPending = false;
+  // Версия, которую человек отложил: окно само больше не всплывает, пока не
+  // выйдет следующая версия. Хранится в localStorage, как настройки звука,
+  // чтобы переживать перезапуск приложения.
+  const UPDATE_DEFER_KEY = "garnyds.update.deferred";
+
+  function updateDeferredVersion() {
+    try {
+      return String(window.localStorage.getItem(UPDATE_DEFER_KEY) || "").trim();
+    } catch (error) {
+      /* localStorage может быть недоступен */
+      return "";
+    }
+  }
+
+  function deferUpdate(version) {
+    const value = String(version || "").trim();
+    if (!value) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(UPDATE_DEFER_KEY, value);
+    } catch (error) {
+      /* приватный режим браузера может запрещать localStorage */
+    }
+  }
 
   function updateInfo() {
     if (!state.update || typeof state.update !== "object") {
@@ -3745,6 +3776,13 @@
 
     const modalOpen = Boolean(ui.updateModal && !ui.updateModal.hidden);
     if (modalOpen) {
+      if (ui.updateTitle) {
+        // Заголовок зависит от повода: «доступно новое обновление» при
+        // найденном релизе, иначе обычное название окна.
+        ui.updateTitle.textContent = available
+          ? t("Доступно новое обновление")
+          : t("Обновление GarnyDS");
+      }
       if (ui.updateLead) {
         if (available && latest && current) {
           ui.updateLead.textContent = t("Версия {from} → {to}: доступно обновление.", {
@@ -3803,7 +3841,7 @@
         ui.updateInstallBtn.disabled = !available || busy;
         ui.updateInstallBtn.textContent = apkMode
           ? t("Скачать APK")
-          : t("Скачать и установить");
+          : t("Скачать");
       }
       if (ui.updateCheckBtn) {
         ui.updateCheckBtn.disabled =
@@ -3817,6 +3855,7 @@
       }
     }
     syncUpdatePolling();
+    maybeAutoShowUpdate(info);
   }
 
   function updatePollNeeded() {
@@ -3900,9 +3939,71 @@
     refreshUpdateStatus();
   }
 
+  // Открытые окна и звонок, поверх которых новость об обновлении не показываем:
+  // сначала человек заканчивает дело, окно всплывёт при следующей проверке.
+  function updatePromptBlocked() {
+    if (state.inCall) {
+      return true;
+    }
+    if (ui.overlay && ui.overlay.classList.contains("is-visible")) {
+      return true;
+    }
+    if (state.cinemaOpen || state.cinemaSolo) {
+      return true;
+    }
+    const openModals = document.querySelectorAll(".guide-modal.is-visible");
+    for (let index = 0; index < openModals.length; index += 1) {
+      if (openModals[index] !== ui.updateModal) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Автопоказ при запуске: фоновая проверка нашла новую версию — сами
+  // открываем окно «Доступно новое обновление». Один раз за запуск и не чаще
+  // раза на версию: «Отложить» запоминает версию до следующего релиза.
+  function maybeAutoShowUpdate(data) {
+    const info = data && typeof data === "object" ? data : updateInfo();
+    if (state.guestView || state.updateAutoShown) {
+      return false;
+    }
+    const latest = String(info.latest || "").trim();
+    const stage = String(info.stage || "idle").trim();
+    if (!info.available || !latest) {
+      return false;
+    }
+    if (String(info.mode || "none") === "none") {
+      return false;
+    }
+    if (stage === "downloading" || stage === "installing" || stage === "error") {
+      return false;
+    }
+    if (latest === updateDeferredVersion()) {
+      return false;
+    }
+    if (document.hidden || updatePromptBlocked()) {
+      return false;
+    }
+    if (!ui.updateModal || !ui.updateModal.hidden) {
+      return false;
+    }
+    // Флаг ставится до показа: showUpdateModal сам перечитывает статус, и
+    // повторный renderUpdate не должен открывать окно по кругу.
+    state.updateAutoShown = true;
+    showUpdateModal();
+    return true;
+  }
+
   function hideUpdateModal() {
     if (!ui.updateModal) {
       return;
+    }
+    const info = updateInfo();
+    if (info.available && String(info.latest || "").trim()) {
+      // Закрыл вручную: версия отложена до следующей — окно само больше не
+      // всплывает, напомнит только новый релиз. Точка в шапке остаётся.
+      deferUpdate(info.latest);
     }
     ui.updateModal.classList.remove("is-visible");
     ui.updateModal.hidden = true;
@@ -11331,6 +11432,33 @@
     return true;
   }
 
+  // Клавиша M при открытом кинозале глушит фильм, а не микрофон звонка.
+  // Желаемая громкость при этом сохраняется: включаем звук обратно той же.
+  function cinemaToggleMute() {
+    const video = ui.cinemaVideo;
+    if (!cinemaControlReady() || !video) {
+      return false;
+    }
+    if (video.muted) {
+      if (state.cinemaSoundBlocked) {
+        return cinemaEnableSound();
+      }
+      video.muted = false;
+      if (!(Number(state.cinemaVolume) > 0)) {
+        state.cinemaVolume = 0.7;
+        if (ui.cinemaVolume) {
+          ui.cinemaVolume.value = "0.7";
+        }
+      }
+      cinemaApplyVolume();
+      flashCinema(`🔊 Звук включён · ${Math.round(state.cinemaVolume * 100)}%`);
+    } else {
+      video.muted = true;
+      flashCinema("🔇 Звук выключен");
+    }
+    return true;
+  }
+
   // Узнаёт у сервера, можно ли играть файл напрямую или нужен ffmpeg.
   async function probeCinemaMedia(fileId) {
     const id = String(fileId || "");
@@ -11567,6 +11695,11 @@
     syncMediaSession();
     if (ui.cinemaUrlInput) {
       ui.cinemaUrlInput.value = state.cinemaSource.link;
+      // Фокус уходит с поля ссылки: иначе пробел печатал бы пробел в строке,
+      // а не ставил фильм на паузу.
+      if (document.activeElement === ui.cinemaUrlInput) {
+        ui.cinemaUrlInput.blur();
+      }
     }
     video.hidden = false;
     video.playbackRate = 1;
@@ -20306,6 +20439,8 @@
     updateGridCount();
     updateLocalCard();
     updateLanUi();
+    // Звонок закончился: окно «Доступно новое обновление» больше не мешает.
+    maybeAutoShowUpdate(updateInfo());
     stopKeepAlive();
     stopMicWatch();
     stopPingLoop();
@@ -20683,6 +20818,9 @@
     }
     document.addEventListener("click", resumeBlockedAudio, true);
     document.addEventListener("keydown", onGlobalKey);
+    // Кинозал слушает клавиши первым, в фазе захвата: нативные кнопки <video>
+    // и ползунки перемотки/громкости иначе забирают пробел и стрелки себе.
+    document.addEventListener("keydown", onCinemaKeyCapture, true);
     window.addEventListener("beforeunload", () => {
       // Перекодировщик фильма живёт на сервере комнаты: без этого запроса
       // ffmpeg продолжал бы читать файл после закрытия окна зрителя.
@@ -20695,12 +20833,33 @@
     });
   }
 
+  // Поля, где пробел и стрелки печатают текст или двигают значение, забирают
+  // клавиши себе. Ползунки громкости и перемотки кинозала сюда не входят:
+  // при фокусе на них пробел остаётся паузой фильма.
   function isTypingTarget(target) {
     if (!target || !target.tagName) {
       return false;
     }
     const tag = target.tagName.toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+    if (tag === "textarea" || tag === "select" || target.isContentEditable) {
+      return true;
+    }
+    if (tag !== "input") {
+      return false;
+    }
+    const type = String(target.type || "text").toLowerCase();
+    const soft = [
+      "range",
+      "checkbox",
+      "radio",
+      "file",
+      "button",
+      "submit",
+      "reset",
+      "color",
+      "image",
+    ];
+    return soft.indexOf(type) === -1;
   }
 
   function onGlobalKey(event) {
@@ -20714,30 +20873,6 @@
     // Раскладка может быть русской: буквенные горячие клавиши ловим и по коду.
     const code = String(event.code || "");
     const letter = (name) => code === `Key${name.toUpperCase()}` || key === name;
-    // Медиа-клавиши клавиатуры и гарнитуры управляют фильмом даже при фокусе
-    // в поле ввода: они обрабатываются раньше проверки isTypingTarget.
-    if (cinemaControlReady()) {
-      if (code === "MediaTrackNext") {
-        event.preventDefault();
-        cinemaNudge(30);
-        return;
-      }
-      if (code === "MediaTrackPrevious") {
-        event.preventDefault();
-        cinemaNudge(-30);
-        return;
-      }
-      if (code === "MediaStop") {
-        event.preventDefault();
-        cinemaTogglePlay();
-        return;
-      }
-      if (code === "MediaPlayPause" || code === "MediaPlay" || code === "MediaPause") {
-        event.preventDefault();
-        cinemaTogglePlay();
-        return;
-      }
-    }
     if (key === "escape" && ui.browserWarnModal && !ui.browserWarnModal.hidden) {
       event.preventDefault();
       hideBrowserWarn();
@@ -20794,28 +20929,8 @@
       toggleCinemaPip();
       return;
     }
-    if (state.cinemaCatalogOpen) {
-      // Пока открыто окно выбора фильма, клавиши плеера не перехватываем:
-      // стрелки и пробел нужны для списка и кнопок каталога.
-    } else if (cinemaControlReady()) {
-      // Пробел — пауза, стрелки — перемотка (±10 с, с Shift ±30 с) и громкость.
-      if (key === " " || key === "spacebar" || code === "Space") {
-        event.preventDefault();
-        cinemaTogglePlay();
-        return;
-      }
-      if (key === "arrowleft" || key === "arrowright") {
-        event.preventDefault();
-        const step = event.shiftKey ? 30 : 10;
-        cinemaNudge(key === "arrowright" ? step : -step);
-        return;
-      }
-      if (key === "arrowup" || key === "arrowdown") {
-        event.preventDefault();
-        cinemaVolumeNudge(key === "arrowup" ? 0.05 : -0.05);
-        return;
-      }
-    }
+    // Пробел, стрелки, M и медиа-клавиши кинозала обрабатываются раньше, в
+    // onCinemaKeyCapture: нативный плеер и ползунки не должны их забирать.
     if (key === "escape" && state.bansOpen) {
       event.preventDefault();
       closeBansModal();
@@ -20844,10 +20959,15 @@
     if (!state.inCall) {
       return;
     }
-    if (key === "m") {
+    if (letter("m")) {
+      // Пока в кинозале идёт фильм, M глушит его (см. onCinemaKeyCapture), а не
+      // микрофон: иначе клавиша выключала бы голос вместо звука фильма.
+      if (state.cinemaOpen && cinemaControlReady()) {
+        return;
+      }
       event.preventDefault();
       toggleMic();
-    } else if (key === "v") {
+    } else if (letter("v")) {
       event.preventDefault();
       toggleCam();
     } else if (key === "n") {
@@ -20869,6 +20989,117 @@
       }
     }
   }
+  // Окна поверх кинозала: пока они открыты, пробел и стрелки принадлежат им.
+  function cinemaKeysBlocked() {
+    return Boolean(
+      state.cinemaCatalogOpen ||
+        state.rulesOpen ||
+        state.bansOpen ||
+        state.gamesOpen ||
+        state.stageId ||
+        (ui.browserWarnModal && !ui.browserWarnModal.hidden) ||
+        (ui.inviteModal && !ui.inviteModal.hidden) ||
+        (ui.overlay && ui.overlay.classList.contains("is-visible")) ||
+        guideVisible()
+    );
+  }
+
+  // Медиа-клавиши клавиатуры и гарнитуры: ⏯, ⏹, ⏭, ⏮, ⏪, ⏩. Работают при
+  // любом фокусе — даже когда курсор стоит в поле ввода ссылки.
+  function cinemaMediaKey(event, code) {
+    if (!cinemaControlReady()) {
+      return false;
+    }
+    const video = ui.cinemaVideo;
+    const paused = !video || video.paused;
+    const handled = (run) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Удержание клавиши не должно дёргать паузу туда-сюда.
+      if (!event.repeat) {
+        run();
+      }
+      return true;
+    };
+    if (code === "MediaPlayPause") {
+      return handled(() => cinemaTogglePlay());
+    }
+    if (code === "MediaPlay") {
+      return handled(() => {
+        if (paused) {
+          cinemaTogglePlay();
+        }
+      });
+    }
+    if (code === "MediaPause" || code === "MediaStop") {
+      return handled(() => {
+        if (!paused) {
+          cinemaTogglePlay();
+        }
+      });
+    }
+    if (code === "MediaTrackNext" || code === "MediaFastForward") {
+      return handled(() => cinemaNudge(30));
+    }
+    if (code === "MediaTrackPrevious" || code === "MediaRewind") {
+      return handled(() => cinemaNudge(-30));
+    }
+    return false;
+  }
+
+  // Кинозал забирает клавиши первым: иначе нативные кнопки <video controls>
+  // (фокус после клика по плееру, полный экран) и ползунки перемотки/громкости
+  // «съедают» пробел и стрелки, и пауза с клавиатуры не срабатывает.
+  function onCinemaKeyCapture(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    const code = String(event.code || "");
+    const key = String(event.key || "").toLowerCase();
+    if (cinemaMediaKey(event, code)) {
+      return;
+    }
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+      return;
+    }
+    if (!cinemaControlReady() || cinemaKeysBlocked()) {
+      return;
+    }
+    // В поле ввода пробел печатает пробел, а стрелки двигают курсор.
+    if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) {
+      return;
+    }
+    if (code === "Space" || key === " " || key === "spacebar") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        cinemaTogglePlay();
+      }
+      return;
+    }
+    if (key === "arrowleft" || key === "arrowright") {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = event.shiftKey ? 30 : 10;
+      cinemaNudge(key === "arrowright" ? step : -step);
+      return;
+    }
+    if (key === "arrowup" || key === "arrowdown") {
+      event.preventDefault();
+      event.stopPropagation();
+      cinemaVolumeNudge(key === "arrowup" ? 0.05 : -0.05);
+      return;
+    }
+    if (key === "m" || code === "KeyM") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        cinemaToggleMute();
+      }
+      return;
+    }
+  }
+
   // ------------------- Кнопка «Назад» на телефоне --------------------------- //
   // В комнате системная кнопка «Назад» сначала закрывает открытые панели
   // (игры, кинозал, развёрнутый участник, чат), и только следующим нажатием
@@ -27527,6 +27758,12 @@
     rename: sendRename,
     refreshNetwork,
     refreshVersion,
+    refreshUpdateStatus,
+    showUpdateModal,
+    hideUpdateModal,
+    installUpdate,
+    maybeAutoShowUpdate,
+    updateDeferredVersion,
     refreshShareInfo,
     refreshMicrophones,
     applyMicDevice,

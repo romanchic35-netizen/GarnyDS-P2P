@@ -9,7 +9,7 @@
 ; app/bear_ico.png; картинки рисует tools/make_installer_assets.py.
 
 #ifndef AppVersion
-  #define AppVersion "4.5.6"
+  #define AppVersion "4.5.7"
 #endif
 
 #define AppName "GarnyDS"

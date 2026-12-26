@@ -10,7 +10,12 @@
   файле (его держит установщик) и не создаёт несуществующую папку;
 * ``cleanup_update_leftovers`` в ``main.py``: папка ``updates`` очищается при
   старте, занятый файл даёт повтор попытки, отсутствующая папка не создаётся;
-* ``_download`` удаляет недокачанный ``*.part`` при обрыве загрузки.
+* ``_download`` удаляет недокачанный ``*.part`` при обрыве загрузки;
+* статика интерфейса: окно «Доступно новое обновление» всплывает само
+  (``maybeAutoShowUpdate``), «Отложить» помнит версию в ``localStorage``
+  (``garnyds.update.deferred``), автопоказ ждёт звонка и закрытых окон,
+  гость его не получает, а в ``index.html`` есть заголовок и кнопки
+  «Скачать» / «Отложить». Живой сценарий — ``tools/update_prompt_ui_check.py``.
 
 Запуск: python tools/updater_check.py
 Отчёт: tools/updater_report.txt
@@ -106,6 +111,39 @@ def static_checks() -> None:
         and "before_launch()" in updater_src
         and "def release_single_instance(" in main_src
         and main_src.count("release_single_instance") >= 2,
+    )
+    js_src = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    html_src = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    report(
+        "app.js: окно «Доступно новое обновление» всплывает само при запуске",
+        "function maybeAutoShowUpdate(" in js_src
+        and "maybeAutoShowUpdate(info);" in js_src
+        and "state.updateAutoShown = true;" in js_src
+        and "showUpdateModal();" in js_src,
+    )
+    report(
+        "app.js: «Отложить» помнит версию до следующей (localStorage)",
+        'const UPDATE_DEFER_KEY = "garnyds.update.deferred"' in js_src
+        and "function deferUpdate(" in js_src
+        and "deferUpdate(info.latest);" in js_src
+        and "latest === updateDeferredVersion()" in js_src,
+    )
+    report(
+        "app.js: автопоказ не мешает звонку, кинозалу и открытым окнам",
+        "function updatePromptBlocked(" in js_src
+        and "if (state.inCall) {" in js_src
+        and '.querySelectorAll(".guide-modal.is-visible")' in js_src
+        and "state.cinemaOpen || state.cinemaSolo" in js_src,
+    )
+    report(
+        "app.js: браузерный гость автопоказ не получает",
+        "state.guestView || state.updateAutoShown" in js_src,
+    )
+    report(
+        "index.html: заголовок и кнопки «Скачать» / «Отложить»",
+        '<h3 id="update-title">Доступно новое обновление</h3>' in html_src
+        and 'id="update-close-btn" class="btn ghost" type="button">Отложить<' in html_src
+        and 'id="update-install-btn" class="btn primary" type="button">Скачать<' in html_src,
     )
 
 

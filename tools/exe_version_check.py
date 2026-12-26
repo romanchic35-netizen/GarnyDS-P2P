@@ -2,7 +2,7 @@
 
 Скрипт читает архив PyInstaller внутри dist\\GarnyDS\\GarnyDS.exe (байткод main
 и PYZ) и файлы _internal (статика static\\...) и проверяет:
-  * версию приложения внутри байткода (APP_VERSION = 4.5.4, старых 4.5.3, 4.5.2, 4.5.1, 4.5.0, 4.4.3, 4.4.2, 4.4.1, 4.4.0, 4.3.3, 4.3.1, 4.2.3, 4.2.2, 4.2.0, 4.1.1, 4.1.0, 4.0.0, 3.6.0, 3.5.5, 3.5.4, 3.2.7,
+  * версию приложения внутри байткода (APP_VERSION = 4.5.7, старых 4.5.6, 4.2.3, 3.6.0, 3.2.7,
     3.2.4, 3.2.3, 3.2.2, 3.1.0 и 2.11.1 нет);
   * настройку pywebview IGNORE_SSL_ERRORS (иначе окно показывает ошибку TLS);
   * скачивание файлов с пиров (open_peer_url: повтор без проверки сертификата);
@@ -39,8 +39,8 @@ ONEDIR_EXE = APP_DIR / "GarnyDS.exe"
 ONEFILE_EXE = DIST / "GarnyDS.exe"
 OUT = ROOT / "tools" / "exe_version_report.txt"
 
-EXPECTED_VERSION = "4.5.5"
-PREV_VERSION = "4.5.4"
+EXPECTED_VERSION = "4.5.7"
+PREV_VERSION = "4.5.6"
 PREV_VERSION2 = "4.2.3"
 OLD_VERSION = "3.6.0"
 OLD_VERSION2 = "3.2.7"
@@ -432,10 +432,6 @@ def main() -> int:
                 <= names
                 and "file_need" in constants,
             )
-            report(
-                "файлы: копия на сервере комнаты (кнопка «Через сервер»)",
-                "/api/files/push" in constants and "iter_remote_chunks" in names,
-            )
 
         pyz_names = [name for name in toc if name.lower().endswith(".pyz")]
         modules: set[str] = set()
@@ -530,10 +526,6 @@ def main() -> int:
                 "function serveFileTunnel" in app_js
                 and 'case "file_need"' in app_js
                 and "tunnel: true," in app_js,
-            )
-            report(
-                "app.js: копия файла на сервере («Через сервер»)",
-                "/api/files/push" in app_js and "function pushFileToServer" in app_js,
             )
             report("app.js: гость не управляет экраном, файлами и LAN хоста",
                    "function roomHost" in app_js

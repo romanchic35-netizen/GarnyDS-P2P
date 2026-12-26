@@ -2406,6 +2406,8 @@ async def check_ui(page: Page) -> None:
     report("горячая клавиша K сворачивает и открывает кинозал",
            bool(closed) and bool(reopened))
 
+    await check_keys(page)
+
     await check_catalog(page)
 
     await check_history(page)
@@ -2775,6 +2777,169 @@ async def check_viewer_bar(page: Page) -> None:
         " ds.state.guestView = false;"
         " try { delete ds.ui.cinemaVideo.currentTime; } catch (error) {}"
         " ds.updateCinemaRoleUi(); ds.updateCinemaSeekUi();"
+        " return true;"
+        "})()"
+    )
+
+
+async def check_keys(page: Page) -> None:
+    """Горячие клавиши плеера: пробел, стрелки, M и медиа-клавиши клавиатуры.
+
+    Видео подменяется счётчиками play/pause: так видно каждое переключение
+    паузы, а нативные контролы <video> проверке не мешают.
+    """
+    ready = await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " if (!v) { return ''; }"
+        " window.__keys = { play: 0, pause: 0 };"
+        " window.__fakePaused = true;"
+        " Object.defineProperty(v, 'paused', { configurable: true,"
+        "   get: () => window.__fakePaused });"
+        " v.play = () => { window.__keys.play += 1; window.__fakePaused = false;"
+        "   return Promise.resolve(); };"
+        " v.pause = () => { window.__keys.pause += 1; window.__fakePaused = true; };"
+        " window.__press = (id, init) => {"
+        "   const node = typeof id === 'string' ? document.getElementById(id) : id;"
+        "   if (!node) { return null; }"
+        "   if (node.focus) { node.focus(); }"
+        "   window.__keys.play = 0;"
+        "   window.__keys.pause = 0;"
+        "   const event = new KeyboardEvent('keydown', Object.assign("
+        "     { bubbles: true, cancelable: true }, init));"
+        "   node.dispatchEvent(event);"
+        "   return { play: window.__keys.play, pause: window.__keys.pause,"
+        "     prevented: event.defaultPrevented,"
+        "     toggles: window.__keys.play + window.__keys.pause,"
+        "     active: (document.activeElement || {}).id || '' };"
+        " };"
+        " return 'ok';"
+        "})()"
+    )
+    report("клавиши кинозала: стенд готов", ready == "ok")
+    if ready != "ok":
+        return
+
+    async def press(target: str, init: dict) -> dict:
+        result = await page.eval(
+            "window.__press(%s, %s)" % (json.dumps(target), json.dumps(init))
+        )
+        await asyncio.sleep(0.25)
+        return result or {}
+
+    # 1. Пробел при фокусе на самом плеере: нативные контролы не перехватывают.
+    space_video = await press("cinema-video", {"key": " ", "code": "Space"})
+    report(
+        "пробел при фокусе на плеере включает просмотр (play=%s, pause=%s, focus=%s)"
+        % (
+            space_video.get("play"),
+            space_video.get("pause"),
+            space_video.get("active"),
+        ),
+        space_video.get("toggles") == 1
+        and space_video.get("play") == 1
+        and space_video.get("prevented") is True,
+    )
+    space_again = await press("cinema-video", {"key": " ", "code": "Space"})
+    report(
+        "второй пробел ставит паузу (pause=%s)" % space_again.get("pause"),
+        space_again.get("toggles") == 1 and space_again.get("pause") == 1,
+    )
+
+    # 2. Пробел при фокусе на ползунке перемотки: пауза, а не сдвиг ползунка.
+    seek_before = await page.eval("document.getElementById('cinema-seek').value")
+    space_seek = await press("cinema-seek", {"key": " ", "code": "Space"})
+    seek_after = await page.eval("document.getElementById('cinema-seek').value")
+    report(
+        "пробел при фокусе на ползунке перемотки — пауза фильма (toggles=%s)"
+        % space_seek.get("toggles"),
+        space_seek.get("toggles") == 1 and seek_before == seek_after,
+    )
+
+    # 3. В поле ссылки пробел печатает пробел, а не управляет фильмом.
+    space_input = await press("cinema-url-input", {"key": " ", "code": "Space"})
+    report(
+        "в поле ссылки пробел не переключает фильм",
+        space_input.get("toggles") == 0 and space_input.get("prevented") is False,
+    )
+
+    # 4. Медиа-клавиши клавиатуры работают даже при курсоре в поле ввода.
+    media_toggle = await press(
+        "cinema-url-input", {"key": "MediaPlayPause", "code": "MediaPlayPause"}
+    )
+    report(
+        "медиа-клавиша Play/Pause работает при курсоре в поле ввода (toggles=%s)"
+        % media_toggle.get("toggles"),
+        media_toggle.get("toggles") == 1 and media_toggle.get("prevented") is True,
+    )
+
+    # Перемотка медиа-клавишами: смотрим подсказку кинозала, её пишет сама
+    # перемотка (часы в это же время может сверять ведущий).
+    await page.eval("document.getElementById('cinema-flash').textContent = ''; true")
+    await press("cinema-url-input", {"key": "MediaTrackNext", "code": "MediaTrackNext"})
+    flash_next = await page.eval(
+        "document.getElementById('cinema-flash').textContent || ''"
+    )
+    report(
+        "медиа-клавиша Next перематывает на +30 с (подсказка=%s)" % flash_next,
+        "+30" in str(flash_next or ""),
+    )
+    await page.eval("document.getElementById('cinema-flash').textContent = ''; true")
+    await press(
+        "cinema-url-input", {"key": "MediaTrackPrevious", "code": "MediaTrackPrevious"}
+    )
+    flash_prev = await page.eval(
+        "document.getElementById('cinema-flash').textContent || ''"
+    )
+    report(
+        "медиа-клавиша Previous перематывает на −30 с (подсказка=%s)" % flash_prev,
+        "\u221230" in str(flash_prev or ""),
+    )
+
+    # 5. Удержание пробела не дёргает паузу туда-сюда.
+    repeat = await press("cinema-video", {"key": " ", "code": "Space", "repeat": True})
+    report(
+        "удержание пробела не переключает паузу (toggles=%s)" % repeat.get("toggles"),
+        repeat.get("toggles") == 0 and repeat.get("prevented") is True,
+    )
+
+    # 6. Полноэкранный просмотр не отбирает пробел у кинозала.
+    await page.eval("window.GarnyDS.state.cinemaFullscreen = true; true")
+    full_space = await press("cinema-video", {"key": " ", "code": "Space"})
+    await page.eval("window.GarnyDS.state.cinemaFullscreen = false; true")
+    report(
+        "пробел в полном экране переключает паузу (toggles=%s)"
+        % full_space.get("toggles"),
+        full_space.get("toggles") == 1,
+    )
+
+    # 7. Клавиша M глушит фильм, а не микрофон звонка.
+    await page.eval("document.getElementById('cinema-video').muted = false; true")
+    await press("cinema-video", {"key": "m", "code": "KeyM"})
+    muted = await page.eval("document.getElementById('cinema-video').muted")
+    report("M глушит фильм (muted=%s)" % muted, muted is True)
+    await press("cinema-video", {"key": "m", "code": "KeyM"})
+    unmuted = await page.eval("document.getElementById('cinema-video').muted")
+    report("повторное M возвращает звук фильма (muted=%s)" % unmuted, unmuted is False)
+
+    # 8. Стрелки на ползунке громкости меняют громкость фильма.
+    await page.eval("window.GarnyDS.state.cinemaVolume = 0.5; true")
+    await press("cinema-volume", {"key": "ArrowUp", "code": "ArrowUp"})
+    volume = await page.eval("window.GarnyDS.state.cinemaVolume")
+    report(
+        "стрелка вверх на ползунке громкости поднимает звук фильма (%.2f)"
+        % float(volume or 0),
+        abs(float(volume or 0) - 0.55) < 0.011,
+    )
+
+    # Возвращаем плееру настоящие play/pause: дальше проверки идут как раньше.
+    await page.eval(
+        "(() => {"
+        " const v = document.getElementById('cinema-video');"
+        " delete v.paused;"
+        " delete v.play;"
+        " delete v.pause;"
+        " window.__fakePaused = undefined;"
         " return true;"
         "})()"
     )
