@@ -1175,6 +1175,42 @@ def relax_stream_timeout(response: Any, timeout: float) -> None:
         pass
 
 
+def _invoke_ui(control: Any, func: Any) -> Any:
+    """Выполняет func в UI-потоке WinForms (иначе диалоги не показываются).
+
+    pywebview вызывает js_api в фоновом потоке, а WinForms-диалоги
+    (SaveFileDialog) и tkinter оттуда окно не показывают — нужен message loop
+    UI-потока. Тот же приём уже используется для CoreWebView2 в
+    ``_attach_webview2_media``.
+    """
+    try:
+        from System import Action
+    except Exception:  # noqa: BLE001
+        Action = None  # type: ignore[assignment]
+    try:
+        need_invoke = bool(getattr(control, "InvokeRequired", False))
+    except Exception:  # noqa: BLE001
+        need_invoke = False
+    if Action is None or control is None or not need_invoke:
+        return func()
+    box: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = func()
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    try:
+        control.Invoke(Action(run))
+    except Exception as exc:  # noqa: BLE001
+        log(f"UI-поток: не удалось выполнить вызов в UI-потоке ({exc})")
+        return func()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def format_host_for_url(host: str) -> str:
     """Адрес для ссылки: IPv6-литерал должен быть в квадратных скобках."""
     text = str(host or "").strip()
@@ -9524,16 +9560,41 @@ class DesktopApi:
         return str(folder)
 
     def _ask_save_path(self, filename: str) -> Optional[Path]:
+        import webview
+
         try:
             self._downloads.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        # pywebview SAVE_DIALOG из фонового потока зависает и не показывает окно
-        # (WinForms SaveFileDialog требует message loop UI-потока), поэтому диалог
-        # сохранения делаем только через tkinter: он создаёт собственный Tk root
-        # и работает из любого потока.
-        chosen = self._ask_save_path_tk(filename)
-        return Path(chosen) if chosen else None
+        windows = list(getattr(webview, "windows", []) or [])
+        window = windows[0] if windows else None
+        control = (
+            getattr(getattr(window, "native", None), "webview", None)
+            if window is not None
+            else None
+        )
+
+        # pywebview зовёт js_api в фоновом потоке, а окно «Сохранить как» оттуда
+        # не показывается — поэтому диалог открываем в UI-потоке (Invoke).
+        def ask() -> str:
+            if window is not None:
+                try:
+                    with self._lock:
+                        result = window.create_file_dialog(
+                            webview.SAVE_DIALOG,
+                            directory=str(self._downloads),
+                            save_filename=filename,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    log(f"download_file: диалог сохранения недоступен ({exc})")
+                    result = None
+                chosen_now = _first_path(result)
+                if chosen_now:
+                    return chosen_now
+            return self._ask_save_path_tk(filename)
+
+        chosen = _invoke_ui(control, ask)
+        return Path(str(chosen)) if chosen else None
 
     def _ask_save_path_tk(self, filename: str) -> str:
         """Диалог сохранения через tkinter (работает из фонового потока)."""
