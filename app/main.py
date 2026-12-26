@@ -5608,11 +5608,21 @@ def create_app(
         Свои адреса здесь не отбрасываются: адрес может совпасть с адресом
         этого роутера (петля NAT), но решение принимает ``owner_file_urls`` —
         он сравнивает пару «адрес + порт» с серверами этого компьютера.
+
+        ``ip_of`` — адрес, с которого пришло WS-соединение; добавляем его всегда,
+        кроме случая, когда он равен белому IP хоста (hairpin NAT): тогда это
+        адрес самого сервера, а не владельца, и по нему была бы петля.
         """
         peer_id = str(entry.get("peerId") or "")
         candidates: List[str] = [str(room.lan_ips_now().get(peer_id) or "").strip()]
         candidates.extend(str(value).strip() for value in room.hosts_of(peer_id))
-        candidates.append(str(room.ip_of(peer_id) or "").strip())
+        # client_ip — адрес, с которого пришло WS-соединение. При hairpin NAT он
+        # равен белому IP хоста (а не владельца) — такой адрес не добавляем,
+        # иначе сервер стучался бы сам к себе (петля).
+        client_ip = str(room.ip_of(peer_id) or "").strip()
+        own_white = str(white_ip_now() or "").strip().lower()
+        if client_ip and (not own_white or client_ip.lower() != own_white):
+            candidates.append(client_ip)
         hosts: List[str] = []
         for candidate in candidates:
             if not candidate or candidate in hosts:
@@ -6182,6 +6192,10 @@ def create_app(
         owner = str(shared["peerId"])
         owner_ws = await room.get(owner)
         if owner_ws is None:
+            log(
+                "файлы: туннель «%s» — владелец %s не найден в комнате"
+                % (shared.get("name"), owner)
+            )
             room_files.drop_peer(owner)
             raise HTTPException(status_code=410, detail="Отправитель покинул комнату")
         tunnel = file_tunnels.open(
@@ -6193,6 +6207,10 @@ def create_app(
             name=str(shared.get("name") or ""),
         )
         if tunnel is None:
+            log(
+                "файлы: туннель «%s» — превышен лимит одновременных передач"
+                % shared.get("name")
+            )
             raise HTTPException(
                 status_code=503,
                 detail="Слишком много одновременных передач — повторите через минуту",
@@ -6206,6 +6224,10 @@ def create_app(
             "size": int(shared.get("size") or 0),
         }
         if not await _safe_send(owner_ws, asked):
+            log(
+                "файлы: туннель «%s» — не отправить file_need владельцу %s (WS не готов)"
+                % (shared.get("name"), owner)
+            )
             file_tunnels.close(tunnel["id"])
             raise HTTPException(
                 status_code=502,
