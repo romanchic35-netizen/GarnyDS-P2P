@@ -653,6 +653,10 @@
     cinemaLeaderName: "",
     cinemaApplyUntil: 0,
     cinemaVolume: 1,
+    // Приглушение фильма под голос собеседника: level — текущий множитель
+    // громкости (1 — обычная громкость, 0.35 — приглушено), voices — речевой
+    // детектор по участникам (key → { until, runSince, floor }).
+    cinemaDuck: { level: 1, voices: new Map() },
     // Автозапуск со звуком заблокирован браузером (WebView2 в приложении тоже):
     // показываем кнопку «Включить звук», громкость зрителя при этом не трогаем.
     cinemaSoundBlocked: false,
@@ -1616,23 +1620,22 @@
     "ведущий": "host",
     "Вставьте ссылку на видео": "Paste a video link",
     "Фильм включён для всех участников комнаты": "The movie is on for every room member",
-    "Копия на сервере — только в окне программы GarnyDS":
-      "The server copy works only inside the GarnyDS app window",
     "файла": "of the file",
     "файл": "file",
-    "Не удалось подготовить копию на сервере": "Could not prepare the copy on the server",
     // ---------- файлы и чат ----------
     " — передано": " — sent",
     "Передано": "Sent",
+    "Отправлено": "Sent",
     "Передача прервана": "Transfer interrupted",
     " передано": " sent",
     "Открыть папку загрузок": "Open the downloads folder",
+    "Файл отправлен из этого окна и остаётся в его памяти":
+      "The file was sent from this window and stays in its memory",
+    "Файл готов, но связь с комнатой отсутствует":
+      "The file is ready, but there is no connection to the room",
     "Скачать файл": "Download the file",
     "Папка": "Folder",
     "Скачать": "Download",
-    "Скопировать файл на сервер комнаты: скачивание пойдёт с сервера":
-      "Copy the file to the room server: the download will come from the server",
-    "Через сервер": "Via the server",
     "сертификат": "certificate",
     "Этот файл уже лежит в памяти телефона": "This file is already stored on the phone",
     "Этот файл уже лежит на вашем компьютере": "This file is already on your computer",
@@ -1643,11 +1646,11 @@
       "Download interrupted: check the connection to the sender",
     "Не удалось сохранить файл: диск недоступен":
       "Could not save the file: the disk is unavailable",
-    "Сертификат участника отклонён — нажмите «Через сервер» на файле":
-      "The participant certificate was rejected — press “Via the server” on the file",
+    "Сертификат участника отклонён — файл не скачан, повторите":
+      "The participant certificate was rejected — the file was not downloaded, try again",
     "Скачивание открыто в браузере": "The download was opened in the browser",
-    "Отправитель недоступен: нажмите «Через сервер» на файле":
-      "The sender is unavailable: press “Via the server” on the file",
+    "Отправитель недоступен: попросите передать файл заново":
+      "The sender is unavailable: ask them to send the file again",
     "Не удалось скачать файл": "Could not download the file",
     "Чат доступен внутри звонка": "The chat is available during a call",
     "Нет связи с комнатой — сообщение осталось локально":
@@ -2437,13 +2440,10 @@
     [/^(.+) тыс\. просмотров$/, "$1 K views"],
     [/^меньше минуты$/, "less than a minute"],
     // ---------- файлы ----------
-    [/^Готовлю копию (.+) на сервере…$/, "Preparing a copy of $1 on the server…"],
-    [/^Копия не создана: (.+)$/, "The copy was not created: $1"],
-    [/^Копия готова: (.+) раздаётся с сервера комнаты$/, "The copy is ready: $1 is shared from the room server"],
+    [/^Готовлю (.+) к отправке…$/, "Preparing $1 for sending…"],
     [/^Сохраняю в «Загрузки»: (.+)$/, "Saving to “Downloads”: $1"],
     [/^Сохраняю (.+)…$/, "Saving $1…"],
     [/^Скачиваю (.+)…$/, "Downloading $1…"],
-    [/^Загружаю (.+)…$/, "Uploading $1…"],
     [/^Сохранено: (.+) \\((.+)\\)$/, "Saved: $1 ($2)"],
     [/^Сохранено: (.+)$/, "Saved: $1"],
     [/^Не удалось скачать: (.+)$/, "Could not download: $1"],
@@ -2452,7 +2452,6 @@
     [/^Не удалось сохранить картинку: (.+)$/, "Could not save the image: $1"],
     [/^Картинка от (.+)$/, "Image from $1"],
     [/^Не удалось поделиться файлом: (.+)$/, "Could not share the file: $1"],
-    [/^Не удалось загрузить файл: (.+)$/, "Could not upload the file: $1"],
     [/^Не удалось отдать файл через сервер: (.+)$/, "Could not serve the file through the server: $1"],
     [/^За один раз можно отправить не больше (\\d+) файлов$/, "You can send no more than $1 files at once"],
     [/^Отправлено файлов: (\\d+)$/, "Files sent: $1"],
@@ -7289,12 +7288,27 @@
   const SPEAK_THRESHOLD = 0.09;
   const SPEAK_HOLD_MS = 260;
 
+  // Приглушение фильма, когда в кинозале говорит собеседник. Громкость
+  // меняется у того, кто слушает, а не у говорящего: анализатор своего
+  // микрофона («local») в этом детекторе не участвует вовсе.
+  const CINEMA_DUCK_FACTOR = 0.35; // множитель громкости фильма под голос (~ -9 дБ)
+  const CINEMA_DUCK_STEP = 0.2; // шаг плавной рампы за один тик метража (80 мс)
+  const CINEMA_DUCK_GATE = 0.05; // абсолютный порог уровня речи
+  const CINEMA_DUCK_FLOOR = 2.2; // речь громче шумового фона во столько раз
+  const CINEMA_DUCK_SHARE = 0.45; // доля энергии в речевой полосе
+  const CINEMA_DUCK_ATTACK_MS = 160; // речь должна звучать не меньше двух тиков
+  const CINEMA_DUCK_HOLD_MS = 900; // пауза между словами не снимает приглушение
+  const CINEMA_SPEECH_LOW = 300; // нижняя граница речевой полосы, Гц
+  const CINEMA_SPEECH_HIGH = 3400; // верхняя граница речевой полосы, Гц
+
   function stopAnalyser(key) {
     const entry = state.analysers.get(key);
     if (!entry) {
       return;
     }
     state.analysers.delete(key);
+    // Голос ушёл вместе с анализатором: приглушение больше не должно висеть.
+    state.cinemaDuck.voices.delete(key);
     try {
       entry.source.disconnect();
     } catch (error) {
@@ -7328,6 +7342,10 @@
       source,
       analyser,
       data: new Uint8Array(analyser.frequencyBinCount),
+      // Спектр для речевого детектора приглушения фильма.
+      freq: new Uint8Array(analyser.frequencyBinCount),
+      sampleRate: Number(ctx.sampleRate) || 48000,
+      fftSize: Number(analyser.fftSize) || 512,
     });
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => {});
@@ -7351,6 +7369,9 @@
         return;
       }
       if (document.hidden || state.perf.active) {
+        // Голос сейчас не посчитать: приглушение снимаем, иначе фильм
+        // остался бы тихим до возврата окна.
+        cinemaDuckReset();
         return;
       }
       state.analysers.forEach((entry, key) => {
@@ -7366,8 +7387,9 @@
         } catch (error) {
           level = 0;
         }
-        applyMeterLevel(key, level);
+        applyMeterLevel(key, level, entry);
       });
+      cinemaDuckStep();
     };
     state.meterTimer = window.setInterval(tick, METER_FRAME_MS);
   }
@@ -7378,11 +7400,16 @@
       window.clearInterval(state.meterTimer);
       state.meterTimer = 0;
     }
+    // Опрос остановлен — голос не отслеживается, громкость фильма обычная.
+    cinemaDuckReset();
   }
 
-  function applyMeterLevel(key, level) {
+  function applyMeterLevel(key, level, entry) {
     const now = Date.now();
     const loud = level > SPEAK_THRESHOLD;
+    // Речевой детектор считаем до проверок карточки: голос собеседника
+    // слышен независимо от того, нарисована ли его плитка.
+    cinemaDuckObserve(key, level, entry ? cinemaSpeechShare(entry) : 0, now);
     if (key === "local") {
       const allowed = state.micOn && state.inCall;
       if (loud && allowed) {
@@ -7410,6 +7437,133 @@
     if (peer.speakDot) {
       peer.speakDot.classList.toggle("is-on", active);
     }
+  }
+
+  // ------------------- Приглушение фильма под голос ------------------------ //
+
+  // Доля энергии в речевой полосе (300–3400 Гц) от общей энергии спектра.
+  // У голоса основная энергия в середине, у шороха и шипения — выше,
+  // поэтому доля для речи высокая, а для шороха низкая.
+  function cinemaSpeechShare(entry) {
+    const analyser = entry ? entry.analyser : null;
+    const freq = entry ? entry.freq : null;
+    if (!analyser || !freq || !freq.length) {
+      return 0;
+    }
+    if (typeof analyser.getByteFrequencyData !== "function") {
+      return 0;
+    }
+    try {
+      analyser.getByteFrequencyData(freq);
+    } catch (error) {
+      return 0;
+    }
+    const rate = Number(entry.sampleRate) || 48000;
+    const size = Number(entry.fftSize) || Number(analyser.fftSize) || 512;
+    const binHz = rate / size;
+    let band = 0;
+    let total = 0;
+    for (let i = 0; i < freq.length; i += 1) {
+      const value = freq[i] / 255;
+      const energy = value * value;
+      total += energy;
+      const hz = i * binHz;
+      if (hz >= CINEMA_SPEECH_LOW && hz <= CINEMA_SPEECH_HIGH) {
+        band += energy;
+      }
+    }
+    return total > 0 ? band / total : 0;
+  }
+
+  function cinemaDuckVoice(key) {
+    const voices = state.cinemaDuck.voices;
+    let voice = voices.get(key);
+    if (!voice) {
+      voice = { until: 0, runSince: 0, floor: 0.02 };
+      voices.set(key, voice);
+    }
+    return voice;
+  }
+
+  // Речевой детектор: короткий щелчок и ровный шорох приглушения не дают.
+  // Голос засчитывается, когда он громче шумового фона, лёг в речевую полосу
+  // спектра и держится заметное время подряд.
+  function cinemaDuckObserve(key, level, share, now) {
+    // Свой микрофон не считается: приглушается фильм у слушателя, а голос
+    // говорящего приходит к нему отдельной дорожкой собеседника.
+    if (key === "local") {
+      state.cinemaDuck.voices.delete(key);
+      return;
+    }
+    const peer = state.peers.get(key);
+    if (!peer || peer.micOn === false) {
+      state.cinemaDuck.voices.delete(key);
+      return;
+    }
+    const voice = cinemaDuckVoice(key);
+    const spoken =
+      level >= CINEMA_DUCK_GATE &&
+      level >= voice.floor * CINEMA_DUCK_FLOOR &&
+      share >= CINEMA_DUCK_SHARE;
+    if (spoken) {
+      if (!voice.runSince) {
+        voice.runSince = now;
+      }
+      // Под речью шумовой пол почти не растёт, иначе долгая фраза «обучила»
+      // бы фон и перестала считаться голосом.
+      voice.floor += (level - voice.floor) * 0.002;
+      if (now - voice.runSince >= CINEMA_DUCK_ATTACK_MS) {
+        voice.until = now + CINEMA_DUCK_HOLD_MS;
+      }
+      return;
+    }
+    voice.runSince = 0;
+    // В тишине планка опускается быстро, на шуме почти стоит: так громкий
+    // шорох не поднимает порог настолько, чтобы потом не сработал голос.
+    const alpha = level < voice.floor ? 0.25 : 0.004;
+    voice.floor += (level - voice.floor) * alpha;
+  }
+
+  function cinemaDuckWanted() {
+    if (!state.cinemaSource || !state.cinemaSource.url) {
+      return false;
+    }
+    const now = Date.now();
+    let active = false;
+    state.cinemaDuck.voices.forEach((voice) => {
+      if (now < voice.until) {
+        active = true;
+      }
+    });
+    return active;
+  }
+
+  // Плавно ведём громкость фильма к цели: приглушение не «щёлкает».
+  function cinemaDuckStep() {
+    const duck = state.cinemaDuck;
+    const target = cinemaDuckWanted() ? CINEMA_DUCK_FACTOR : 1;
+    const diff = target - duck.level;
+    if (Math.abs(diff) < 0.01) {
+      if (duck.level !== target) {
+        duck.level = target;
+        cinemaApplyVolume();
+      }
+      return;
+    }
+    duck.level +=
+      diff > 0 ? Math.min(CINEMA_DUCK_STEP, diff) : Math.max(-CINEMA_DUCK_STEP, diff);
+    cinemaApplyVolume();
+  }
+
+  // Сброс приглушения: фильм снова звучит с обычной громкостью зрителя.
+  function cinemaDuckReset() {
+    const duck = state.cinemaDuck;
+    duck.voices.clear();
+    if (duck.level === 1) {
+      return;
+    }
+    duck.level = 1;
+    cinemaApplyVolume();
   }
 
   function isPeerMuted(peerId) {
@@ -8215,6 +8369,13 @@
   const FILE_TUNNEL_CHUNK = 48 * 1024;
   const FILE_TUNNEL_PAUSE = 4 * 1024 * 1024;
   const fileTunnelTasks = new Map();
+  // Файлы, выбранные в браузере или на смартфоне: лежат только в памяти
+  // страницы, пока окно открыто, и уходят получателю кусками через туннель
+  // комнаты. Ни на диск хоста, ни в uploads они не попадают.
+  const fileTunnelBlobs = new Map();
+  // Тикеты, по которым сервер уже закрыл передачу (file_stop): чтение
+  // останавливается тихо, без «file_error» и без тоста об ошибке.
+  const fileTunnelCancels = new Set();
 
   function tunnelTicketBytes(ticket) {
     const text = String(ticket || "").slice(0, FILE_TUNNEL_TICKET_BYTES);
@@ -8255,6 +8416,27 @@
     });
   }
 
+  // Файл, выбранный в браузере/на смартфоне, кладём в память страницы:
+  // получатель заберёт его куски через file_need, как только нажмёт «Скачать».
+  function rememberShareBlob(fileId, blob) {
+    const key = String(fileId || "").trim();
+    if (!key || !blob) {
+      return false;
+    }
+    fileTunnelBlobs.set(key, blob);
+    return true;
+  }
+
+  function stopFileTunnel(message) {
+    const ticket = String((message && message.ticket) || "");
+    if (!ticket) {
+      return;
+    }
+    // Сервер закрыл передачу (получатель скачал файл или вышел) — тихо
+    // прекращаем чтение, без тоста об ошибке.
+    fileTunnelCancels.add(ticket);
+  }
+
   async function serveFileTunnel(message) {
     const ticket = String(message.ticket || "");
     const fileId = String(message.fileId || "");
@@ -8262,64 +8444,98 @@
       return;
     }
     const task = (async () => {
-      // Файл лежит на ЭТОМ компьютере, поэтому читаем его с локального сервера
-      // (window.location.origin), а не по roomBase — roomBase у отправителя ведёт
-      // на сервер комнаты (хоста), где этого файла нет: fetch уходил бы по кругу
-      // и сервер отвечал 502 «Сервер комнаты не смог получить файл».
-      const url = new URL(
-        `/api/files/${encodeURIComponent(fileId)}/content`,
-        window.location.origin
-      ).href;
       const offset = Math.max(0, Number(message.offset) || 0);
       const limit = Math.max(0, Number(message.length) || 0);
+      const blob = fileTunnelBlobs.get(fileId) || null;
       let reader = null;
       let sent = 0;
-      try {
-        const headers = offset > 0 ? { Range: `bytes=${offset}-` } : {};
-        const response = await fetch(url, { headers, cache: "no-store" });
-        if (!response.ok || !response.body) {
-          throw new Error(`HTTP ${response.status}`);
+      const cancelled = () => fileTunnelCancels.has(ticket);
+      const ticketBytes = tunnelTicketBytes(ticket);
+      const sendChunk = async (piece) => {
+        if (!piece || !piece.length) {
+          return;
         }
-        reader = response.body.getReader();
-        const ticketBytes = tunnelTicketBytes(ticket);
-        for (;;) {
-          const step = await reader.read();
-          if (step.done) {
-            break;
+        if (!(await waitSocketRoom(FILE_TUNNEL_PAUSE))) {
+          throw new Error("соединение с комнатой закрыто");
+        }
+        const frame = new Uint8Array(ticketBytes.length + piece.length);
+        frame.set(ticketBytes, 0);
+        frame.set(piece, ticketBytes.length);
+        state.ws.send(frame);
+        sent += piece.length;
+      };
+      try {
+        if (blob) {
+          // Файл из памяти страницы: режем Blob на куски и шлём кадрами.
+          // На диск не пишется ничего — ни у отправителя, ни у хоста.
+          const total = Number(blob.size) || 0;
+          const start = Math.min(offset, total);
+          const end = limit ? Math.min(total, start + limit) : total;
+          for (let position = start; position < end; position += FILE_TUNNEL_CHUNK) {
+            if (cancelled()) {
+              return;
+            }
+            const part = blob.slice(
+              position,
+              Math.min(end, position + FILE_TUNNEL_CHUNK)
+            );
+            const data = new Uint8Array(await part.arrayBuffer());
+            await sendChunk(data);
           }
-          const chunk = step.value;
-          if (!chunk || !chunk.length) {
-            continue;
+        } else {
+          // Файл лежит на ЭТОМ компьютере, поэтому читаем его с локального
+          // сервера (window.location.origin), а не по roomBase — roomBase у
+          // отправителя ведёт на сервер комнаты (хоста), где этого файла нет:
+          // fetch уходил бы по кругу и сервер отвечал 502 «Сервер комнаты не
+          // смог получить файл».
+          const url = new URL(
+            `/api/files/${encodeURIComponent(fileId)}/content`,
+            window.location.origin
+          ).href;
+          const headers = offset > 0 ? { Range: `bytes=${offset}-` } : {};
+          const response = await fetch(url, { headers, cache: "no-store" });
+          if (!response.ok || !response.body) {
+            throw new Error(`HTTP ${response.status}`);
           }
-          let start = 0;
-          while (start < chunk.length) {
+          reader = response.body.getReader();
+          let done = false;
+          while (!done && !cancelled()) {
+            const step = await reader.read();
+            if (step.done) {
+              done = true;
+              break;
+            }
+            const chunk = step.value;
+            if (!chunk || !chunk.length) {
+              continue;
+            }
+            let start = 0;
+            while (start < chunk.length) {
+              if (limit && sent >= limit) {
+                break;
+              }
+              const room = limit ? limit - sent : chunk.length;
+              const take = Math.min(FILE_TUNNEL_CHUNK, chunk.length - start, room);
+              await sendChunk(chunk.subarray(start, start + take));
+              start += take;
+            }
             if (limit && sent >= limit) {
               break;
             }
-            const room = limit ? limit - sent : chunk.length;
-            const take = Math.min(FILE_TUNNEL_CHUNK, chunk.length - start, room);
-            const piece = chunk.subarray(start, start + take);
-            const frame = new Uint8Array(ticketBytes.length + piece.length);
-            frame.set(ticketBytes, 0);
-            frame.set(piece, ticketBytes.length);
-            if (!(await waitSocketRoom(FILE_TUNNEL_PAUSE))) {
-              throw new Error("соединение с комнатой закрыто");
-            }
-            state.ws.send(frame);
-            start += take;
-            sent += take;
-          }
-          if (limit && sent >= limit) {
-            break;
           }
         }
-        sendSignal({ type: "file_end", ticket });
+        if (!cancelled()) {
+          sendSignal({ type: "file_end", ticket });
+        }
       } catch (error) {
-        const reason = String((error && error.message) || error || "ошибка");
-        sendSignal({ type: "file_error", ticket, error: reason });
-        showToast(`Не удалось отдать файл через сервер: ${reason}`);
+        if (!cancelled()) {
+          const reason = String((error && error.message) || error || "ошибка");
+          sendSignal({ type: "file_error", ticket, error: reason });
+          showToast(`Не удалось отдать файл через сервер: ${reason}`);
+        }
       } finally {
         fileTunnelTasks.delete(ticket);
+        fileTunnelCancels.delete(ticket);
         if (reader) {
           try {
             await reader.cancel();
@@ -8384,6 +8600,11 @@
         serveFileTunnel(message).catch(() => {
           /* ошибку уже показали внутри serveFileTunnel */
         });
+        break;
+      case "file_stop":
+        // Сервер закрыл передачу: получатель уже получил файл или ушёл.
+        // Отправитель тихо прекращает чтение — ошибок в чате не показываем.
+        stopFileTunnel(message);
         break;
       case "games-tables":
         onGamesTables(message);
@@ -11091,7 +11312,7 @@
     );
     state.cinemaVolume = next;
     video.muted = next === 0;
-    video.volume = next;
+    cinemaApplyVolume();
     if (ui.cinemaVolume) {
       ui.cinemaVolume.value = String(next);
     }
@@ -11214,6 +11435,8 @@
     const opts = options || {};
     // Место просмотра сохраняем до сброса источника: «Продолжить» вернёт туда.
     cinemaWatchProgressStore(false);
+    // Фильм закрывается — приглушение под голос снимаем.
+    cinemaDuckReset();
     // Фильм закрыт — плавающее окно мини-плеера тоже должно исчезнуть.
     closeCinemaPip();
     destroyCinemaHls();
@@ -11241,7 +11464,7 @@
       video.hidden = true;
       video.playbackRate = 1;
       video.muted = false;
-      video.volume = cinemaSoundLevel();
+      cinemaApplyVolume();
     }
     state.cinemaSoundBlocked = false;
     syncCinemaSoundUi();
@@ -11350,7 +11573,7 @@
     video.muted = false;
     // Громкость зрителя применяем к каждому новому источнику и не теряем её,
     // если автозапуск был заглушён браузером.
-    video.volume = cinemaSoundLevel();
+    cinemaApplyVolume();
     state.cinemaSoundBlocked = false;
     syncCinemaSoundUi();
     const url = cinemaStreamUrl(state.cinemaSource);
@@ -11467,6 +11690,26 @@
     return Number.isFinite(level) && level > 0 ? Math.min(1, level) : 1;
   }
 
+  // Громкость, которая реально должна стоять на <video>: желаемая громкость
+  // зрителя, умноженная на приглушение под голос. state.cinemaVolume и
+  // ползунок при этом не меняются — приглушение временное.
+  function cinemaExpectedVolume() {
+    const duck = Number(state.cinemaDuck.level);
+    const factor = Number.isFinite(duck) ? Math.max(0, Math.min(1, duck)) : 1;
+    return Math.max(0, Math.min(1, cinemaSoundLevel() * factor));
+  }
+
+  function cinemaApplyVolume() {
+    const video = ui.cinemaVideo;
+    if (!video) {
+      return;
+    }
+    const next = cinemaExpectedVolume();
+    if (Math.abs(Number(video.volume) - next) > 0.005) {
+      video.volume = next;
+    }
+  }
+
   function markCinemaSoundBlocked() {
     state.cinemaSoundBlocked = true;
     if (ui.cinemaVolumeWrap) {
@@ -11485,10 +11728,11 @@
       return false;
     }
     video.muted = false;
-    video.volume = cinemaSoundLevel();
-    state.cinemaVolume = video.volume;
+    cinemaApplyVolume();
+    // Желаемая громкость остаётся прежней: приглушение под голос её не меняет.
+    state.cinemaVolume = cinemaSoundLevel();
     if (ui.cinemaVolume) {
-      ui.cinemaVolume.value = String(video.volume);
+      ui.cinemaVolume.value = String(state.cinemaVolume);
     }
     const attempt = video.play();
     if (attempt && typeof attempt.catch === "function") {
@@ -12385,7 +12629,7 @@
     setCinemaStatus("Готовлю файл к раздаче…");
     let payload = null;
     try {
-      const query = `name=${encodeURIComponent(file.name || "video")}`;
+      const query = `name=${encodeURIComponent(file.name || "video")}&kind=cinema`;
       const response = await fetch(`/api/files/upload?${query}`, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream" },
@@ -15124,7 +15368,7 @@
       state.cinemaVolume = Math.max(0, Math.min(1, Number.isFinite(stored) ? stored : 1));
       ui.cinemaVolume.value = String(state.cinemaVolume);
       if (ui.cinemaVideo) {
-        ui.cinemaVideo.volume = state.cinemaVolume;
+        cinemaApplyVolume();
       }
       ui.cinemaVolume.addEventListener("input", () => {
         state.cinemaVolume = Math.max(
@@ -15133,7 +15377,7 @@
         );
         if (ui.cinemaVideo) {
           ui.cinemaVideo.muted = false;
-          ui.cinemaVideo.volume = state.cinemaVolume;
+          cinemaApplyVolume();
         }
         try {
           window.localStorage.setItem(
@@ -15223,6 +15467,15 @@
         }
       });
       video.addEventListener("volumechange", () => {
+        // Наше собственное применение громкости (в том числе приглушение под
+        // голос собеседника) не должно переписывать желаемую громкость зрителя.
+        if (Math.abs(Number(video.volume) - cinemaExpectedVolume()) < 0.02) {
+          if (!video.muted && video.volume > 0 && state.cinemaSoundBlocked) {
+            state.cinemaSoundBlocked = false;
+            syncCinemaSoundUi();
+          }
+          return;
+        }
         // Временное заглушение автозапуском не должно обнулять громкость:
         // иначе после «Включить звук» фильм остался бы еле слышным.
         if (!video.muted && video.volume > 0) {
@@ -15351,48 +15604,6 @@
     use.setAttribute("href", href);
     icon.appendChild(use);
     return icon;
-  }
-
-  // Кнопка «Через сервер»: хост копирует чужой файл к себе на диск, после чего
-  // ссылка отдаёт копию с сервера комнаты — быстро и без зависимости от того,
-  // доступен ли компьютер отправителя по сети. Каждый файл скачивается один раз.
-  async function pushFileToServer(file) {
-    if (!file || !file.fileId) {
-      return false;
-    }
-    if (!desktopApi()) {
-      showToast("Копия на сервере — только в окне программы GarnyDS");
-      return false;
-    }
-    setChatStatus(`Готовлю копию ${file.name || "файла"} на сервере…`);
-    try {
-      const response = await fetch("/api/files/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileId: file.fileId }),
-      });
-      let data = {};
-      try {
-        data = await response.json();
-      } catch (error) {
-        data = {};
-      }
-      setChatStatus("");
-      if (!response.ok) {
-        const detail = String((data && data.detail) || `HTTP ${response.status}`);
-        showToast(`Копия не создана: ${detail}`);
-        return false;
-      }
-      showToast(`Копия готова: ${file.name || "файл"} раздаётся с сервера комнаты`);
-      refreshShareInfo().catch(() => {
-        /* список файлов обновится сам */
-      });
-      return true;
-    } catch (error) {
-      setChatStatus("");
-      showToast("Не удалось подготовить копию на сервере");
-      return false;
-    }
   }
 
   // --------------------- Прогресс передачи файлов в чате -------------------- //
@@ -15580,33 +15791,22 @@
     const button = document.createElement("button");
     button.type = "button";
     button.className = "chat-download";
-    button.title = own ? "Открыть папку загрузок" : "Скачать файл";
+    // Свой файл в браузере/на смартфоне остаётся в памяти страницы: папки
+    // загрузок у него нет, поэтому кнопка честно об этом сообщает.
+    const ownInBrowser = own && !desktopApi();
+    button.title = own
+      ? ownInBrowser
+        ? "Файл отправлен из этого окна и остаётся в его памяти"
+        : "Открыть папку загрузок"
+      : "Скачать файл";
     button.appendChild(iconNode("#i-download"));
     const label = document.createElement("span");
-    label.textContent = own ? "Папка" : "Скачать";
+    label.textContent = own ? (ownInBrowser ? "Отправлено" : "Папка") : "Скачать";
     button.appendChild(label);
     button.addEventListener("click", () => downloadSharedFile(file, own));
 
     wrap.appendChild(info);
     wrap.appendChild(button);
-
-    // «Через сервер»: файл один раз копируется на этот компьютер, дальше
-    // скачивание идёт с сервера комнаты (выручает при закрытых портах).
-    if (!own && file.fileId) {
-      const relay = document.createElement("button");
-      relay.type = "button";
-      relay.className = "chat-download chat-relay";
-      relay.title =
-        "Скопировать файл на сервер комнаты: скачивание пойдёт с сервера";
-      relay.appendChild(iconNode("#i-files"));
-      const relayLabel = document.createElement("span");
-      relayLabel.textContent = "Через сервер";
-      relay.appendChild(relayLabel);
-      relay.addEventListener("click", () => {
-        pushFileToServer(file);
-      });
-      wrap.appendChild(relay);
-    }
     return wrap;
   }
   function appendChatLine(options) {
@@ -16234,17 +16434,15 @@
           // Внешний браузер здесь не открываем: файл качается внутри
           // приложения, а сбой показываем прямо в карточке.
           if (certificateError(message)) {
-            showToast(
-              "Сертификат участника отклонён — нажмите «Через сервер» на файле"
-            );
+            showToast("Сертификат участника отклонён — файл не скачан, повторите");
           } else {
             // 502/503 — компьютер отправителя закрыт снаружи. Сервер сам
             // переключается на поток через комнату, поэтому подсказываем, что
-            // делать, если и он не помог.
+            // делать, если и он не помог: передать файл заново.
             const blocked = /50[23]|недоступ|не отвечает/i.test(message);
             showToast(
               blocked
-                ? "Отправитель недоступен: нажмите «Через сервер» на файле"
+                ? "Отправитель недоступен: попросите передать файл заново"
                 : `Не удалось скачать: ${message}`
             );
           }
@@ -17828,11 +18026,10 @@
 
   // --------------------- Перетаскивание файлов в чат ----------------------- //
   const DROP_FILES_MAX = 5;
-  // Предел 512 МБ относится только к запасному пути через браузер: там файл
-  // копируется в папку загрузок сервера (/api/files/upload → 413), и такой
-  // размер ещё помещается на диск хоста. В окне программы перетащенные файлы
+  // Предел 512 МБ остаётся для перетаскивания в браузере/на смартфоне: файл
+  // держится в памяти страницы целиком, поэтому слишком большой лучше не
+  // тащить, а выбрать через скрепку. В окне программы перетащенные файлы
   // регистрируются по исходному пути на диске и лимита не имеют.
-  // Скрепка в чате лимита не имеет: файл раздаётся с диска участника.
   const DROP_FILE_LIMIT = 512 * 1024 * 1024;
   const DROP_FILE_HINT =
     "Перетаскивание файлов больше 512 МБ запрещено — выберите файл через кнопку скрепки в чате";
@@ -17901,8 +18098,8 @@
     const counter = () =>
       ui.chatLog ? ui.chatLog.querySelectorAll(".chat-line.is-file").length : 0;
     const before = counter();
-    // Файлы больше лимита не отправляются вовсе: копия на диск хоста
-    // заняла бы место, а сервер всё равно ответил бы 413.
+    // Файлы больше лимита не отправляются вовсе: в браузере они держатся в
+    // памяти страницы целиком, поэтому слишком большой файл не тащим.
     const allowed = [];
     for (const file of accepted) {
       const size = Number(file.size) || 0;
@@ -18413,110 +18610,77 @@
     }
   }
 
-  // Загрузка с прогрессом: fetch не сообщает о ходе отправки, поэтому нужен
-  // XMLHttpRequest с upload.onprogress. Карточка в чате создаётся только после
-  // ответа сервера, поэтому прогресс пишется в запись по имени файла.
-  function uploadWithProgress(file, query, total) {
-    return new Promise((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      request.open("POST", "/api/files/upload?" + query, true);
-      request.setRequestHeader("Content-Type", "application/octet-stream");
-      request.upload.onprogress = (event) => {
-        if (event && event.lengthComputable) {
-          updateChatFileProgress(file, event.loaded, total || event.total, "run");
-        }
-      };
-      request.onload = () => {
-        let data = null;
-        try {
-          data = JSON.parse(request.responseText || "null");
-        } catch (error) {
-          data = null;
-        }
-        if (request.status >= 200 && request.status < 300) {
-          resolve(data || {});
-          return;
-        }
-        reject(new Error(String((data && data.detail) || "HTTP " + request.status)));
-      };
-      request.onerror = () => reject(new Error("нет связи с сервером"));
-      request.onabort = () => reject(new Error("загрузка отменена"));
-      request.send(file);
+  // Номер передачи для файла из памяти страницы: тот же формат, что и у
+  // secrets.token_urlsafe(32) на сервере (FILE_ID_RE: 20–64 символа).
+  function newShareFileId() {
+    const bytes = new Uint8Array(24);
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let index = 0; index < bytes.length; index += 1) {
+        bytes[index] = Math.floor(Math.random() * 256);
+      }
+    }
+    let text = "";
+    bytes.forEach((value) => {
+      text += String.fromCharCode(value);
     });
+    return window
+      .btoa(text)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
   }
 
-  // Резервная загрузка без прогресса: путь через fetch практически не
-  // обрывается там, где XHR в WebView2 теряет соединение.
-  async function uploadWithoutProgress(file, query) {
-    const response = await fetch("/api/files/upload?" + query, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file,
-      cache: "no-store",
-    });
-    let data = null;
-    try {
-      data = await response.json();
-    } catch (error) {
-      data = null;
-    }
-    if (!response.ok) {
-      throw new Error((data && data.detail) || "HTTP " + response.status);
-    }
-    return data || {};
-  }
-
+  // Файл из браузера или смартфона: на диск хоста он НЕ загружается.
+  // Байты остаются в памяти этой страницы, а получатель забирает их кусками
+  // через WS-туннель (file_need) в момент, когда нажал «Скачать». Пока окно
+  // отправителя открыто, файл доступен; закрыли окно — нужна повторная отправка.
   async function shareBrowserFile(file) {
     if (!file) {
       return false;
     }
+    if (!state.inCall) {
+      showToast("Файлами можно делиться внутри звонка");
+      return false;
+    }
     const total = Number(file.size) || 0;
-    const query = `name=${encodeURIComponent(file.name || "file")}`;
-    setChatStatus(`Загружаю ${file.name || "файл"}…`);
-    // Прогресс пишется по имени: fileId появится только после ответа сервера.
-    registerChatFileProgress(file, { name: file.name || "", size: total });
-    let payload = null;
-    let failure = null;
-    try {
-      payload = await uploadWithProgress(file, query, total);
-    } catch (error) {
-      failure = error;
-    }
-    if (!payload || !payload.fileId) {
-      // Перетаскивание в окно программы раньше «молчало»: ошибка XHR
-      // проглатывалась. Один автоматический повтор через fetch, затем
-      // честное сообщение с причиной.
-      try {
-        payload = await uploadWithoutProgress(file, query);
-        failure = null;
-      } catch (error) {
-        failure = error || failure;
-      }
-    }
-    if (!payload || !payload.fileId) {
-      updateChatFileProgress(file, 0, total, "error");
-      setChatStatus("");
-      showToast(
-        `Не удалось загрузить файл: ${(failure && failure.message) || "ошибка"}`
-      );
-      return false;
-    }
-    updateChatFileProgress(file, total, total, "done");
-    setChatStatus("");
-    state.sharePort = Number(payload && payload.sharePort) || state.sharePort;
-    state.roomPort = Number(payload && payload.roomPort) || state.roomPort;
-    const url = buildShareUrl(payload.fileId);
-    if (!url) {
-      showToast("Сервер комнаты не выдал ссылку на файл");
-      return false;
-    }
-    return broadcastFile({
-      fileId: payload.fileId,
-      name: payload.name,
-      size: payload.size,
+    const name = String(file.name || "file");
+    const fileId = newShareFileId();
+    rememberShareBlob(fileId, file);
+    setChatStatus(`Готовлю ${name} к отправке…`);
+    const sent = sendSignal({
+      type: "file",
+      fileId,
+      name,
+      size: total,
       kind: "chat",
-      url,
+      port: 0,
+      roomPort: 0,
+      scheme: ownFileScheme(),
+      hosts: [],
+      // Сервер запомнит владельца и заберёт куски через WS-туннель.
+      tunnel: true,
     });
+    setChatStatus("");
+    if (!sent) {
+      fileTunnelBlobs.delete(fileId);
+      showToast("Файл готов, но связь с комнатой отсутствует");
+      return false;
+    }
+    appendChatLine({
+      own: true,
+      author: state.name,
+      ts: Date.now(),
+      file: {
+        fileId,
+        name,
+        size: total,
+        url: fileUrl(fileId, "content"),
+        kind: "chat",
+      },
+    });
+    return true;
   }
   // -------------------------------- Баны ------------------------------------ //
   // Список банов видит только хост комнаты (сервер отдаёт его лишь локальному
@@ -20079,6 +20243,7 @@
     updateScreenButton();
     stopAnalyser("local");
     state.speakingUntil.clear();
+    cinemaDuckReset();
     if (state.denoise) {
       teardownDenoise(state.denoise);
       state.denoise = null;
@@ -27473,6 +27638,27 @@
     tryPlayRemote,
     cinemaEnableSound,
     cinemaSoundBlocked: () => Boolean(state.cinemaSoundBlocked),
+    applyMeterLevel,
+    cinemaApplyVolume,
+    cinemaDuckStep,
+    cinemaDuckReset,
+    cinemaDuckInfo() {
+      const duck = state.cinemaDuck;
+      const now = Date.now();
+      const voices = [];
+      duck.voices.forEach((voice, key) => {
+        if (now < voice.until) {
+          voices.push(key);
+        }
+      });
+      return {
+        level: duck.level,
+        factor: CINEMA_DUCK_FACTOR,
+        active: voices.length > 0,
+        voices,
+        expected: cinemaExpectedVolume(),
+      };
+    },
     updateCinemaSeekUi,
     updateCinemaRoleUi,
     showGameRules,

@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.5"
+APP_VERSION = "4.5.6"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -319,6 +319,7 @@ RESERVED_SIGNALS = frozenset(
         "game-table",
         "hello-ack",
         "lan_connect",
+        "file_stop",
     }
 )
 
@@ -360,23 +361,21 @@ UPLOADS_DIR_NAME = "uploads"
 # Скачанные обновления: установщик лежит здесь до запуска, а после установки
 # папка полностью очищается при старте новой версии.
 UPDATES_DIR_NAME = "updates"
-# Временные файлы браузерных загрузок и копии «Через сервер» живут сутки: сами
-# файлы комнаты раздаются с дисков участников, а копия на сервере нужна только
-# пока идёт скачивание или перемотка в кинозале. Когда копия удаляется, ссылка
-# в чате снова ведёт на компьютер отправителя — файл не теряется.
+# Копии фильмов кинозала (загрузка хостом) живут в uploads сутки: сами файлы
+# чата сервер не хранит — они идут потоком от отправителя.
 UPLOADS_MAX_AGE = 24 * 60 * 60
-# Запас свободного места, который сервер не отдаёт под копии перетащенных
-# файлов: перетаскивать можно большие файлы, но диск не должен заполниться
-# целиком — иначе перестанут работать журналы, сертификаты и сама комната.
+# Запас свободного места, который сервер не отдаёт под копии загруженных
+# фильмов: диск не должен заполниться целиком — иначе перестанут работать
+# журналы, сертификаты и сама комната.
 # Фиксированные 512 МБ отказывали в приёме даже мелкого файла, когда на диске
 # оставалось меньше «файл + 512 МБ». Теперь резерв — 64 МБ или десятая часть
 # свободного места (что меньше), поэтому 413 приходит только при реальной
 # нехватке.
 UPLOAD_FREE_RESERVE = 64 * 1024 * 1024
-# Предел 512 МБ относится только к запасному пути через браузер
+# Предел 512 МБ относится только к загрузке фильма кинозала через браузер
 # (/api/files/upload): там файл копируется в uploads, и такой размер ещё
-# помещается на диск хоста. В окне программы перетащенные файлы регистрируются
-# по исходному пути на диске (/api/files/register) и лимита не имеют.
+# помещается на диск хоста. В окне программы фильм и файлы чата передаются
+# по исходному пути (/api/files/register) или через WS-туннель без лимита.
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 # Картинки из буфера обмена и скриншоты (Ctrl+V в чате): живут только в
 # оперативной памяти сервера комнаты и на диск не пишутся вообще. В чате
@@ -414,8 +413,6 @@ FILE_TUNNEL_IDLE = 45.0
 FILE_DIRECT_COOLDOWN = 120.0
 # Сколько ждём прямой путь, когда есть резерв: быстрее переключаемся на WS.
 FILE_DIRECT_FAST_TIMEOUT = 6.0
-# Ограничение на копию файла на сервере комнаты (кнопка «Через сервер»).
-FILE_PUSH_MAX_BYTES = 16 * 1024 * 1024 * 1024
 
 
 def upload_free_reserve(free_space: int) -> int:
@@ -429,7 +426,7 @@ def upload_free_reserve(free_space: int) -> int:
 
 
 def uploads_dir() -> Path:
-    """Папка копий на сервере: загрузки браузера и файлы «Через сервер»."""
+    """Папка загрузок кинозала: копии фильмов, выбранных хостом."""
     folder = data_dir() / UPLOADS_DIR_NAME
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -439,7 +436,7 @@ def uploads_dir() -> Path:
 
 
 def cleanup_uploads(max_age: float = UPLOADS_MAX_AGE) -> int:
-    """Удаляет старые копии (браузерные загрузки и relay_* «Через сервер»)."""
+    """Удаляет старые копии загрузок кинозала из uploads."""
     folder = uploads_dir()
     if not folder.is_dir():
         return 0
@@ -3358,9 +3355,8 @@ class FileRegistry:
     ) -> Dict[str, Any]:
         """Регистрирует файл; ``file_id`` позволяет сохранить номер передачи.
 
-        Копия файла на сервере комнаты (кнопка «Через сервер») должна
-        открываться по той же ссылке, что и у владельца, поэтому номер
-        передачи передаётся снаружи. Без него номер генерируется как раньше.
+        Номер передачи можно передать снаружи — тогда запись встаёт под тем
+        же fileId, что объявлен в комнате. Без него номер генерируется.
         """
         candidate = Path(str(path or "")).expanduser()
         try:
@@ -3738,6 +3734,10 @@ class FileTunnelHub:
 
     def close(self, ticket: str) -> None:
         self._tunnels.pop(str(ticket or ""), None)
+
+    def take(self, ticket: str) -> Optional[Dict[str, Any]]:
+        """Забирает передачу из реестра (нужна, чтобы уведомить владельца)."""
+        return self._tunnels.pop(str(ticket or ""), None)
 
     def close_peer(self, peer_id: str) -> int:
         """Закрывает передачи участника (он вышел или отключился)."""
@@ -5745,9 +5745,25 @@ def create_app(
 
     @app.post("/api/files/upload")
     async def api_files_upload(
-        request: Request, name: str = "", fileId: str = ""
+        request: Request, name: str = "", fileId: str = "", kind: str = ""
     ) -> JSONResponse:
-        """Запасной путь для браузера: поток принимается в data_dir/uploads."""
+        """Загрузка фильма кинозала хостом: поток принимается в data_dir/uploads.
+
+        Файлы чата так не отправляются: они остаются в памяти отправителя и
+        идут получателю через WS-туннель, поэтому на диск хоста ничего не
+        попадает. Эндпоинт принимает только фильм кинозала и только с
+        компьютера хоста.
+        """
+        if kind != "cinema":
+            raise HTTPException(
+                status_code=403,
+                detail="Загрузка на сервер доступна только для фильма кинозала",
+            )
+        if not client_is_local(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Фильм с компьютера может загрузить только хост комнаты",
+            )
         target_dir = uploads_dir()
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -6109,6 +6125,41 @@ def create_app(
         )
         return await open_any_url(targets, headers, method, timeout)
 
+    # Задачи фоновых уведомлений file_stop: держим ссылки, чтобы их не собрал GC.
+    _fileStopTasks: set = set()
+
+    async def notify_file_stop(owner: str, ticket: str, reason: str) -> None:
+        """Просит владельца файла прекратить чтение: передача уже закрыта.
+
+        Раньше владелец узнавал об этом сам по ответу сервера и продолжал
+        слать куски в никуда — в журнале копились тысячи отказов.
+        """
+        try:
+            owner_ws = await room.get(owner)
+            if owner_ws is not None:
+                await _safe_send(
+                    owner_ws,
+                    {"type": "file_stop", "ticket": ticket, "reason": reason[:32]},
+                )
+        except Exception:  # noqa: BLE001 - закрытие передачи не должно падать
+            pass
+
+    def spawn_file_stop(owner: str, ticket: str, reason: str) -> None:
+        """Отправляет file_stop фоном: можно звать из finally потока ответа."""
+        try:
+            task = asyncio.create_task(notify_file_stop(owner, ticket, reason))
+        except RuntimeError:
+            return
+        _fileStopTasks.add(task)
+        task.add_done_callback(_fileStopTasks.discard)
+
+    async def stop_file_tunnel(ticket: str, reason: str = "done") -> None:
+        """Закрывает туннель и уведомляет владельца, что куски больше не нужны."""
+        tunnel = file_tunnels.take(ticket)
+        if tunnel is None:
+            return
+        await notify_file_stop(str(tunnel.get("peerId") or ""), ticket, reason)
+
     async def prepare_file_tunnel(
         shared: Dict[str, Any],
         offset: int,
@@ -6121,13 +6172,14 @@ def create_app(
         ответ клиенту ещё можно заменить понятной ошибкой.
         """
         file_id = shared["id"]
-        owner_ws = await room.get(shared["peerId"])
+        owner = str(shared["peerId"])
+        owner_ws = await room.get(owner)
         if owner_ws is None:
-            room_files.drop_peer(shared["peerId"])
+            room_files.drop_peer(owner)
             raise HTTPException(status_code=410, detail="Отправитель покинул комнату")
         tunnel = file_tunnels.open(
             file_id,
-            shared["peerId"],
+            owner,
             offset,
             length,
             total=int(shared.get("size") or 0),
@@ -6160,6 +6212,7 @@ def create_app(
             first = await asyncio.wait_for(tunnel["queue"].get(), FILE_TUNNEL_TIMEOUT)
         except asyncio.TimeoutError:
             file_tunnels.close(tunnel["id"])
+            spawn_file_stop(owner, tunnel["id"], "timeout")
             log(
                 "файлы: туннель «%s» — владелец не ответил за %.0f с"
                 % (shared.get("name"), FILE_TUNNEL_TIMEOUT)
@@ -6174,6 +6227,7 @@ def create_app(
         if not first:
             error = tunnel.get("error") or "файл недоступен на компьютере отправителя"
             file_tunnels.close(tunnel["id"])
+            spawn_file_stop(owner, tunnel["id"], "error")
             log("файлы: туннель «%s» не начался: %s" % (shared.get("name"), error))
             raise HTTPException(
                 status_code=502,
@@ -6227,15 +6281,19 @@ def create_app(
         offset: int,
         length: Optional[int],
     ) -> Response:
-        """Отдаёт клиенту поток из туннеля (на диск ничего не пишется)."""
-        tunnel, first = await prepare_file_tunnel(shared, offset, length)
+        """Отдаёт клиенту поток из туннеля (на диск ничего не пишется).
+
+        Пробный запрос HEAD туннель не открывает: он берёт только заголовки
+        (размер, Range, тип). Раньше HEAD поднимал передачу, сразу её закрывал
+        и владелец продолжал слать куски в никуда.
+        """
         headers, status = tunnel_headers(shared, mode, offset, length)
+        if str(request.method or "").upper() == "HEAD":
+            return Response(status_code=status, headers=headers)
+        tunnel, first = await prepare_file_tunnel(shared, offset, length)
         ticket = tunnel["id"]
         name = str(shared.get("name") or "")
-
-        if str(request.method or "").upper() == "HEAD":
-            file_tunnels.close(ticket)
-            return Response(status_code=status, headers=headers)
+        owner = str(tunnel.get("peerId") or shared.get("peerId") or "")
 
         async def stream_body() -> Any:
             sent = 0
@@ -6259,35 +6317,12 @@ def create_app(
                     log("файлы: туннель «%s»: %s" % (name, tunnel["error"]))
             finally:
                 file_tunnels.close(ticket)
+                # Получатель уже получил своё (или ушёл): просим владельца
+                # остановить чтение, чтобы он не слал куски в закрытую передачу.
+                spawn_file_stop(owner, ticket, "done")
                 log("файлы: туннель «%s» завершён (%s)" % (name, human_size(sent)))
 
         return StreamingResponse(stream_body(), status_code=status, headers=headers)
-
-    async def iter_remote_chunks(remote: Any) -> Any:
-        """Читает поток открытого соединения кусками (для копии на сервере)."""
-        loop = asyncio.get_running_loop()
-        try:
-            while True:
-                chunk = await loop.run_in_executor(None, remote.read, FILE_TUNNEL_CHUNK)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            try:
-                remote.close()
-            except Exception:  # noqa: BLE001
-                pass
-
-    async def iter_tunnel_chunks(tunnel: Dict[str, Any]) -> Any:
-        """Читает куски из туннеля до конца файла (для копии на сервере)."""
-        try:
-            while True:
-                item = await asyncio.wait_for(tunnel["queue"].get(), FILE_TUNNEL_IDLE)
-                if item is None:
-                    break
-                yield item
-        finally:
-            file_tunnels.close(tunnel["id"])
 
     @app.api_route("/api/files/{file_id}/{mode}", methods=["GET", "HEAD"])
     async def api_files_fetch(file_id: str, mode: str, request: Request) -> Response:
@@ -6418,7 +6453,11 @@ def create_app(
             targets, forward, request.method.upper(), timeout
         )
         if remote is None:
-            room_files.note_direct(file_id, False)
+            # Пробный HEAD не считается отказом прямого пути: плеер браузера
+            # шлёт его перед воспроизведением, и после этого обычный GET ещё
+            # мог бы пройти напрямую.
+            if request.method.upper() != "HEAD":
+                room_files.note_direct(file_id, False)
             log(
                 "файлы: не удалось получить «%s» у участника %s; попытки: %s"
                 % (
@@ -6452,171 +6491,6 @@ def create_app(
             )
         )
         return remote_stream_response(remote, request.method)
-
-    @app.post("/api/files/push")
-    async def api_files_push(payload: Dict[str, Any], request: Request) -> JSONResponse:
-        """Копия файла комнаты на этом компьютере (кнопка «Через сервер»).
-
-        Нужна, когда компьютер отправителя недоступен напрямую и поток через
-        комнату слишком медленный для перемотки. Копию создаёт только хост:
-        гостю нельзя занимать диск чужого компьютера.
-        """
-        if not client_is_local(request):
-            raise HTTPException(
-                status_code=403,
-                detail="Копию на сервере комнаты может создать только хост",
-            )
-        raw_id = payload.get("fileId") if isinstance(payload, dict) else None
-        file_id = str(raw_id or "").strip()
-        if not FILE_ID_RE.match(file_id):
-            raise HTTPException(status_code=400, detail="Некорректный номер файла")
-        local = files.get(file_id)
-        if local is not None and Path(str(local.get("path") or "")).is_file():
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "cached": True,
-                    "fileId": file_id,
-                    "name": local.get("name"),
-                    "size": int(local.get("size") or 0),
-                }
-            )
-        shared = room_files.get(file_id)
-        if shared is None:
-            raise HTTPException(status_code=404, detail="Файл не найден в комнате")
-        total = int(shared.get("size") or 0)
-        if total > FILE_PUSH_MAX_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail="Файл слишком большой для копии на сервере комнаты",
-            )
-        target_dir = uploads_dir()
-        try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Нет доступа: {exc}") from exc
-        safe_name = clean_file_name(str(shared.get("name") or "file"))
-        target = target_dir / f"relay_{file_id[:16]}_{safe_name}"
-        try:
-            free_space = shutil.disk_usage(str(target_dir)).free
-        except OSError:
-            free_space = 0
-        if free_space and total + upload_free_reserve(free_space) > free_space:
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    "Недостаточно места на диске: файл %s, свободно %s"
-                    % (human_size(total), human_size(free_space))
-                ),
-            )
-        remote: Any = None
-        tunnel: Optional[Dict[str, Any]] = None
-        first = b""
-        opened_from = ""
-        try:
-            remote, opened_from, _failures = await open_owner_file(
-                shared,
-                "content",
-                {},
-                "GET",
-                (
-                    FILE_DIRECT_FAST_TIMEOUT
-                    if shared.get("tunnel")
-                    else FILE_PROXY_TIMEOUT
-                ),
-            )
-        except Exception as exc:  # noqa: BLE001
-            log(
-                "файлы: копия «%s» — прямой путь не открылся (%r)"
-                % (shared.get("name"), exc)
-            )
-            remote = None
-        if remote is not None:
-            log(
-                "файлы: копия «%s» на сервер берётся с %s"
-                % (shared.get("name"), opened_from)
-            )
-        elif shared.get("tunnel"):
-            tunnel, first = await prepare_file_tunnel(shared, 0, None)
-            log(
-                "файлы: копия «%s» на сервер идёт через туннель WS"
-                % shared.get("name")
-            )
-        else:
-            raise HTTPException(
-                status_code=502,
-                detail="Компьютер отправителя недоступен: копию создать нельзя",
-            )
-        loop = asyncio.get_running_loop()
-        written = 0
-        try:
-            with open(target, "wb") as handle:
-                if first:
-                    await loop.run_in_executor(None, handle.write, first)
-                    written += len(first)
-                if remote is not None:
-                    source = iter_remote_chunks(remote)
-                elif tunnel is not None:
-                    source = iter_tunnel_chunks(tunnel)
-                else:
-                    raise HTTPException(
-                        status_code=502, detail="Источник файла недоступен"
-                    )
-                async for chunk in source:
-                    if not chunk:
-                        continue
-                    written += len(chunk)
-                    if free_space and written + upload_free_reserve(free_space) > free_space:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="Недостаточно места на диске: копия прервана",
-                        )
-                    await loop.run_in_executor(None, handle.write, chunk)
-        except HTTPException:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-        except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise HTTPException(
-                status_code=502, detail=f"Копия не создана: {exc}"
-            ) from exc
-        finally:
-            if remote is not None:
-                try:
-                    remote.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            if tunnel is not None:
-                file_tunnels.close(tunnel["id"])
-        if written <= 0:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise HTTPException(status_code=502, detail="Копия не создана: файл пуст")
-        try:
-            entry = files.register(str(target), shared.get("name"), file_id=file_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        log(
-            "файлы: копия «%s» на сервере комнаты готова (%s)"
-            % (entry["name"], human_size(written))
-        )
-        return JSONResponse(
-            {
-                "ok": True,
-                "cached": False,
-                "fileId": file_id,
-                "name": entry["name"],
-                "size": written,
-            }
-        )
 
     # ---------------------- Кинозал: прокси видео -------------------------- #
     @app.api_route("/api/media/proxy", methods=["GET", "HEAD"])
@@ -7717,11 +7591,17 @@ def create_app(
         return JSONResponse({"closed": removed})
 
     # --------------------------- WebSocket -------------------------------- #
+    # Тикеты передач, по которым отправителю уже сказали остановиться: один
+    # отказ на передачу вместо строки в журнале на каждый кусок.
+    _fileStopSent: Dict[str, float] = {}
+
     async def handle_file_frame(peer_id: str, frame: bytes) -> None:
         """Кусок файла из WS: 32 байта номера передачи + данные файла.
 
         Бинарные кадры приходят только от владельца файла и только пока его
-        передача открыта; всё остальное отбрасывается.
+        передача открыта; всё остальное отбрасывается. Если передача уже
+        закрыта (получатель скачал файл или ушёл), владельцу один раз
+        отправляется file_stop — иначе он продолжал бы слать куски в никуда.
         """
         if len(frame) <= FILE_TUNNEL_TICKET_BYTES:
             return
@@ -7729,8 +7609,23 @@ def create_app(
         data = frame[FILE_TUNNEL_TICKET_BYTES:]
         if not ticket or not data:
             return
-        if not await file_tunnels.push(peer_id, ticket, data):
-            log("файлы: кусок от %s не принят (передача не найдена)" % peer_id)
+        if await file_tunnels.push(peer_id, ticket, data):
+            return
+        now = time.monotonic()
+        for key, stamp in list(_fileStopSent.items()):
+            if now - stamp > 60.0:
+                _fileStopSent.pop(key, None)
+        key = f"{peer_id}:{ticket}"
+        if key in _fileStopSent:
+            return
+        if len(_fileStopSent) > 512:
+            _fileStopSent.clear()
+        _fileStopSent[key] = now
+        log(
+            "файлы: передача %s от %s закрыта — прошу отправителя остановиться"
+            % (ticket[:8], peer_id)
+        )
+        await notify_file_stop(peer_id, ticket, "closed")
 
     async def kick_peer(
         peer_id: str, message: Dict[str, Any], code: int = 4003
@@ -9305,7 +9200,7 @@ class DesktopApi:
 
         Вызывается из JS через ``window.pywebview.api.consume_dropped_paths()``.
         Пустой список означает обычный браузер, смартфон или старый pywebview —
-        тогда файл отправляется прежним путём через /api/files/upload.
+        тогда файл остаётся в памяти страницы и идёт через WS-туннель.
         """
         with self._drop_lock:
             fresh = bool(self._dropped_paths) and (

@@ -2389,25 +2389,6 @@ body {
   color: inherit;
 }
 
-/* «Через сервер»: копия файла на сервере комнаты — вторая, компактная кнопка. */
-.chat-download.chat-relay {
-  padding: 4px 8px;
-  font-size: 11px;
-  border-color: rgba(var(--glass-rgb), 0.18);
-  background: rgba(var(--glass-rgb), 0.08);
-  color: var(--text-muted);
-}
-
-.chat-download.chat-relay:hover {
-  background: rgba(var(--glass-rgb), 0.16);
-  color: var(--text);
-}
-
-.chat-download.chat-relay .icon {
-  width: 12px;
-  height: 12px;
-}
-
 /* Прогресс передачи файла: полоса и подпись «12.4 МБ / 45.0 МБ (27%)». */
 .chat-file-progress {
   display: flex;

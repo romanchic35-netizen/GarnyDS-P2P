@@ -262,8 +262,10 @@ def main() -> int:
                 pass
 
         upload_name = urllib.parse.quote("upload.txt")
+        # /api/files/upload принимает только фильм кинозала с компьютера хоста:
+        # файлы чата на диск сервера больше не загружаются (идут по WS-туннелю).
         upload_request = urllib.request.Request(
-            base + f"/api/files/upload?name={upload_name}",
+            base + f"/api/files/upload?name={upload_name}&kind=cinema",
             data=b"garnyds upload",
             headers={"Content-Type": "application/octet-stream"},
             method="POST",

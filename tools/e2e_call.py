@@ -493,7 +493,8 @@ STAGE_JS = """(() => {
 })()"""
 
 UPLOAD_JS = """(async () => {
-  const response = await fetch('/api/files/upload?name=e2e.txt', {
+  // Загрузка на сервер осталась только для фильма кинозала хоста.
+  const response = await fetch('/api/files/upload?name=e2e.txt&kind=cinema', {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: 'e2e file body',
