@@ -5540,12 +5540,17 @@ def create_app(
     def own_host_addresses() -> set:
         """Адреса этого компьютера: по ним видно «петлю» NAT у файлов.
 
-        Сюда входят только адреса, реально поднятые на интерфейсах этого ПК.
-        Публичный/внешний IP из STUN/UPnP сюда добавлять нельзя: в виртуальной
-        сети или за общим NAT он совпадает у разных участников, и адреса
-        других участников ошибочно признавались «своими» — вместо их адреса
-        подставлялся 127.0.0.1, запрос зацикливался на самом сервере и файл
-        не скачивался. Петлю NAT, когда она есть, ловит счётчик X-GarnyDS-Hop.
+        Сюда входят адреса интерфейсов ПК и подтверждённый «белый» IP (его
+        сообщает роутер и подтверждает внешняя проверка портов). Белый IP нужен:
+        когда участник за тем же роутером заходит по публичному адресу (hairpin
+        NAT), именно он возвращается как source-адрес его подключения — без него
+        петля не распознаётся, и сервер стучится к своему публичному адресу
+        (ConnectionRefused), а не к 127.0.0.1.
+
+        «Серый» IP из STUN добавлять нельзя: за общим CGNAT он совпадает у
+        разных участников, и адреса других участников ошибочно признавались
+        «своими» — вместо их адреса подставлялся 127.0.0.1, файл не скачивался.
+        Петлю NAT окончательно ловит счётчик X-GarnyDS-Hop.
         """
         found = {"127.0.0.1", "::1", "localhost"}
         try:
@@ -5556,6 +5561,14 @@ def create_app(
         try:
             for address in collect_ipv6_addresses():
                 found.add(str(address))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            status = current_ip_status()
+            if str(status.get("kind") or "") == "white":
+                ip = str(status.get("ip") or "").strip()
+                if ip:
+                    found.add(ip)
         except Exception:  # noqa: BLE001
             pass
         return found
@@ -9401,8 +9414,10 @@ class DesktopApi:
         if probe_error and status == 0:
             log(f"download_file: {target_url} недоступен ({probe_error})")
             return {"ok": False, "error": f"файл недоступен: {probe_error}"}
+        log(f"download_file: HEAD {status} — открываю диалог сохранения")
         destination = self._ask_save_path(safe_name)
         if destination is None:
+            log(f"download_file: {safe_name} — сохранение отменено")
             return {"ok": False, "cancelled": True}
         partial = destination.with_name(destination.name + ".part")
         total = 0
@@ -9479,9 +9494,45 @@ class DesktopApi:
                 )
         except Exception as exc:  # noqa: BLE001
             log(f"download_file: диалог сохранения недоступен ({exc})")
-            return None
+            result = None
         chosen = _first_path(result)
-        return Path(chosen) if chosen else None
+        if chosen:
+            return Path(chosen)
+        log("download_file: pywebview не открыл диалог сохранения — пробую tkinter")
+        tk_chosen = self._ask_save_path_tk(filename)
+        return Path(tk_chosen) if tk_chosen else None
+
+    def _ask_save_path_tk(self, filename: str) -> str:
+        """Запасной диалог сохранения через tkinter, если pywebview не открылся."""
+        try:
+            import tkinter
+            from tkinter import filedialog
+        except Exception:  # noqa: BLE001
+            return ""
+        root = None
+        chosen = ""
+        try:
+            root = tkinter.Tk()
+            root.withdraw()
+            try:
+                root.attributes("-topmost", True)
+            except Exception:  # noqa: BLE001
+                pass
+            chosen = filedialog.asksaveasfilename(
+                title="Сохранить файл",
+                initialdir=str(self._downloads),
+                initialfile=filename,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log(f"download_file: tkinter-диалог сохранения недоступен ({exc})")
+            chosen = ""
+        finally:
+            if root is not None:
+                try:
+                    root.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+        return str(chosen or "").strip()
 
     # --------------------- Плавающее окно настольной партии ------------------ #
     # Кнопка «В окно» в игровом зале открывает партию в отдельном компактном
