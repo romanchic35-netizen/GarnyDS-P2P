@@ -9524,35 +9524,19 @@ class DesktopApi:
         return str(folder)
 
     def _ask_save_path(self, filename: str) -> Optional[Path]:
-        import webview
-
         try:
             self._downloads.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        windows = list(getattr(webview, "windows", []) or [])
-        window = windows[0] if windows else None
-        if window is None:
-            return self._downloads / filename
-        try:
-            with self._lock:
-                result = window.create_file_dialog(
-                    webview.SAVE_DIALOG,
-                    directory=str(self._downloads),
-                    save_filename=filename,
-                )
-        except Exception as exc:  # noqa: BLE001
-            log(f"download_file: диалог сохранения недоступен ({exc})")
-            result = None
-        chosen = _first_path(result)
-        if chosen:
-            return Path(chosen)
-        log("download_file: pywebview не открыл диалог сохранения — пробую tkinter")
-        tk_chosen = self._ask_save_path_tk(filename)
-        return Path(tk_chosen) if tk_chosen else None
+        # pywebview SAVE_DIALOG из фонового потока зависает и не показывает окно
+        # (WinForms SaveFileDialog требует message loop UI-потока), поэтому диалог
+        # сохранения делаем только через tkinter: он создаёт собственный Tk root
+        # и работает из любого потока.
+        chosen = self._ask_save_path_tk(filename)
+        return Path(chosen) if chosen else None
 
     def _ask_save_path_tk(self, filename: str) -> str:
-        """Запасной диалог сохранения через tkinter, если pywebview не открылся."""
+        """Диалог сохранения через tkinter (работает из фонового потока)."""
         try:
             import tkinter
             from tkinter import filedialog
