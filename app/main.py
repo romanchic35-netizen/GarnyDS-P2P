@@ -413,6 +413,9 @@ FILE_TUNNEL_IDLE = 45.0
 FILE_DIRECT_COOLDOWN = 120.0
 # Сколько ждём прямой путь, когда есть резерв: быстрее переключаемся на WS.
 FILE_DIRECT_FAST_TIMEOUT = 6.0
+# Чтение потока большого файла: короткий таймаут перебора адресов не должен
+# рвать долгую передачу — победившему сокету даём щедрый таймаут на чтение.
+FILE_STREAM_TIMEOUT = 300.0
 
 
 def upload_free_reserve(free_space: int) -> int:
@@ -1148,6 +1151,28 @@ def open_peer_url(
         timeout=timeout,
         context=insecure_ssl_context(),
     )
+
+
+def relax_stream_timeout(response: Any, timeout: float) -> None:
+    """Увеличивает таймаут сокета ответа для долгого чтения потока.
+
+    ``urlopen`` открывает соединение с коротким таймаутом (быстрый перебор
+    адресов), но тот же таймаут применяется и к ``read``: на большом файле
+    чтение периодически простаивает, и соединение рвётся посреди передачи.
+    """
+    try:
+        fp = getattr(response, "fp", None)
+        if fp is not None and hasattr(fp, "settimeout"):
+            fp.settimeout(timeout)
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        if raw is not None and hasattr(raw, "settimeout"):
+            raw.settimeout(timeout)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def format_host_for_url(host: str) -> str:
@@ -5711,6 +5736,7 @@ def create_app(
             remote.close()
             return Response(status_code=status, headers=headers)
 
+        relax_stream_timeout(remote, FILE_STREAM_TIMEOUT)
         loop = asyncio.get_running_loop()
 
         async def stream_body() -> Any:
@@ -9446,6 +9472,7 @@ class DesktopApi:
         key, cancel = self._download_begin(token)
         try:
             with open_peer_url(target_url, timeout=60) as response:
+                relax_stream_timeout(response, FILE_STREAM_TIMEOUT)
                 self._download_attach(key, response)
                 with open(partial, "wb") as handle:
                     while True:
