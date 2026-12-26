@@ -20914,6 +20914,11 @@
       exitCinemaFullscreen();
       return;
     }
+    if (key === "escape" && state.gamesOpen && !state.gamesMinimized) {
+      event.preventDefault();
+      closeGames();
+      return;
+    }
     if (key === "escape" && state.cinemaOpen) {
       event.preventDefault();
       closeCinema();
@@ -22371,7 +22376,7 @@
   // Свернуть зал в мини-окно: стол продолжает жить и опрашиваться, а игрок
   // видит чат и комнату. Возврат — кнопкой «Развернуть» или клавишей G.
   function minimizeGames() {
-    if (!state.gamesOpen || !state.gameTable || !ui.gamesScreen) {
+    if (!state.gamesOpen || (!state.gameTable && !ui.gamesScreen?.classList.contains("is-cinema-overlay")) || !ui.gamesScreen) {
       return;
     }
     state.gamesMinimized = true;
@@ -22438,7 +22443,12 @@
       return;
     }
     const label = ui.gamesMinBtn.querySelector(".games-min-label");
-    if (gamesMiniNativeAvailable()) {
+    if (ui.gamesScreen?.classList.contains("is-cinema-overlay")) {
+      setText(label, "Свернуть");
+      ui.gamesMinBtn.setAttribute("title", "Свернуть игры и вернуться к фильму");
+      ui.gamesMinBtn.setAttribute("aria-label", "Свернуть игры и вернуться к фильму");
+      ui.gamesMinBtn.disabled = false;
+    } else if (gamesMiniNativeAvailable()) {
       setText(label, "В окно");
       ui.gamesMinBtn.setAttribute("title", "Открыть игровой зал в отдельном окне поверх всех окон");
       ui.gamesMinBtn.setAttribute("aria-label", "Открыть игровой зал в отдельном окне поверх всех окон");
@@ -22449,7 +22459,7 @@
       ui.gamesMinBtn.setAttribute("title", "Свернуть игру в мини-окно");
       ui.gamesMinBtn.setAttribute("aria-label", "Свернуть игру в мини-окно");
       // Сворачивать в карточку можно только открытый стол.
-      ui.gamesMinBtn.disabled = !state.gameTable;
+      ui.gamesMinBtn.disabled = !state.gameTable && !ui.gamesScreen?.classList.contains("is-cinema-overlay");
     }
   }
 
@@ -22465,10 +22475,13 @@
     state.gamesMiniNative = tableId;
     state.gamesMiniLobby = !tableId;
     const fail = () => {
-      // Окно не открылось — зал сворачивается в карточку, как на телефоне.
       state.gamesMiniNative = "";
       state.gamesMiniLobby = false;
-      minimizeGames();
+      if (state.cinemaOpen) {
+        showGamesPanel(true);
+      } else {
+        showGamesPanel(false);
+      }
     };
     Promise.resolve(
       api.open_game_mini(
@@ -22494,6 +22507,10 @@
 
   function onGamesMinClick() {
     gamesMinButtonLabel();
+    if (ui.gamesScreen?.classList.contains("is-cinema-overlay")) {
+      minimizeGames();
+      return;
+    }
     if (gamesMiniNativeAvailable()) {
       openGameMiniWindow();
       return;
@@ -22548,20 +22565,31 @@
     }
   }
 
-  function openGames() {
-    if ((state.cinemaOpen || state.cinemaSolo) && gamesMiniNativeAvailable()) {
-      // Фильм идёт в кинозале — не закрываем его: игры открываются в отдельном
-      // окне поверх всех, кино продолжает играть.
-      if (openGameMiniWindow()) {
-        return;
-      }
+  async function openGames() {
+    if (state.gamesOpen && state.gamesMinimized) {
+      expandGames();
+      return;
     }
     if (state.cinemaOpen) {
-      closeCinema();
+      // Полноэкранное видео перекрывает отдельное окно. Выходим из полного
+      // экрана без остановки видео и без команд остальным участникам.
+      if (state.cinemaFullscreen) {
+        await exitCinemaFullscreen();
+      }
+      if (gamesMiniNativeAvailable() && openGameMiniWindow()) {
+        return;
+      }
+      showGamesPanel(true);
+      return;
     }
+    showGamesPanel(false);
+  }
+
+  function showGamesPanel(cinemaOverlay) {
     state.gamesOpen = true;
     state.gamesMinimized = false;
     if (ui.gamesScreen) {
+      ui.gamesScreen.classList.toggle("is-cinema-overlay", Boolean(cinemaOverlay));
       ui.gamesScreen.classList.remove("is-minimized");
       ui.gamesScreen.classList.add("is-open");
       ui.gamesScreen.setAttribute("aria-hidden", "false");
@@ -22576,7 +22604,7 @@
     if (state.inCall) {
       collapseChatForWorkspace();
     }
-    if (!state.inCall) {
+    if (!state.inCall && !state.cinemaSolo) {
       // Игровой зал открывается и без комнаты: столы и боты живут на локальном
       // сервере, а gamesPeerId() выдаёт solo-идентификатор из localStorage.
       showToast("Комнаты нет — доступны игры с ботами");
@@ -22601,7 +22629,7 @@
     state.gamesMinimized = false;
     gamePollStop();
     if (ui.gamesScreen) {
-      ui.gamesScreen.classList.remove("is-open", "is-minimized");
+      ui.gamesScreen.classList.remove("is-open", "is-minimized", "is-cinema-overlay");
       ui.gamesScreen.setAttribute("aria-hidden", "true");
     }
     gameMiniRender();

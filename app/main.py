@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.8"
+APP_VERSION = "4.5.9"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -9142,7 +9142,7 @@ class DesktopApi:
     """JS-мост окна: системный диалог выбора файла и скачивание по ссылке."""
 
     def __init__(self, downloads: Optional[Path] = None) -> None:
-        self._downloads = downloads or (data_dir() / "downloads")
+        self._downloads_dir = downloads or (data_dir() / "downloads")
         self._lock = threading.Lock()
         self._fullscreen = False
         # Замок полного экрана: enterCinemaFullscreen и обработчик
@@ -9547,7 +9547,7 @@ class DesktopApi:
         return {"ok": True, "path": str(destination), "size": total}
 
     def open_downloads(self) -> str:
-        folder = self._downloads
+        folder = self._downloads_dir
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -9563,7 +9563,7 @@ class DesktopApi:
         import webview
 
         try:
-            self._downloads.mkdir(parents=True, exist_ok=True)
+            self._downloads_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
         windows = list(getattr(webview, "windows", []) or [])
@@ -9582,15 +9582,15 @@ class DesktopApi:
                     with self._lock:
                         result = window.create_file_dialog(
                             webview.SAVE_DIALOG,
-                            directory=str(self._downloads),
+                            directory=str(self._downloads_dir),
                             save_filename=filename,
                         )
                 except Exception as exc:  # noqa: BLE001
                     log(f"download_file: диалог сохранения недоступен ({exc})")
-                    result = None
-                chosen_now = _first_path(result)
-                if chosen_now:
-                    return chosen_now
+                else:
+                    # Отмена штатного диалога завершает выбор пути. Повторный
+                    # диалог нужен только при сбое его открытия.
+                    return _first_path(result)
             return self._ask_save_path_tk(filename)
 
         chosen = _invoke_ui(control, ask)
@@ -9614,7 +9614,7 @@ class DesktopApi:
                 pass
             chosen = filedialog.asksaveasfilename(
                 title="Сохранить файл",
-                initialdir=str(self._downloads),
+                initialdir=str(self._downloads_dir),
                 initialfile=filename,
             )
         except Exception as exc:  # noqa: BLE001

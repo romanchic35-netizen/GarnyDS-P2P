@@ -12452,6 +12452,28 @@ html.perf-throttle .cinema-panel {
   display: none;
 }
 
+/* Окно игр поверх кинозала сохраняет работающий видеоплеер под собой. */
+.games-screen.is-cinema-overlay {
+  inset: auto 12px 12px auto;
+  width: min(680px, calc(100vw - 24px));
+  max-height: 75vh;
+  max-height: 75dvh;
+  padding: 8px;
+  overflow: auto;
+  background: var(--panel-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  backdrop-filter: none;
+  z-index: 10000;
+}
+
+.games-screen.is-cinema-overlay .games-window {
+  width: 100%;
+  min-height: 0;
+  max-height: none;
+}
+
 .game-mini {
   position: fixed;
   right: 16px;
