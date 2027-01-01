@@ -2324,6 +2324,21 @@ body {
   border-style: dashed;
 }
 
+/* Ссылка в сообщении чата: открывается по нажатию, в том числе в окне
+   программы (через open_external), поэтому выглядит как обычная ссылка. */
+.chat-text .chat-link {
+  color: var(--accent-light);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+  cursor: pointer;
+}
+
+.chat-text .chat-link:hover,
+.chat-text .chat-link:focus-visible {
+  color: var(--accent);
+}
+
 .chat-file {
   display: flex;
   align-items: center;
@@ -6646,6 +6661,9 @@ body.is-guest-view .cinema-now {
   opacity: 0.75;
 }
 
+/* Единый полноэкранный режим кинозала: чёрная подложка без рамок, теней,
+   отступов и скруглений. Кадр занимает весь экран — тонких полос по краям
+   не остаётся. */
 .cinema-panel.is-fullscreen {
   position: fixed;
   inset: 0;
@@ -6658,10 +6676,88 @@ body.is-guest-view .cinema-now {
   margin: 0;
   border-radius: 0;
   border: none;
-  padding: 12px 16px 16px;
-  padding: max(12px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-  background: var(--bg-main);
+  padding: 0;
+  background: #000;
   overflow: hidden;
+}
+
+body.is-cinema-fullscreen,
+body.cinema-is-fullscreen,
+.cinema-panel.cinema-is-fullscreen,
+.cinema-stage.cinema-is-fullscreen,
+.cinema-panel:fullscreen,
+.cinema-panel:-webkit-full-screen,
+.cinema-stage:fullscreen,
+.cinema-stage:-webkit-full-screen,
+.cinema-video:fullscreen,
+.cinema-video:-webkit-full-screen,
+.cinema-video:focus,
+.cinema-video:focus-visible {
+  background: #000 !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* В полноэкранном режиме на экране только кадр фильма: панели и подписи
+   кинозала скрыты, новых кнопок не появляется. */
+.cinema-panel.is-fullscreen .cinema-head,
+.cinema-panel.is-fullscreen .cinema-source,
+.cinema-panel.is-fullscreen .cinema-foot,
+.cinema-panel.is-fullscreen .cinema-title,
+.cinema-panel.is-fullscreen .cinema-video-expand,
+.cinema-panel.is-fullscreen .cinema-sound-btn,
+body.cinema-is-fullscreen .peer-grid,
+body.cinema-is-fullscreen .room-bar,
+body.cinema-is-fullscreen .cinema-catalog {
+  display: none !important;
+}
+
+/* Контейнер плеера растянут на весь экран (чёрная подложка под кадром). */
+.cinema-panel.is-fullscreen .cinema-stage,
+.cinema-panel.is-fullscreen .cinema-stage.cinema-is-fullscreen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  aspect-ratio: auto;
+  background: #000;
+}
+
+.cinema-panel.is-fullscreen .cinema-video,
+.cinema-video:fullscreen,
+.cinema-video:-webkit-full-screen {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: contain;
+  background: #000 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  outline: none !important;
+}
+
+/* Пропорции кадра почти совпали с экраном (до 5 %, например 1920x1078 на
+   16:9): растягиваем кадр на весь экран с лёгким компенсационным масштабом,
+   чтобы убрать тонкие щели и краевые артефакты. 4:3 и 21:9 остаются contain
+   на сплошном чёрном фоне. */
+.cinema-panel.is-fullscreen .cinema-video.is-fit-cover,
+.cinema-video:fullscreen.is-fit-cover,
+.cinema-video:-webkit-full-screen.is-fit-cover {
+  object-fit: cover !important;
+  transform: scale(var(--cinema-fit-scale, 1.003));
+  transform-origin: 50% 50%;
 }
 
 /* Пока кинозал на весь монитор, страница не прокручивается под ним. */

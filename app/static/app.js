@@ -333,6 +333,7 @@
     cinemaAudioSelect: $("cinema-audio-select"),
     cinemaSubtitlesWrap: $("cinema-subtitles-wrap"),
     cinemaSubtitlesSelect: $("cinema-subtitles-select"),
+    cinemaStage: $("cinema-stage"),
     cinemaVideo: $("cinema-video"),
     cinemaSoundBtn: $("cinema-sound-btn"),
     cinemaVideoExpand: $("cinema-video-expand"),
@@ -625,6 +626,9 @@
     gameForm: { gameId: "", players: 0, bots: 0, botLevel: "medium", options: {} },
     cinemaOpen: false,
     cinemaFullscreen: false,
+    // Панель кинозала свёрнута, но фильм в комнате продолжает идти:
+    // «Кинозал» просто возвращает окно, трансляция не останавливается.
+    cinemaMini: false,
     // Автономный кинозал: фильм без комнаты, «Кинозал» занимает весь экран.
     cinemaSolo: false,
     // Смартфон: приложение свёрнуто в системное мини-окно Android (PiP).
@@ -851,7 +855,7 @@
     '<section class="guide-step"><h4><span class="guide-num">2</span> Пригласите друга</h4><p>Нажмите «Скопировать код комнаты» (или «Скопировать ссылку») и отправьте другу в любом мессенджере.</p></section>',
     '<section class="guide-step"><h4><span class="guide-num">3</span> Друг подключается</h4><p>Друг открывает GarnyDS, вводит своё имя, вставляет ваш код и нажимает «Подключиться».</p></section>',
     '<section class="guide-block"><h4>Что нужно для работы</h4><ul><li>Стабильный интернет или общий домашний Wi-Fi.</li></ul></section>',
-    '<section class="guide-block"><h4>Приглашения по почте</h4><p>В окне «Почта» можно добавить адреса друзей и отправлять им приглашение письмом. Программа проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».</p></section>',
+    '<section class="guide-block"><h4>Приглашения по почте</h4><p>Приглашение можно отправить другу письмом, а можно принимать такие письма от друзей. Нужен «пароль приложения» почты — обычный пароль не подойдёт.</p><p>Настройка: кнопка «Почта» в шапке окна → введите адрес почты и пароль приложения → «Сохранить» → «Проверить почту». Там же добавьте друзей в список: письма принимаются только от них.</p><p>Отправка: войдите в комнату и нажмите «Друзья» в нижней панели — приглашение с кодом комнаты уйдёт выбранному другу.</p><p>Приём: включите «Искать приглашения в письмах», закройте окно и нажмите на главном экране «🔍 Искать приглашение». Программа 10 минут проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».</p></section>',
     '<section class="guide-block"><h4>Если не подключается</h4><ul><li>Создатель комнаты должен держать программу открытой — пока он в комнате, комната работает.</li><li>Проверьте, что у обоих есть интернет.</li></ul></section>',
   ].join("");
 
@@ -1672,7 +1676,6 @@
     "Ссылка на файл скопирована": "File link copied",
     "Ссылка недоступна": "The link is unavailable",
     "Копировать текст": "Copy the text",
-    "Копировать с автором": "Copy with the author",
     "Копировать название": "Copy the name",
     "Вставить": "Paste",
     "Копировать": "Copy",
@@ -2182,8 +2185,14 @@
     "Повторить": "Retry",
     "Приглашение отправлено: {who}": "Invitation sent: {who}",
     // ---------- гайд и обновление приложения ----------
-    "В окне «Почта» можно добавить адреса друзей и отправлять им приглашение письмом. Программа проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».":
-      "In the “Email” window you can add friends' addresses and send them an invitation by mail. The app checks “Inbox” and “Spam”: a letter from a friend in the list opens the room right away. If the letter is missing, open “Spam” in your mailbox and press “Not spam”.",
+    "Приглашение можно отправить другу письмом, а можно принимать такие письма от друзей. Нужен «пароль приложения» почты — обычный пароль не подойдёт.":
+      "An invitation can be sent to a friend by mail, and letters from friends can be received the same way. A mail “app password” is required — a regular password will not work.",
+    "Настройка: кнопка «Почта» в шапке окна → введите адрес почты и пароль приложения → «Сохранить» → «Проверить почту». Там же добавьте друзей в список: письма принимаются только от них.":
+      "Setting up: press the “Email” button in the header → enter the email address and the app password → “Save” → “Check email”. Add friends to the list there too: only their letters are accepted.",
+    "Отправка: войдите в комнату и нажмите «Друзья» в нижней панели — приглашение с кодом комнаты уйдёт выбранному другу.":
+      "Sending: enter the room and press “Friends” in the bottom bar — an invitation with the room code goes to the chosen friend.",
+    "Приём: включите «Искать приглашения в письмах», закройте окно и нажмите на главном экране «🔍 Искать приглашение». Программа 10 минут проверяет «Входящие» и «Спам»: письмо от друга из списка открывает комнату сразу. Если нужного письма нет — откройте «Спам» в почте и нажмите «Не спам».":
+      "Receiving: turn on “Look for invitations in mail”, close the window and press “🔍 Find invitation” on the home screen. The app checks “Inbox” and “Spam” for 10 minutes: a letter from a friend in the list opens the room right away. If the letter is missing, open “Spam” in your mailbox and press “Not spam”.",
     "Приглашения по почте": "Email invitations",
     "Обновление GarnyDS": "GarnyDS update",
     "Доступно новое обновление": "New update available",
@@ -5386,6 +5395,31 @@
     return ROOM_CODE_RE.test(code) || ROOM_CODE_RE_V6.test(code);
   }
 
+  // Код комнаты из вставленного текста: «Код комнаты: XXXX», ссылка
+  // «https://host/?code=XXXX» или просто код. Сначала ищем код отдельным
+  // словом, затем — хвост после последнего «=» или «/» (адрес ссылки),
+  // и только потом чистим текст от лишних символов.
+  function roomCodeFromText(raw) {
+    const text = String(raw || "").trim();
+    if (isRoomCode(text)) {
+      return text;
+    }
+    const bounded = text.match(
+      /(?<![0-9A-Za-z])[0-9A-Za-z]{15}(?:[0-9A-Za-z]{16})?(?![0-9A-Za-z])/
+    );
+    if (bounded && isRoomCode(bounded[0])) {
+      return bounded[0];
+    }
+    const cut = Math.max(text.lastIndexOf("="), text.lastIndexOf("/"));
+    if (cut >= 0) {
+      const tail = text.slice(cut + 1).replace(/[^0-9A-Za-z]/g, "");
+      if (isRoomCode(tail)) {
+        return tail;
+      }
+    }
+    return text.replace(/[^0-9A-Za-z]/g, "").slice(0, ROOM_CODE_LENGTH_MAX);
+  }
+
   function cachedRoomCode() {
     return String(state.roomCode || "");
   }
@@ -5840,16 +5874,35 @@
       updateNoiseButton();
       return state.noiseMode;
     }
+    const rawTrack = state.localStream.getAudioTracks()[0];
+    if (!rawTrack) {
+      updateNoiseButton();
+      return state.noiseMode;
+    }
     try {
-      const applied = await setNoiseMode(state.noiseMode, { silent: true });
-      if (applied === "smart") {
-        showToast("Шумодав + включён автоматически");
-      } else if (applied === "basic") {
+      // Отдельная оболочка сохраняет исходный трек для RNNoise после замены
+      // трека в localStream. Повторно открывать микрофон при входе не нужно.
+      const raw = new MediaStream([rawTrack]);
+      const track = await startDenoise(raw, true);
+      replaceLocalAudioTrack(track, true);
+      // Мьют теперь управляется выходным треком и gain. Исходный трек
+      // должен продолжать подавать звук в RNNoise после снятия мьюта.
+      rawTrack.enabled = true;
+      updateNoiseButton();
+      showToast("Шумодав + включён автоматически");
+      return "smart";
+    } catch (error) {
+      // При отказе RNNoise пробуем включить обработку браузера на том же треке.
+      try {
+        await rawTrack.applyConstraints(audioBase(true));
+        state.noiseMode = "basic";
+      } catch (fallbackError) {
+        await setNoiseMode("basic", { silent: true, persist: false });
+      }
+      updateNoiseButton();
+      if (state.noiseMode === "basic") {
         showToast("Умный шумодав недоступен — включено базовое шумоподавление");
       }
-      return applied;
-    } catch (error) {
-      updateNoiseButton();
       return state.noiseMode;
     }
   }
@@ -7077,7 +7130,7 @@
     });
   }
 
-  async function startDenoise(rawStream) {
+  async function startDenoise(rawStream, keepRawOnFailure = false) {
     let source = null;
     let node = null;
     let gain = null;
@@ -7086,6 +7139,9 @@
       const ctx = await ensureAudioContext();
       if (!ctx) {
         throw new Error("AudioContext недоступен");
+      }
+      if (ctx.sampleRate !== 48000) {
+        throw new Error("RNNoise требует частоту 48000 Гц");
       }
       if (ctx.state === "suspended") {
         try {
@@ -7160,7 +7216,9 @@
         /* уже остановлены */
       }
       try {
-        rawStream.getTracks().forEach((trackItem) => trackItem.stop());
+        if (!keepRawOnFailure) {
+          rawStream.getTracks().forEach((trackItem) => trackItem.stop());
+        }
       } catch (stopError) {
         /* уже остановлены */
       }
@@ -7228,7 +7286,7 @@
     return track;
   }
 
-  function replaceLocalAudioTrack(newTrack) {
+  function replaceLocalAudioTrack(newTrack, keepPrevious = false) {
     const previous = state.localStream
       ? state.localStream.getAudioTracks()[0]
       : null;
@@ -7275,7 +7333,7 @@
       ui.localVideo.srcObject = state.localStream;
     }
     restartAnalyser("local", state.localStream);
-    if (previous && previous !== newTrack) {
+    if (previous && previous !== newTrack && !keepPrevious) {
       try {
         previous.stop();
       } catch (error) {
@@ -7340,7 +7398,9 @@
 
     state.noiseMode = applied;
     updateNoiseButton();
-    persistNoiseMode();
+    if (opts.persist !== false) {
+      persistNoiseMode();
+    }
     // Умный шумодав выключен — буфер WASM (несколько сотен килобайт) больше не
     // нужен: заново он загрузится только при следующем включении RNNoise.
     if (applied !== "smart" && !state.denoise) {
@@ -10355,6 +10415,9 @@
   const CINEMA_HEARTBEAT_INTERVAL = 2000;
   const CINEMA_SEEK_TIMEOUT = 15000;
   const CINEMA_APPLY_WINDOW = 400;
+  // У потока перекодирования нет таймлайна: расхождение больше этого порога
+  // лечится новым запуском ffmpeg, меньше — догоняем без перезапуска потока.
+  const CINEMA_TRANSCODE_RESYNC = 2.5;
   // Сколько секунд ждём первые кадры потока: не начался — понятная ошибка.
   const CINEMA_BUFFER_TIMEOUT = 10000;
   let cinemaDriftTimer = 0;
@@ -10537,6 +10600,12 @@
       if (!state.cinemaSource.url || !video || video.readyState >= 3) {
         return;
       }
+      // Окно в фоне (перекрыто другим приложением): браузер мог приостановить
+      // воспроизведение — это не ошибка потока, сторож ждёт возврата окна.
+      if (document.hidden) {
+        startCinemaBufferWatch();
+        return;
+      }
       if (ui.cinemaWaiting) {
         ui.cinemaWaiting.hidden = true;
       }
@@ -10684,6 +10753,16 @@
   // Кинозал работает и в звонке, и автономно (без комнаты) — фильм для себя.
   function cinemaAvailable() {
     return Boolean(state.inCall || state.cinemaSolo);
+  }
+
+  // Фильм идёт: панель кинозала открыта или свёрнута в комнате — тогда
+  // просмотр продолжается, а «Кинозал» просто возвращает окно на экран.
+  function cinemaFilmOn() {
+    return Boolean(
+      state.cinemaSource &&
+        state.cinemaSource.url &&
+        (state.cinemaOpen || state.cinemaMini)
+    );
   }
 
   function cinemaIsLeader() {
@@ -11619,6 +11698,8 @@
     };
     // Субтитры и выбранный звук закрытого фильма к новому не относятся.
     state.cinemaSubtitles = -1;
+    // Фильм закрыт — свёрнутого кинозала больше нет.
+    state.cinemaMini = false;
     state.cinemaClock = null;
     state.cinemaWaiting = false;
     state.cinemaLeaderId = null;
@@ -11928,6 +12009,63 @@
     );
   }
 
+  // Окно вернулось из фона (поверх него было другое приложение): фильм должен
+  // идти дальше сам, без перезапуска трансляции. Chromium в фоне может
+  // приостановить воспроизведение или оборвать поток — догоняем сами.
+  function cinemaResumeAfterFocus() {
+    const source = state.cinemaSource || {};
+    if (!source.url || !cinemaFilmOn()) {
+      return false;
+    }
+    const video = ui.cinemaVideo;
+    if (!video) {
+      return false;
+    }
+    const clock = state.cinemaClock;
+    if (clock && !clock.playing) {
+      // Фильм стоит на паузе по команде — возобновлять нечего.
+      return false;
+    }
+    const expected = cinemaExpectedTime();
+    if (state.cinemaTranscode && state.cinemaTranscode.active) {
+      const dead =
+        Boolean(video.error) ||
+        video.networkState === 3 ||
+        (video.readyState === 0 && !video.paused);
+      if (dead && expected !== null) {
+        restartCinemaTranscode(Math.max(0, expected), true);
+        return true;
+      }
+      if (video.paused) {
+        tryPlayRemote(video);
+        return true;
+      }
+      return false;
+    }
+    if (state.cinemaHls) {
+      // hls.js мог отложить загрузку сегментов в фоне.
+      try {
+        if (state.cinemaHls.stopped) {
+          state.cinemaHls.startLoad();
+        }
+      } catch (error) {
+        /* плеер уже пересоздан */
+      }
+      if (
+        video.error &&
+        typeof state.cinemaHls.recoverMediaError === "function"
+      ) {
+        state.cinemaHls.recoverMediaError();
+        return true;
+      }
+    }
+    if (video.paused) {
+      tryPlayRemote(video);
+      return true;
+    }
+    return false;
+  }
+
   // Ведущий включает фильм: сервер разбирает ссылку, всем уходит один поток.
   async function loadCinemaSource(raw, options) {
     const opts = options || {};
@@ -12012,7 +12150,7 @@
       if (!state.inCall || !video || !state.cinemaSource.url || !cinemaIsLeader()) {
         return;
       }
-      if (!state.cinemaOpen) {
+      if (!cinemaFilmOn()) {
         return;
       }
       sendCinemaMessage({
@@ -12080,7 +12218,7 @@
     }
     state.cinemaLeaderName = author;
     cinemaSetClock(time, !paused);
-    if (!state.cinemaOpen) {
+    if (!cinemaFilmOn()) {
       state.cinemaPending = {
         type: "cinema_load",
         source,
@@ -12144,7 +12282,7 @@
       if (!state.cinemaSource.url) {
         return;
       }
-      if (!state.cinemaOpen || cinemaRemoteWindowOpen()) {
+      if (!cinemaFilmOn() || cinemaRemoteWindowOpen()) {
         renderCinemaTracks();
         return;
       }
@@ -12166,7 +12304,7 @@
       }
       return;
     }
-    if (!state.cinemaOpen || cinemaRemoteWindowOpen()) {
+    if (!cinemaFilmOn() || cinemaRemoteWindowOpen()) {
       return;
     }
     const video = ui.cinemaVideo;
@@ -12175,7 +12313,8 @@
     }
     if (cinemaTranscodeActive()) {
       // У потока ffmpeg нет таймлайна: догоняем новой секундой запуска.
-      if (Math.abs(cinemaGlobalTime() - time) > 0.5) {
+      // Малый разбег (окно вернулось из фона) не повод перезапускать поток.
+      if (Math.abs(cinemaGlobalTime() - time) > CINEMA_TRANSCODE_RESYNC) {
         restartCinemaTranscode(time, !paused);
       } else if (paused) {
         if (!video.paused) {
@@ -12279,7 +12418,7 @@
   }
 
   function cinemaDriftTick() {
-    if (!state.cinemaOpen || !state.cinemaSource.url || !state.cinemaClock) {
+    if (!cinemaFilmOn() || !state.cinemaClock) {
       return;
     }
     if (state.cinemaSolo) {
@@ -12342,6 +12481,9 @@
         ui.cinemaSoloRoomBtn.hidden = false;
       }
     }
+    // Свёрнутый в комнате кинозал: возвращаем панель на экран, фильм при этом
+    // уже играет — источник заново не применяем.
+    state.cinemaMini = false;
     if (!state.cinemaOpen) {
       closeStage();
       state.cinemaOpen = true;
@@ -12377,14 +12519,29 @@
     renderCinemaTracks();
     syncMediaSession();
     collapseChatForWorkspace();
+    // Фильм мог остаться на паузе, пока окно было свёрнуто или перекрыто.
+    cinemaResumeAfterFocus();
   }
 
   function closeCinema() {
+    // Совместный просмотр (комната, не автономный кинозал): сворачиваем только
+    // окно кинозала, фильм продолжает идти — звук, поток и синхронизация с
+    // участниками остаются. Останавливает фильм кнопка «Завершить просмотр».
+    const keepPlaying = Boolean(
+      state.inCall &&
+        !state.leaving &&
+        !state.cinemaSolo &&
+        state.cinemaSource &&
+        state.cinemaSource.url
+    );
     state.cinemaOpen = false;
+    state.cinemaMini = keepPlaying;
     // Окно выбора фильма не должно оставаться поверх закрытого кинозала.
     state.cinemaCatalogOpen = false;
-    window.clearInterval(cinemaDriftTimer);
-    cinemaDriftTimer = 0;
+    if (!keepPlaying) {
+      window.clearInterval(cinemaDriftTimer);
+      cinemaDriftTimer = 0;
+    }
     // Кинозал свёрнут: часы полосы прогресса не крутятся вхолостую.
     cinemaSeekTickerStop();
     if (ui.callMain) {
@@ -12395,13 +12552,14 @@
       ui.cinemaPanel.setAttribute("aria-hidden", "true");
     }
     if (ui.cinemaToggleBtn) {
-      ui.cinemaToggleBtn.classList.remove("is-active");
+      // Пока фильм идёт в свёрнутом окне, кнопка «Кинозал» остаётся активной.
+      ui.cinemaToggleBtn.classList.toggle("is-active", keepPlaying);
     }
     const video = ui.cinemaVideo;
     // Если фильм уже показывается в мини-окне, пауза не нужна: панель кинозала
     // сворачивается, а просмотр продолжается в плавающем окне.
     const pipActive = Boolean(video) && document.pictureInPictureElement === video;
-    if (video && !video.paused && !pipActive) {
+    if (!keepPlaying && video && !video.paused && !pipActive) {
       // Пауза при сворачивании не должна рассылаться как команда всем.
       cinemaMarkRemoteApply(CINEMA_APPLY_WINDOW);
       video.pause();
@@ -12421,6 +12579,9 @@
     }
     syncMediaSession();
     restoreChatAfterWorkspace();
+    if (keepPlaying) {
+      showToast("Фильм продолжает играть — нажмите «Кинозал», чтобы вернуть окно");
+    }
   }
 
   function toggleCinema() {
@@ -12438,12 +12599,75 @@
     const on = Boolean(state.cinemaFullscreen);
     if (ui.cinemaPanel) {
       ui.cinemaPanel.classList.toggle("is-fullscreen", on);
+      ui.cinemaPanel.classList.toggle("cinema-is-fullscreen", on);
+    }
+    if (ui.cinemaStage) {
+      ui.cinemaStage.classList.toggle("cinema-is-fullscreen", on);
     }
     if (document.body) {
       document.body.classList.toggle("is-cinema-fullscreen", on);
+      document.body.classList.toggle("cinema-is-fullscreen", on);
     }
     // В полноэкранном режиме кнопка разворота видео не нужна.
     syncCinemaExpandUi();
+    // Кадр подгоняется под экран: тонких полос по краям быть не должно.
+    cinemaFitFullscreenFrame();
+  }
+
+  // Пропорции кадра и экрана совпадают почти точно (1920x1078 на 16:9 и
+  // подобное): тогда кадр растягивается на весь экран (cover) с лёгким
+  // компенсационным масштабом, иначе — обычный contain на чёрном фоне.
+  const CINEMA_FIT_RATIO_TOLERANCE = 0.05;
+  const CINEMA_FIT_SCALE = 1.003;
+
+  function cinemaFullscreenActive() {
+    return Boolean(state.cinemaFullscreen || document.fullscreenElement);
+  }
+
+  function cinemaFitFullscreenFrame() {
+    const video = ui.cinemaVideo;
+    const stage = ui.cinemaStage;
+    const apply = (cover) => {
+      const value = Boolean(cover);
+      if (video) {
+        // Лёгкий компенсационный масштаб убирает тонкие щели по краям кадра.
+        video.style.setProperty("--cinema-fit-scale", String(CINEMA_FIT_SCALE));
+        video.classList.toggle("is-fit-cover", value);
+      }
+      if (stage) {
+        stage.classList.toggle("is-fit-cover", value);
+      }
+    };
+    if (!cinemaFullscreenActive() || !video || !stage) {
+      apply(false);
+      return false;
+    }
+    const width = Number(video.videoWidth) || 0;
+    const height = Number(video.videoHeight) || 0;
+    if (!width || !height) {
+      // Метаданные ещё не пришли — остаётся contain до следующей проверки.
+      apply(false);
+      return false;
+    }
+    const box = stage.getBoundingClientRect();
+    const screenWidth =
+      Math.round(Number(box.width) || 0) || window.innerWidth || screen.width || 0;
+    const screenHeight =
+      Math.round(Number(box.height) || 0) ||
+      window.innerHeight ||
+      screen.height ||
+      0;
+    if (!screenWidth || !screenHeight) {
+      apply(false);
+      return false;
+    }
+    const videoRatio = width / height;
+    const screenRatio = screenWidth / screenHeight;
+    const diff =
+      Math.abs(videoRatio - screenRatio) / Math.max(videoRatio, screenRatio);
+    const cover = diff <= CINEMA_FIT_RATIO_TOLERANCE;
+    apply(cover);
+    return cover;
   }
 
   // Нативный полноэкранный режим окна Windows через pywebview.
@@ -12483,18 +12707,27 @@
     state.cinemaFullscreen = true;
     updateCinemaFullscreenButton();
     const video = ui.cinemaVideo;
-    const requestVideo =
-      video &&
-      (video.requestFullscreen ||
-        video.webkitRequestFullscreen ||
-        video.msRequestFullscreen);
-    if (requestVideo) {
+    // Единый полноэкранный режим: разворачиваем не само видео (UA-стили
+    // <video>:fullscreen дают тонкие полосы по краям), а контейнер плеера с
+    // чёрной подложкой — кадр занимает весь экран.
+    const targets = [ui.cinemaStage, ui.cinemaPanel, document.documentElement];
+    for (let index = 0; index < targets.length; index += 1) {
+      const element = targets[index];
+      const request =
+        element &&
+        (element.requestFullscreen ||
+          element.webkitRequestFullscreen ||
+          element.msRequestFullscreen);
+      if (!request) {
+        continue;
+      }
       try {
-        await requestVideo.call(video);
+        await request.call(element);
         await desktopSetFullscreen(true);
+        updateCinemaFullscreenButton();
         return true;
       } catch (error) {
-        /* браузер не разрешил полный экран видео */
+        /* этот элемент не развернулся — пробуем следующий */
       }
     }
     if (video && typeof video.webkitEnterFullscreen === "function") {
@@ -12505,23 +12738,9 @@
         /* iPhone не разрешил полноэкранный режим */
       }
     }
-    // Запасной путь: разворачиваем контейнер кинозала целиком.
-    const element = ui.cinemaPanel || document.documentElement;
-    const request =
-      element.requestFullscreen ||
-      element.webkitRequestFullscreen ||
-      element.msRequestFullscreen;
-    if (request) {
-      try {
-        await request.call(element);
-        await desktopSetFullscreen(true);
-        return true;
-      } catch (error) {
-        /* контейнер тоже не развернулся */
-      }
-    }
     const native = await desktopSetFullscreen(true);
     if (native !== null) {
+      updateCinemaFullscreenButton();
       return true;
     }
     showToast("Полноэкранный режим недоступен — кинозал развёрнут внутри окна");
@@ -15560,10 +15779,23 @@
       });
     }
     // Окно закрывают: поток ffmpeg не должен остаться висеть без зрителя.
-    window.addEventListener("pagehide", () => {
+    // Уход страницы в bfcache/фон (окно перекрыли другим приложением) — не
+    // закрытие: трансляция обязана продолжаться.
+    window.addEventListener("pagehide", (event) => {
+      if (event && event.persisted) {
+        return;
+      }
       if (cinemaTranscodeActive()) {
         stopCinemaTranscode(true);
       }
+    });
+    // Окно снова в фокусе: фильм должен идти дальше сам, без перезапуска.
+    window.addEventListener("focus", () => {
+      cinemaResumeAfterFocus();
+    });
+    // Размер окна изменился — пересчитываем подгонку кадра в полном экране.
+    window.addEventListener("resize", () => {
+      cinemaFitFullscreenFrame();
     });
     updateCinemaRoleUi();
     const video = ui.cinemaVideo;
@@ -15573,6 +15805,12 @@
         cinemaSyncMediaState();
       });
       video.addEventListener("pause", () => {
+        // Пауза от самого браузера в фоне (окно перекрыли, вкладка скрыта) —
+        // это не команда участникам: иначе фильм встал бы у всех.
+        if (document.hidden) {
+          cinemaWatchProgressStore(false);
+          return;
+        }
         broadcastCinemaAction("pause");
         cinemaSyncMediaState();
         // Пауза — естественная точка, чтобы запомнить место просмотра.
@@ -15626,6 +15864,8 @@
           ui.cinemaVolume.value = String(cinemaSoundLevel());
         }
       });
+      video.addEventListener("loadedmetadata", () => cinemaFitFullscreenFrame());
+      video.addEventListener("resize", () => cinemaFitFullscreenFrame());
       video.addEventListener("dblclick", () => toggleCinemaFullscreen());
       // Мини-окно: состояние кнопки меняется и при закрытии окна системой
       // (крестик на плавающем окне), не только по клику.
@@ -15672,21 +15912,31 @@
         finishCinemaViewing();
       });
     }
+    // Элемент кинозала (панель, контейнер плеера или само видео) в полном экране.
+    const cinemaFullscreenElement = (element) => {
+      const panel = ui.cinemaPanel;
+      const stage = ui.cinemaStage;
+      const video = ui.cinemaVideo;
+      if (!element) {
+        return false;
+      }
+      return Boolean(
+        (panel && (element === panel || panel.contains(element))) ||
+          element === stage ||
+          element === video
+      );
+    };
     document.addEventListener("fullscreenchange", () => {
       const element =
         document.fullscreenElement ||
         document.webkitFullscreenElement ||
         null;
       if (desktopFullscreenApi()) {
-        // Десктоп: кнопка полного экрана в плеере разворачивает видео внутри
-        // WebView2 — переводим в полный экран окно Windows (поверх панели
-        // задач), а при выходе (Esc или повторное нажатие) возвращаем окно.
+        // Десктоп: полный экран элемента плеера внутри WebView2 — переводим в
+        // полный экран окно Windows (поверх панели задач), а при выходе
+        // (Esc или повторное нажатие) возвращаем окно.
         if (element) {
-          const panel = ui.cinemaPanel;
-          const inCinema = Boolean(
-            panel && (element === panel || panel.contains(element))
-          );
-          if (inCinema) {
+          if (cinemaFullscreenElement(element)) {
             state.cinemaFullscreen = true;
             updateCinemaFullscreenButton();
           }
@@ -15698,13 +15948,20 @@
         }
         return;
       }
+      if (element) {
+        // Браузер развернул элемент кинозала (в том числе родной кнопкой
+        // плеера) — режим тот же: чёрная подложка и подгонка кадра.
+        if (cinemaFullscreenElement(element) && !state.cinemaFullscreen) {
+          state.cinemaFullscreen = true;
+          updateCinemaFullscreenButton();
+        }
+        return;
+      }
       if (!state.cinemaFullscreen) {
         return;
       }
-      if (!element) {
-        state.cinemaFullscreen = false;
-        updateCinemaFullscreenButton();
-      }
+      state.cinemaFullscreen = false;
+      updateCinemaFullscreenButton();
     });
   }
 
@@ -15942,6 +16199,62 @@
     wrap.appendChild(button);
     return wrap;
   }
+
+  // ------------------------- Ссылки в сообщениях чата ----------------------- //
+  // Адрес в тексте сообщения становится нажимаемым. Разметка собирается только
+  // из текстовых узлов и ссылок: HTML из сообщения никогда не разбирается, а
+  // ссылками считаются лишь http(s) и www (javascript:, data: и прочее остаются
+  // обычным текстом).
+  const CHAT_LINK_RE = /(?:https?:\/\/|www\.)(?:(?!https?:\/\/|www\.)[^\s<>"'`])+/gi;
+  const CHAT_LINK_TAIL_RE = /[.,;:!?)\]}»"'\u2026]+$/;
+
+  function chatLinkNode(href, label) {
+    const link = document.createElement("a");
+    link.className = "chat-link";
+    link.href = href;
+    link.textContent = label;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer nofollow";
+    link.title = href;
+    link.addEventListener("click", (event) => {
+      // В окне программы (pywebview) window.open не открывает системный браузер:
+      // ссылку отдаём тому же мосту, что и приглашение.
+      const api = desktopApi();
+      if (api && typeof api.open_external === "function") {
+        event.preventDefault();
+        Promise.resolve(api.open_external(href)).catch(() => null);
+      }
+    });
+    return link;
+  }
+
+  function appendChatText(element, text) {
+    const value = String(text == null ? "" : text);
+    if (!value) {
+      return;
+    }
+    const re = new RegExp(CHAT_LINK_RE.source, CHAT_LINK_RE.flags);
+    let index = 0;
+    let match = re.exec(value);
+    while (match) {
+      const trimmed = String(match[0] || "").replace(CHAT_LINK_TAIL_RE, "");
+      if (trimmed) {
+        const href = /^www\./i.test(trimmed) ? "https://" + trimmed : trimmed;
+        if (match.index > index) {
+          element.appendChild(
+            document.createTextNode(value.slice(index, match.index))
+          );
+        }
+        element.appendChild(chatLinkNode(href, trimmed));
+        index = match.index + trimmed.length;
+      }
+      match = re.exec(value);
+    }
+    if (index < value.length) {
+      element.appendChild(document.createTextNode(value.slice(index)));
+    }
+  }
+
   function appendChatLine(options) {
     if (!ui.chatLog) {
       return null;
@@ -15985,7 +16298,7 @@
     } else {
       const text = document.createElement("div");
       text.className = "chat-text";
-      text.textContent = opts.text || "";
+      appendChatText(text, opts.text || "");
       line.appendChild(text);
     }
 
@@ -17728,9 +18041,8 @@
     if (!data) {
       return;
     }
-    if (action === "copy" || action === "copy-author") {
-      const text = String(data.text || "").slice(0, CHAT_COPY_LIMIT);
-      const value = action === "copy-author" && data.author ? `${data.author}: ${text}` : text;
+    if (action === "copy") {
+      const value = String(data.text || "").slice(0, CHAT_COPY_LIMIT);
       const ok = await copyText(value);
       showToast(ok ? "Сообщение скопировано" : "Не удалось скопировать сообщение");
       return;
@@ -17787,13 +18099,8 @@
     ui.chatMenu.textContent = "";
     if (data.hasText) {
       ui.chatMenu.appendChild(
-        chatMenuButton("copy", "Копировать текст", data.time || "", data)
+        chatMenuButton("copy", "Копировать текст", "", data)
       );
-      if (data.author) {
-        ui.chatMenu.appendChild(
-          chatMenuButton("copy-author", "Копировать с автором", data.author, data)
-        );
-      }
     }
     if (data.file) {
       ui.chatMenu.appendChild(
@@ -19720,12 +20027,7 @@
   // Кинозал в системном плеере: пока идёт фильм, кнопки на наушниках и в
   // шторке телефона управляют просмотром, а не только звонком.
   function cinemaMediaSessionActive() {
-    return Boolean(
-      cinemaAvailable() &&
-        state.cinemaOpen &&
-        state.cinemaSource &&
-        state.cinemaSource.url
-    );
+    return Boolean(cinemaAvailable() && cinemaFilmOn());
   }
 
   // Системные «пауза/стоп» не должны обрывать звонок: возвращаем статус.
@@ -20077,6 +20379,10 @@
 
   // Возврат из фона: возобновляем звук, проверяем микрофон и снова просим Wake Lock.
   function handleVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      // Фильм в кинозале (в том числе автономном) должен идти дальше сам.
+      cinemaResumeAfterFocus();
+    }
     if (!state.inCall) {
       return;
     }
@@ -20498,6 +20804,22 @@
         if (ui.joinHint && ui.joinHint.classList.contains("is-warn")) {
           setJoinHint(JOIN_HINT_TEXT, false);
         }
+      });
+      // Вставка из буфера заменяет код целиком: старый текст удалять не нужно
+      // (раньше вставка дописывалась к прошлому коду и обрезалась по maxlength).
+      ui.roomCodeInput.addEventListener("paste", (event) => {
+        const data = event.clipboardData || window.clipboardData;
+        const raw = data ? String(data.getData("text") || "") : "";
+        if (!raw) {
+          return;
+        }
+        event.preventDefault();
+        ui.roomCodeInput.value = roomCodeFromText(raw);
+        ui.roomCodeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // Фокус выделяет прежний код: ввод и вставка сразу заменяют его.
+      ui.roomCodeInput.addEventListener("focus", () => {
+        ui.roomCodeInput.select();
       });
       ui.roomCodeInput.addEventListener("blur", () => {
         const code = ui.roomCodeInput.value.trim();
@@ -27088,7 +27410,8 @@
       ui.emailStatusPill.classList.toggle("is-error", status === "error");
     }
     if (ui.emailSearchBtn) {
-      const active = status === "searching" || status === "paused";
+      // Активна только идущая сессия: на паузе кнопка снова запускает поиск.
+      const active = status === "searching";
       ui.emailSearchBtn.textContent = active
         ? t("Остановить поиск")
         : t("🔍 Искать приглашение");
@@ -27295,7 +27618,10 @@
 
   async function emailStartSearch() {
     const info = state.email.config || {};
-    if (info.status === "searching" || info.status === "paused") {
+    // Останавливает поиск только идущая сессия. Пауза (кнопка «Остановить
+    // поиск» или вход в комнату) не должна мешать запустить поиск заново:
+    // иначе кнопка «Искать приглашение» молчала бы до перезапуска программы.
+    if (info.status === "searching") {
       await emailStopSearch();
       return;
     }
@@ -27893,6 +28219,8 @@
     toggleCinema,
     openCinema,
     closeCinema,
+    updateCinemaFullscreenButton,
+    cinemaFitFullscreenFrame,
     startCinemaSolo,
     loadCinemaSource,
     detectCinemaSource,

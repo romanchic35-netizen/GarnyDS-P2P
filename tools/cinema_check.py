@@ -108,7 +108,11 @@ def static_checks() -> None:
         ('"Хост комнаты не смог отдать поток', "app.js: подсказка зрителю при отказе хоста"),
         ("function syncCinemaSoundUi", "app.js: кнопка «Включить звук» в кинозале"),
         ("function syncCinemaExpandUi", "app.js: кнопка разворота видео в плеере"),
-        ("requestVideo.call(video)", "app.js: на весь экран разворачивается само видео"),
+        (
+            "ui.cinemaStage, ui.cinemaPanel, document.documentElement",
+            "app.js: на весь экран разворачивается контейнер плеера (единый режим)",
+        ),
+        ("function cinemaFitFullscreenFrame", "app.js: автоподгонка кадра в полном экране"),
         ("function cinemaEnableSound", "app.js: звук включается действием пользователя"),
         ("function finishCinemaViewing", "app.js: завершение просмотра"),
         ("function startCinemaHeartbeat", "app.js: heartbeat ведущего"),
@@ -218,7 +222,7 @@ def static_checks() -> None:
     )
 
     for needle, name in (
-        ('@app.get("/media/{file_id}")', "main.py: /media/<id>"),
+        ('@app.api_route("/media/{file_id}"', "main.py: /media/<id>"),
         ("share_media", "main.py: Range-раздача видео"),
         ('@app.api_route("/api/media/proxy"', "main.py: /api/media/proxy"),
         ('@app.api_route("/api/cinema/resolve"', "main.py: /api/cinema/resolve"),

@@ -145,7 +145,7 @@ except Exception as exc:  # noqa: BLE001
 
 APP_NAME = "GarnyDS"
 APP_TITLE = "GarnyDS"
-APP_VERSION = "4.5.9"
+APP_VERSION = "4.5.10"
 # Смартфонная сборка (Chaquopy): сервер работает внутри APK, поэтому настольная
 # обвязка Windows отключается — именованный мьютекс, правила брандмауэра и
 # второй IPv6-слушатель. Флаг выставляет garnyds_android.py до импорта main.
@@ -8872,9 +8872,16 @@ def configure_webview2(port: int) -> None:
         "--disk-cache-size=67108864",
         "--media-cache-size=16777216",
         "--js-flags=--max-old-space-size=512",
+        # Окно перекрыли другим приложением — это не «свернуто»: без этих
+        # флагов Chromium душит таймеры и считает окно скрытым, из-за чего
+        # кинозал (heartbeat, сверка времени) и звонок замирали в фоне.
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
         "--disable-features=BlockInsecurePrivateNetworkRequests,"
         "PrivateNetworkAccessSendPreflights,"
-        "PrivateNetworkAccessRespectPreflightResults",
+        "PrivateNetworkAccessRespectPreflightResults,"
+        "CalculateNativeWinOcclusion",
     ]
     previous = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
     combined = (previous + " " + " ".join(flags)).strip()

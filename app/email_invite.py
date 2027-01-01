@@ -1449,10 +1449,23 @@ class EmailInviteService:
         if "imapPort" in payload:
             updated["imapPort"] = normalize_port(payload.get("imapPort"), 993)
         self._config_set({"email": updated})
+        now = time.time()
         if not updated["incoming"]["enabled"]:
             with self._lock:
                 if self._status != "off":
                     self._status = "paused"
+        else:
+            # Флажок «Искать приглашения в письмах» включили снова: живая сессия
+            # (пауза от кнопки или от входа в комнату) продолжается. Иначе
+            # статус «пауза» оставался бы навсегда и поиск не запускался бы до
+            # перезапуска программы.
+            with self._lock:
+                if self._status == "paused" and self._deadline:
+                    if self._deadline > now:
+                        self._status = "searching"
+                        self._next_poll = min(self._next_poll or now, now)
+                    else:
+                        self._status = "expired"
         self._wake.set()
         self._log("почта: настройки сохранены (%s)" % (updated["address"] or "без адреса"))
         return self.public_config()
